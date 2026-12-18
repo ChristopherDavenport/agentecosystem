@@ -3,10 +3,10 @@
 What a language or package ecosystem (Go, npm, pnpm, cargo, uv, and a
 project's own) needs for an agent working in an isolated place. The
 repository is a scaffold: nothing is built yet. The design is
-`docs/proposals/environments.md` in `../agentworkspace`, which still
-calls this repository `agentlanguages`; read its sections "A repository
-for languages", "Several languages, and a project's own tooling",
-"Everything is offered over MCP" and "Stages" before writing code.
+`docs/proposals/environments.md` in `../agentworkspace`; read its
+sections "A repository for ecosystems", "Several languages, and a
+project's own tooling", "Everything is offered over MCP" and "Stages"
+before writing code.
 
 ## Planned contents
 
