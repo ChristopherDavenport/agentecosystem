@@ -110,7 +110,9 @@ type Options struct {
 	// starting and ready. Zero takes the default, 4; a negative number
 	// sets no cap. A start that would pass it first stops the ready
 	// server whose last query is oldest, and says so; with none idle to
-	// stop, the start is refused.
+	// stop, the start is refused. A stopped server's process may still be
+	// exiting for a moment while the new one starts, so the number of
+	// processes can pass the cap briefly.
 	MaxRunning int
 	// MaxLocations is the most locations, symbols or edits one answer
 	// holds. Default 200.

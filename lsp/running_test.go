@@ -2,6 +2,8 @@ package lsp
 
 import (
 	"context"
+	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -192,4 +194,58 @@ func TestMaxRunningUnderConcurrentQueriesNeverPassesTheCap(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func (w *fakeWS) live() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, p := range w.procs {
+		if !p.closed() {
+			n++
+		}
+	}
+	return n
+}
+
+func TestCloseRacingStartsAndEvictionsLeavesNothingRunning(t *testing.T) {
+	before := runtime.NumGoroutine()
+	for round := range 50 {
+		ws := newEnv(t, map[string]string{"a/x.go": "package a\n", "b/y.go": "package b\n", "c/z.go": "package c\n"}, false)
+		ws.configure = func(f *fakeServer) {
+			f.on("test/ping", func(context.Context, jsonRaw) (any, error) { return nil, nil })
+		}
+		m, err := NewManager(ws, threePairs(), Options{Allow: AllowAll, MaxRunning: 1, CloseTimeout: 2 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for i := range 6 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				f := []string{"a/x.go", "b/y.go", "c/z.go"}[i%3]
+				if i%2 == 0 {
+					_, _ = ping(tctx(t), m, f) // a start, evicting another
+				} else {
+					_, _ = m.Start(tctx(t), threePairs()[i%3].Ecosystem, threePairs()[i%3].Dir)
+				}
+			}()
+		}
+		time.Sleep(time.Duration(round%5) * time.Millisecond)
+		if err := m.Close(); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		eventually(t, "no process left running", func() bool { return ws.live() == 0 })
+		for _, st := range m.Status() {
+			if st.State == StateStarting || st.State == StateReady {
+				t.Fatalf("round %d: %+v after close", round, st)
+			}
+		}
+		if _, err := m.Start(tctx(t), "go-a", "a"); !errors.Is(err, ErrClosed) {
+			t.Fatalf("start after close: %v", err)
+		}
+	}
+	eventually(t, "goroutines to end", func() bool { return runtime.NumGoroutine() <= before+30 })
 }

@@ -158,12 +158,16 @@ func (m *Manager) Start(ctx context.Context, ecosystem, dir string) (StartResult
 		unchanged := s.gen == seen
 		s.mu.Unlock()
 		if unchanged {
-			stopped, refused := s.startWithRoom()
-			if refused != nil {
+			stopped, err := s.startWithRoom()
+			if err != nil {
 				s.startMu.Unlock()
-				res.Message = refused.msg
-				res.Status = s.status()
-				return res, nil
+				var refused *notAnswered
+				if errors.As(err, &refused) {
+					res.Message = refused.msg
+					res.Status = s.status()
+					return res, nil
+				}
+				return res, err
 			}
 			res.Started = true
 			res.Stopped = stopped
@@ -250,12 +254,11 @@ func (m *Manager) isClosed() bool {
 }
 
 // spawn runs f in a goroutine the manager's Close waits for.
-func (m *Manager) spawn(f func()) {
+func (m *Manager) spawn(f func()) bool {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		go f()
-		return
+		return false
 	}
 	m.wg.Add(1)
 	m.mu.Unlock()
@@ -263,6 +266,15 @@ func (m *Manager) spawn(f func()) {
 		defer m.wg.Done()
 		f()
 	}()
+	return true
+}
+
+// spawnAlways runs f in a goroutine, tracked when the manager is open and
+// plain when it is closing: ending a process must still happen then.
+func (m *Manager) spawnAlways(f func()) {
+	if !m.spawn(f) {
+		go f()
+	}
 }
 
 // withBound returns a context that ends with parent or after d on the

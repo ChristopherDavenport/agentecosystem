@@ -127,21 +127,30 @@ func (s *server) allowed(ctx context.Context) error {
 
 // beginStart moves an off or failed server to starting. The caller holds
 // startMu and has checked the policy.
-func (s *server) beginStart() {
+//
+// It returns ErrClosed, and leaves the server as it was, when the manager
+// has been closed: nothing starts after Close has begun.
+func (s *server) beginStart() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	gen := s.gen + 1
+	ctx, cancel := context.WithCancel(s.m.ctx)
+	// The goroutine's first step waits on s.mu, which is held until the
+	// state below is set.
+	if !s.m.spawn(func() { s.run(ctx, gen) }) {
+		cancel()
+		return ErrClosed
+	}
 	s.state = StateStarting
-	s.gen++
+	s.gen = gen
 	s.starts++
 	s.failure = ""
 	s.stoppedFor = ""
 	s.lastUsed = s.m.opts.now()
 	s.printed = nil
 	s.ready = make(chan struct{})
-	gen := s.gen
-	ctx, cancel := context.WithCancel(s.m.ctx)
 	s.cancel = cancel
-	s.m.spawn(func() { s.run(ctx, gen) })
+	return nil
 }
 
 // acquire returns the live session, starting an off server when the
@@ -215,11 +224,7 @@ func (s *server) tryStart(ctx context.Context) ([]string, error) {
 	if moved {
 		return nil, nil
 	}
-	stopped, refused := s.startWithRoom()
-	if refused != nil {
-		return nil, refused
-	}
-	return stopped, nil
+	return s.startWithRoom()
 }
 
 // pairName names a pair in the words a result uses.
@@ -235,7 +240,7 @@ func (p Pair) name() string {
 // query is oldest and has none in flight, and names it in stopped; with
 // none to stop it refuses and starts nothing. The caller holds s.startMu
 // and has checked the policy.
-func (s *server) startWithRoom() (stopped []string, refused *notAnswered) {
+func (s *server) startWithRoom() (stopped []string, err error) {
 	m := s.m
 	m.roomMu.Lock()
 	defer m.roomMu.Unlock()
@@ -248,7 +253,9 @@ func (s *server) startWithRoom() (stopped []string, refused *notAnswered) {
 			stopped = append(stopped, victim.pair.name())
 		}
 	}
-	s.beginStart()
+	if err := s.beginStart(); err != nil {
+		return stopped, err
+	}
 	return stopped, nil
 }
 
@@ -450,7 +457,7 @@ func (s *server) ended(sess session) {
 		cancel()
 	}
 	if proc != nil {
-		s.m.spawn(func() { proc.Close() })
+		s.m.spawnAlways(func() { proc.Close() })
 	}
 }
 
@@ -487,7 +494,7 @@ func (s *server) stopWith(onlyIdle bool, forPair string) bool {
 		cancel()
 	}
 	if proc != nil {
-		s.m.spawn(func() { proc.Close() })
+		s.m.spawnAlways(func() { proc.Close() })
 	}
 	return true
 }
