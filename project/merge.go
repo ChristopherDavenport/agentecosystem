@@ -41,12 +41,19 @@ func FileDir(f File) string {
 // name an ecosystem ships (derived) is refused with a note: only the person's
 // configuration replaces a shipped check. A name the configuration has is
 // dropped with a note that the configuration's check is in force. Two
-// checks that collide after naming: the later, by file path, gets a short
+// checks that collide after naming: the later, by depth and file path, gets a short
 // hash of its file's path as a suffix, with a note. The result is ordered
-// by file path, then check name.
+// by depth, file path, then check name.
 func Merge(files []File, derived, configured []string) (out []Named, notes []string) {
 	files = slices.Clone(files)
-	slices.SortFunc(files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
+	// The root file first, then by depth: a root file's names are settled
+	// before a nested file's, so a collision never renames the root's check.
+	slices.SortFunc(files, func(a, b File) int {
+		if c := strings.Count(a.Path, "/") - strings.Count(b.Path, "/"); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
 	used := map[string]bool{}
 	for _, f := range files {
 		cs := slices.Clone(f.Checks)

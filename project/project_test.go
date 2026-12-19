@@ -196,10 +196,10 @@ func TestMerge(t *testing.T) {
 	for _, n := range out {
 		names = append(names, n.Name)
 	}
-	if want := []string{"lint-web", "lint"}; !slices.Equal(names, want) {
+	if want := []string{"lint", "lint-web"}; !slices.Equal(names, want) {
 		t.Fatalf("names = %v, want %v", names, want)
 	}
-	if out[0].Dir != "web" || out[1].Dir != "" {
+	if out[0].Dir != "" || out[1].Dir != "web" {
 		t.Fatalf("dirs %q %q", out[0].Dir, out[1].Dir)
 	}
 	joined := strings.Join(notes, "\n")
@@ -282,5 +282,20 @@ func TestBodyBlock(t *testing.T) {
 		if !strings.HasPrefix(l, "  | ") {
 			t.Errorf("line %q lacks the prefix", l)
 		}
+	}
+}
+
+func TestMergeSettlesTheRootFirst(t *testing.T) {
+	root := File{Path: "workspace.md", Checks: []Check{okCheck("lint-web")}}
+	web := File{Path: "web/workspace.md", Checks: []Check{okCheck("lint")}}
+	out, notes := Merge([]File{web, root}, nil, nil)
+	if len(out) != 2 || out[0].Name != "lint-web" || out[0].Dir != "" {
+		t.Fatalf("out = %+v", out)
+	}
+	if out[1].Name == "lint-web" || !strings.HasPrefix(out[1].Name, "lint-web-") || out[1].Dir != "web" {
+		t.Fatalf("nested name %q", out[1].Name)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "web/workspace.md: checks.lint: another check had the name") {
+		t.Fatalf("notes = %v", notes)
 	}
 }
