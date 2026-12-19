@@ -11,7 +11,9 @@ versions may break the API.
 
 - `lsp.Discover` finds a place's language server pairs from marker
   files, with `DiscoverOptions` bounds and a `DiscoverReport`; and
-  `Manager.Pairs`.
+  `Manager.Pairs`. The walk reads directories in batches under
+  `MaxEntries` (`EntriesCut` in the report); a `go.work` larger than
+  64 KiB or unreadable is ignored and noted (`Notes`).
 
 ## v0.0.1 - 2026-12-18
 

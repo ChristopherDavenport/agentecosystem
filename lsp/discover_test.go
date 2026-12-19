@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,16 +161,6 @@ func TestDiscoverDoesNotFollowASymlinkedDirectory(t *testing.T) {
 	}
 }
 
-func TestDiscoverReadsOnlyBoundedGoWork(t *testing.T) {
-	// A go.work whose use line lies past 64 KiB is not read.
-	pad := strings.Repeat("// pad\\n", 10000)
-	ws := discoverPlace(t, "go.work="+pad+"use ./a\\n", "a/go.mod")
-	pairs, _, err := Discover(context.Background(), ws, DiscoverOptions{Ecosystems: []string{"go"}})
-	if err != nil || summary(pairs) != "go:a" {
-		t.Fatalf("pairs = %q, %v", summary(pairs), err)
-	}
-}
-
 func TestManagerWithNoPairs(t *testing.T) {
 	ws := newEnv(t, basicFiles, true)
 	m2, err := NewManager(ws, nil, Options{Allow: AllowAll})
@@ -198,5 +189,72 @@ func TestManagerPairsAreCopies(t *testing.T) {
 	got[0].Command[0] = "changed"
 	if m.Pairs()[0].Command[0] != "gopls" {
 		t.Fatal("Pairs returned the manager's own slice")
+	}
+}
+
+// plainFS hides fs.ReadDirFile, as an FS that cannot read in batches.
+type plainFS struct{ fs.FS }
+
+func (p plainFS) ReadDir(name string) ([]fs.DirEntry, error) { return fs.ReadDir(p.FS, name) }
+
+func (p plainFS) Open(name string) (fs.File, error) {
+	f, err := p.FS.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return struct{ fs.File }{f}, nil
+}
+
+type plainWS struct{ *agentworkspace.Local }
+
+func (p plainWS) FS() fs.FS { return plainFS{p.Local.FS()} }
+
+func TestDiscoverBoundsEntriesInOneDirectory(t *testing.T) {
+	var files []string
+	for i := range 1000 {
+		files = append(files, fmt.Sprintf("big/f%04d.txt", i))
+	}
+	files = append(files, "big/go.mod", "a/go.mod", "z/go.mod")
+	for name, wrap := range map[string]func(*agentworkspace.Local) agentworkspace.Workspace{
+		"batched": func(l *agentworkspace.Local) agentworkspace.Workspace { return l },
+		"whole":   func(l *agentworkspace.Local) agentworkspace.Workspace { return plainWS{l} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ws := wrap(discoverPlace(t, files...))
+			pairs, rep, err := Discover(context.Background(), ws, DiscoverOptions{Ecosystems: []string{"go"}, MaxEntries: 300})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !rep.EntriesCut || !rep.DirsCut {
+				t.Fatalf("rep = %+v", rep)
+			}
+			// The walk stopped inside "big" and went no further, so z was
+			// never visited.
+			for _, p := range pairs {
+				if p.Dir == "z" {
+					t.Fatalf("walked on past the cut: %q", summary(pairs))
+				}
+			}
+			// Within the bound nothing is cut.
+			pairs, rep, err = Discover(context.Background(), ws, DiscoverOptions{Ecosystems: []string{"go"}, MaxEntries: 5000})
+			if err != nil || rep.EntriesCut || summary(pairs) != "go:a,go:big,go:z" {
+				t.Fatalf("pairs = %q, rep = %+v, %v", summary(pairs), rep, err)
+			}
+		})
+	}
+}
+
+func TestDiscoverIgnoresAGoWorkOverTheCap(t *testing.T) {
+	huge := "use ./a" + strings.Repeat(" ", 100<<10) + "\\n"
+	ws := discoverPlace(t, "go.work="+huge, "a/go.mod", "b/go.mod")
+	pairs, rep, err := Discover(context.Background(), ws, DiscoverOptions{Ecosystems: []string{"go"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := summary(pairs); got != "go:a,go:b" {
+		t.Fatalf("pairs = %q rep = %+v", got, rep)
+	}
+	if len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0], "go.work was ignored") {
+		t.Fatalf("notes = %v", rep.Notes)
 	}
 }

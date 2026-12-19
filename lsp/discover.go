@@ -2,7 +2,10 @@ package lsp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"path"
@@ -22,6 +25,10 @@ type DiscoverOptions struct {
 	MaxDepth int
 	// MaxDirs is how many directories are visited in all. Default 5000.
 	MaxDirs int
+	// MaxEntries is how many directory entries are read in all, so one
+	// directory of millions of files cannot stall the walk. Default
+	// MaxDirs*64.
+	MaxEntries int
 	// MaxPairs is how many pairs are returned. Default 16.
 	MaxPairs int
 	// Skip names directories that are not entered. Default .git,
@@ -38,8 +45,16 @@ type DiscoverReport struct {
 	// DirsCut is true when the walk stopped short: it met the directory
 	// bound, or directories lay below the depth bound.
 	DirsCut bool `json:"dirsCut,omitempty"`
+	// EntriesCut is true when the walk stopped because it had read
+	// MaxEntries directory entries; a directory may have been cut
+	// mid-read, so its entries are those that sorted first among what was
+	// read, not among all it holds. DirsCut is set with it.
+	EntriesCut bool `json:"entriesCut,omitempty"`
 	// PairsCut is true when more pairs were found than MaxPairs.
 	PairsCut bool `json:"pairsCut,omitempty"`
+	// Notes say what was ignored and why, such as a go.work that was too
+	// large to read.
+	Notes []string `json:"notes,omitempty"`
 	// Unknown lists the asked-for ecosystems with no shipped entry to
 	// look for.
 	Unknown []string `json:"unknown,omitempty"`
@@ -69,6 +84,10 @@ var markers = map[string][]string{
 // Python: only the top-most directory of a nest is a pair, since a
 // manifest below another of the same ecosystem belongs to its workspace.
 //
+// Only a go.work at the root is read. A module under the root that it
+// does not name gets its own pair, and its server and the root's index
+// overlapping trees.
+//
 // The walk reads directories through ws.FS() alone, never follows a
 // symbolic link to a directory, and reads no file but go.work, which it
 // reads up to 64 KiB. Nothing is started.
@@ -79,6 +98,9 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 	}
 	if opts.MaxDirs <= 0 {
 		opts.MaxDirs = 5000
+	}
+	if opts.MaxEntries <= 0 {
+		opts.MaxEntries = opts.MaxDirs * 64
 	}
 	if opts.MaxPairs <= 0 {
 		opts.MaxPairs = 16
@@ -106,13 +128,13 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 
 	fsys := ws.FS()
 	found := map[string][]string{} // ecosystem -> directories, in walk order
-	visited := 0
+	visited, entriesRead := 0, 0
 	var walk func(dir string, depth int, claimed map[string]bool) error
 	walk = func(dir string, depth int, claimed map[string]bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if visited >= opts.MaxDirs {
+		if visited >= opts.MaxDirs || rep.EntriesCut {
 			rep.DirsCut = true
 			return nil
 		}
@@ -121,7 +143,11 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 		if name == "" {
 			name = "."
 		}
-		entries, err := fs.ReadDir(fsys, name)
+		entries, cut, err := readEntries(fsys, name, opts.MaxEntries-entriesRead)
+		entriesRead += len(entries)
+		if cut {
+			rep.EntriesCut, rep.DirsCut = true, true
+		}
 		if err != nil {
 			if dir == "" {
 				return err
@@ -157,6 +183,9 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 			}
 		}
 		for _, e := range entries {
+			if rep.EntriesCut {
+				break
+			}
 			if !e.IsDir() { // a symbolic link to a directory is not IsDir
 				continue
 			}
@@ -179,7 +208,11 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 	}
 
 	if slices.Contains(want, "go") {
-		found["go"] = applyGoWork(fsys, found["go"])
+		var note string
+		found["go"], note = applyGoWork(fsys, found["go"])
+		if note != "" {
+			rep.Notes = append(rep.Notes, note)
+		}
 	}
 
 	var pairs []Pair
@@ -219,19 +252,31 @@ func cloneSet(m map[string]bool) map[string]bool {
 }
 
 // applyGoWork replaces the modules a go.work at the root names with one
-// pair at the root. Directories are those holding a go.mod.
-func applyGoWork(fsys fs.FS, dirs []string) []string {
+// pair at the root. Directories are those holding a go.mod. A go.work
+// that is larger than the read cap, or that cannot be parsed, is ignored
+// (each module keeps its own pair) and the note says so.
+func applyGoWork(fsys fs.FS, dirs []string) ([]string, string) {
 	f, err := fsys.Open("go.work")
 	if err != nil {
-		return dirs
+		return dirs, ""
 	}
 	defer f.Close()
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return dirs
+		return dirs, ""
 	}
-	used := parseGoWorkUse(io.LimitReader(f, maxGoWorkBytes))
+	data, err := io.ReadAll(io.LimitReader(f, maxGoWorkBytes+1))
+	if err != nil {
+		return dirs, "go.work was ignored: it could not be read"
+	}
+	if len(data) > maxGoWorkBytes {
+		return dirs, fmt.Sprintf("go.work was ignored: it is larger than %d bytes, so each module has its own pair", maxGoWorkBytes)
+	}
+	used, err := parseGoWorkUse(bytes.NewReader(data))
+	if err != nil {
+		return dirs, "go.work was ignored: it could not be read as lines of text"
+	}
 	if len(used) == 0 {
-		return dirs
+		return dirs, ""
 	}
 	var out []string
 	named := false
@@ -245,14 +290,66 @@ func applyGoWork(fsys fs.FS, dirs []string) []string {
 	if named {
 		out = append(out, "")
 	}
-	return out
+	return out, ""
 }
+
+// readEntries reads a directory's entries in batches, sorted by name,
+// at most limit of them. It says whether it stopped short of the end.
+func readEntries(fsys fs.FS, name string, limit int) (entries []fs.DirEntry, cut bool, err error) {
+	if limit <= 0 {
+		return nil, true, nil
+	}
+	f, err := fsys.Open(name)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	d, ok := f.(fs.ReadDirFile)
+	if !ok {
+		// No batches: read it whole and count after the fact.
+		all, err := fs.ReadDir(fsys, name)
+		if err != nil {
+			return nil, false, err
+		}
+		sortEntries(all)
+		if len(all) > limit {
+			all, cut = all[:limit], true
+		}
+		return all, cut, nil
+	}
+	for {
+		n := min(discoverBatch, limit-len(entries))
+		batch, err := d.ReadDir(n)
+		entries = append(entries, batch...)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if len(entries) >= limit {
+			// Stopped at the limit; there may be nothing more.
+			if more, err := d.ReadDir(1); len(more) > 0 && err == nil {
+				cut = true
+			}
+			break
+		}
+	}
+	sortEntries(entries)
+	return entries, cut, nil
+}
+
+func sortEntries(entries []fs.DirEntry) {
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+}
+
+const discoverBatch = 256
 
 // parseGoWorkUse reads the directories a go.work's use directives name,
 // as cleaned relative paths ("" for the root). It is tolerant: lines it
 // does not understand are skipped, and so are paths that leave the
 // root.
-func parseGoWorkUse(r io.Reader) map[string]bool {
+func parseGoWorkUse(r io.Reader) (map[string]bool, error) {
 	used := map[string]bool{}
 	add := func(s string) {
 		s = strings.TrimSpace(s)
@@ -274,6 +371,7 @@ func parseGoWorkUse(r io.Reader) map[string]bool {
 	}
 	inBlock := false
 	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 4096), maxGoWorkBytes)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if i := strings.Index(line, "//"); i == 0 {
@@ -305,5 +403,5 @@ func parseGoWorkUse(r io.Reader) map[string]bool {
 			add(rest)
 		}
 	}
-	return used
+	return used, sc.Err()
 }
