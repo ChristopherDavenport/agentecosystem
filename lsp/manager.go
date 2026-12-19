@@ -30,6 +30,8 @@ type Manager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	roomMu sync.Mutex // serialises the cap on running servers
+
 	mu     sync.Mutex
 	closed bool
 	wg     sync.WaitGroup
@@ -72,6 +74,19 @@ func NewManager(ws agentworkspace.Starter, pairs []Pair, opts Options) (*Manager
 	return m, nil
 }
 
+// Pairs returns the pairs the manager was built with, in the order it
+// was given them.
+func (m *Manager) Pairs() []Pair {
+	out := make([]Pair, 0, len(m.servers))
+	for _, s := range m.servers {
+		p := s.pair
+		p.Command = slices.Clone(p.Command)
+		p.Globs = slices.Clone(p.Globs)
+		out = append(out, p)
+	}
+	return out
+}
+
 // Status lists every pair with its state, command and start count.
 func (m *Manager) Status() []PairStatus {
 	out := make([]PairStatus, 0, len(m.servers))
@@ -79,6 +94,24 @@ func (m *Manager) Status() []PairStatus {
 		out = append(out, s.status())
 	}
 	return out
+}
+
+// PairFor returns the pair that would serve a query for file, a path
+// relative to the workspace root, with its current state and start
+// count. It is the selection the queries use: the pair whose Dir holds
+// the file and whose globs match it, the deepest Dir first. It starts
+// nothing and tells no server anything. The bool is false when no pair
+// covers the file or the name is not a path inside the workspace.
+func (m *Manager) PairFor(file string) (PairStatus, bool) {
+	name, err := cleanFile(file)
+	if err != nil {
+		return PairStatus{}, false
+	}
+	s := m.pick(name)
+	if s == nil {
+		return PairStatus{}, false
+	}
+	return s.status(), true
 }
 
 func (m *Manager) find(ecosystem, dir string) (*server, error) {
@@ -98,6 +131,9 @@ func (m *Manager) find(ecosystem, dir string) (*server, error) {
 type StartResult struct {
 	// Started is true when this call began a start.
 	Started bool `json:"started"`
+	// Stopped names the pairs stopped to make room under
+	// Options.MaxRunning.
+	Stopped []string `json:"stopped,omitempty"`
 	// Message says why a start was refused, or what the state is.
 	Message string `json:"message,omitempty"`
 	// Status is the pair's state when the call returns: after a start,
@@ -140,8 +176,19 @@ func (m *Manager) Start(ctx context.Context, ecosystem, dir string) (StartResult
 		unchanged := s.gen == seen
 		s.mu.Unlock()
 		if unchanged {
-			s.beginStart()
+			stopped, err := s.startWithRoom()
+			if err != nil {
+				s.startMu.Unlock()
+				var refused *notAnswered
+				if errors.As(err, &refused) {
+					res.Message = refused.msg
+					res.Status = s.status()
+					return res, nil
+				}
+				return res, err
+			}
 			res.Started = true
+			res.Stopped = stopped
 		}
 		s.startMu.Unlock()
 	}
@@ -160,6 +207,9 @@ func (m *Manager) Start(ctx context.Context, ecosystem, dir string) (StartResult
 		res.Message = "the server was stopped or restarted while this call waited"
 	}
 	s.mu.Unlock()
+	if len(res.Stopped) > 0 {
+		res.Message = madeRoom(res.Stopped, s.pair, m.opts.MaxRunning) + trail(res.Message)
+	}
 	return res, nil
 }
 
@@ -222,12 +272,11 @@ func (m *Manager) isClosed() bool {
 }
 
 // spawn runs f in a goroutine the manager's Close waits for.
-func (m *Manager) spawn(f func()) {
+func (m *Manager) spawn(f func()) bool {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		go f()
-		return
+		return false
 	}
 	m.wg.Add(1)
 	m.mu.Unlock()
@@ -235,6 +284,15 @@ func (m *Manager) spawn(f func()) {
 		defer m.wg.Done()
 		f()
 	}()
+	return true
+}
+
+// spawnAlways runs f in a goroutine, tracked when the manager is open and
+// plain when it is closing: ending a process must still happen then.
+func (m *Manager) spawnAlways(f func()) {
+	if !m.spawn(f) {
+		go f()
+	}
 }
 
 // withBound returns a context that ends with parent or after d on the
@@ -306,4 +364,17 @@ func cleanFile(file string) (string, error) {
 		return "", &notAnswered{msg: fmt.Sprintf("%q is not a file inside the workspace; give a path relative to its root", file)}
 	}
 	return name, nil
+}
+
+// madeRoom is the sentence that reports servers stopped for a start.
+func madeRoom(stopped []string, p Pair, limit int) string {
+	return fmt.Sprintf("stopped %s to start %s; at most %d run at once", strings.Join(stopped, ", "), p.name(), limit)
+}
+
+// trail joins a further message after another.
+func trail(msg string) string {
+	if msg == "" {
+		return ""
+	}
+	return ". " + msg
 }

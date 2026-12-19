@@ -50,20 +50,32 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, fn func
 		meta.State = st.State
 		return meta
 	}
-	sess, err := s.acquire(ctx)
+	sess, stopped, err := s.acquire(ctx)
+	meta.Stopped = stopped
+	roomNote := ""
+	if len(stopped) > 0 {
+		roomNote = madeRoom(stopped, s.pair, m.opts.MaxRunning)
+	}
 	if err != nil {
 		if r, ok := m.refusal(ctx, s, session{}, nil, err); ok {
 			meta.Message = r
+			if roomNote != "" {
+				meta.Message = roomNote + ". " + r
+			}
 			return finish(), nil
 		}
 		return Meta{}, err
 	}
+	defer s.release()
 	qctx, cancel := m.withBound(ctx, m.opts.QueryTimeout)
 	defer cancel()
 
 	behind, note, err := s.prepare(qctx, sess, file)
 	meta.Behind = behind
 	meta.Message = note
+	if roomNote != "" {
+		meta.Message = roomNote + trail(note)
+	}
 	if err == nil {
 		err = fn(qctx, &asked{s: s, sess: sess, meta: &meta})
 	}
@@ -74,6 +86,9 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, fn func
 	if r, ok := m.refusal(ctx, s, sess, qctx, err); ok {
 		meta.Answered = false
 		meta.Message = r
+		if roomNote != "" {
+			meta.Message = roomNote + ". " + r
+		}
 		return finish(), nil
 	}
 	return Meta{}, err
@@ -101,7 +116,7 @@ func (m *Manager) refusal(ctx context.Context, s *server, sess session, qctx con
 	if errors.Is(err, jsonrpc.ErrEnded) {
 		s.ended(sess)
 		st := s.status()
-		return fmt.Sprintf("%s ended: %s. Start it again with Start; nothing restarts it.", s.describe(), st.Failure), true
+		return fmt.Sprintf("%s ended: %s. Start it again with %s; nothing restarts it.", s.describe(), st.Failure, m.opts.StartHint), true
 	}
 	var je *jsonrpc.Error
 	if errors.As(err, &je) {

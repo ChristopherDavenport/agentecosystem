@@ -5,6 +5,29 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- `lsp.Discover` finds a place's language server pairs from marker
+  files, with `DiscoverOptions` bounds and a `DiscoverReport`; and
+  `Manager.Pairs`. The walk reads directories in batches under
+  `MaxEntries` (`EntriesCut` in the report); a `go.work` larger than
+  64 KiB or unreadable is ignored and noted (`Notes`).
+
+- `Options.MaxRunning` caps the servers running at once (default 4,
+  negative for no cap). A start past it stops the ready server with the
+  oldest last query and no query in flight, reported in `Meta.Stopped`
+  and the message (or `StartResult.Stopped`) and in the stopped pair's
+  `Status.StoppedFor`; with none idle to stop, the start is refused.
+- `Options.StartHint` and `Options.StopHint` name, in messages, how to
+  start and stop a server (defaults `Start` and `language_server stop`).
+- `Meta.More` counts the items a bound cut when the count is known.
+- `Diagnostics` for the place and `WorkspaceSymbols` with no server
+  running answer `Answered: false`, with how to start one and the pairs.
+- `Manager.PairFor` returns the pair that would serve a file, with its
+  state, starting nothing.
+
 ## v0.0.1 - 2026-12-18
 
 ### Added
