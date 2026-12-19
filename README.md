@@ -3,7 +3,28 @@
 What a language or package ecosystem needs for an agent working in an
 isolated place: Go, npm, pnpm, cargo, uv, and a project's own.
 
-Status: nothing released, scaffold only. The package has no code yet.
+Status: nothing released. The language server client is built; the rest
+is planned.
+
+## Built
+
+- `lsp`: runs language servers in a place (a local directory, a
+  container or a remote one) as state machines, one for each
+  (ecosystem, directory) pair, and answers definition, references,
+  hover, symbols, rename (the edit list; nothing is applied) and
+  diagnostics. Only a query or an explicit start starts a server, and
+  only when the caller's policy allows it; a server that dies stays
+  failed until it is started again; nothing is pushed. Before a query the
+  server is told of the files that differ from the last commit (staged
+  ones included), the untracked ones, and what a checkout or branch
+  switch changed; files git ignores stay unseen. A
+  diagnostics answer says which files the server has not answered for.
+  `lsp.Shipped()` has the default pairs for Go, Rust, TypeScript and
+  Python; only gopls has been run.
+- `lsp/internal/jsonrpc` (internal): the JSON-RPC connection with LSP framing it stands on.
+
+The package offers a Go API; the tools over it are written in
+workspace-mcp.
 
 ## Planned
 
@@ -11,7 +32,7 @@ Status: nothing released, scaffold only. The package has no code yet.
   `agentworkspace/ecosystem`, and their conformance table.
 - Checks: a named command with protected globs and a result reader
   (go-test-json, junit, tap, exit).
-- A language server client and the diagnostics event.
+- The diagnostics event.
 - Reading a project's `workspace.md` and its closed list of settable
   parts.
 

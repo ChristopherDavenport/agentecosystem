@@ -1,7 +1,10 @@
 package agentecosystem
 
 import (
+	"errors"
 	"go/build"
+	"io/fs"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -19,13 +22,33 @@ var allowed = []string{
 // modules alone. The Ecosystem contract lives in agentworkspace, which
 // never imports this module.
 func TestImportBoundary(t *testing.T) {
-	pkg, err := build.Default.ImportDir(".", 0)
+	var imports []string
+	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if path != "." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata") {
+			return filepath.SkipDir
+		}
+		pkg, err := build.Default.ImportDir(path, 0)
+		if err != nil {
+			var none *build.NoGoError
+			if errors.As(err, &none) {
+				return nil
+			}
+			return err
+		}
+		imports = append(imports, pkg.Imports...)
+		imports = append(imports, pkg.TestImports...)
+		imports = append(imports, pkg.XTestImports...)
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	imports := append([]string{}, pkg.Imports...)
-	imports = append(imports, pkg.TestImports...)
-	imports = append(imports, pkg.XTestImports...)
 	for _, imp := range imports {
 		if !isAllowed(imp) {
 			t.Errorf("agentecosystem imports %q; only the standard library and %v are allowed", imp, allowed)

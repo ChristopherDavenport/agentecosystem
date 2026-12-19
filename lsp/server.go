@@ -1,0 +1,464 @@
+package lsp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
+)
+
+// session is one live connection to a server, tagged with the
+// generation of the start that made it.
+type session struct {
+	conn *jsonrpc.Conn
+	gen  int
+}
+
+// server is one pair's state machine and what its process holds.
+type server struct {
+	m    *Manager
+	pair Pair
+	root string // the directory the server serves, absolute in the place
+
+	startMu sync.Mutex // serialises the moves out of off and failed, and stop
+
+	mu      sync.Mutex
+	state   State
+	starts  int
+	gen     int
+	ready   chan struct{} // closed when the current start has settled, or was stopped
+	failure string
+	conn    *jsonrpc.Conn
+	proc    agentworkspace.Process
+	cancel  context.CancelFunc
+	printed []byte // the tail of what the server logged
+
+	syncMu    sync.Mutex // one sync at a time; guards docs, listing and baselined
+	docs      map[string]*document
+	listing   map[string]string
+	head      string // HEAD's object id at the last look
+	baselined bool
+
+	dmu    sync.Mutex // guards the diagnostics state
+	pubSeq int
+	// filesDropped counts publishes dropped for a new file past the
+	// bound on files kept.
+	filesDropped int
+	diags        map[string]*published
+	want         map[string]wanted
+	wake         chan struct{}
+}
+
+type document struct {
+	version int
+	hash    string
+}
+
+func newServer(m *Manager, p Pair) *server {
+	closed := make(chan struct{})
+	close(closed)
+	return &server{
+		m:     m,
+		pair:  p,
+		root:  path.Join(m.ws.Root(), p.Dir),
+		state: StateOff,
+		ready: closed,
+		docs:  map[string]*document{},
+		diags: map[string]*published{},
+		want:  map[string]wanted{},
+		wake:  make(chan struct{}),
+	}
+}
+
+func (s *server) status() PairStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return PairStatus{
+		Ecosystem: s.pair.Ecosystem,
+		Dir:       s.pair.Dir,
+		Command:   append([]string(nil), s.pair.Command...),
+		Globs:     append([]string(nil), s.pair.Globs...),
+		State:     s.state,
+		Starts:    s.starts,
+		Failure:   s.failure,
+	}
+}
+
+func (s *server) describe() string {
+	where := "the workspace root"
+	if s.pair.Dir != "" {
+		where = s.pair.Dir
+	}
+	return fmt.Sprintf("the %s language server (%s) in %s", s.pair.Ecosystem, strings.Join(s.pair.Command, " "), where)
+}
+
+// allowed asks the policy whether the server may be started. A nil
+// return means it may, a *notAnswered that it may not, and the
+// context's error that the caller's own wait ended.
+func (s *server) allowed(ctx context.Context) error {
+	allow := s.m.opts.Allow
+	if allow == nil {
+		return &notAnswered{state: StateOff, msg: fmt.Sprintf("%s is not running and starting it is not allowed: no Allow policy is set. The command that would start it is: %s", s.describe(), strings.Join(s.pair.Command, " "))}
+	}
+	if err := allow(ctx, s.pair); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err() // the caller's own end, not a refusal
+		}
+		return &notAnswered{state: StateOff, msg: fmt.Sprintf("%s is not running and starting it is not allowed: %v. The command that would start it is: %s", s.describe(), err, strings.Join(s.pair.Command, " "))}
+	}
+	return nil
+}
+
+// beginStart moves an off or failed server to starting. The caller holds
+// startMu and has checked the policy.
+func (s *server) beginStart() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state = StateStarting
+	s.gen++
+	s.starts++
+	s.failure = ""
+	s.printed = nil
+	s.ready = make(chan struct{})
+	gen := s.gen
+	ctx, cancel := context.WithCancel(s.m.ctx)
+	s.cancel = cancel
+	s.m.spawn(func() { s.run(ctx, gen) })
+}
+
+// acquire returns the live session, starting an off server when the
+// policy allows. A *notAnswered error says why there is none.
+func (s *server) acquire(ctx context.Context) (session, error) {
+	for {
+		s.mu.Lock()
+		switch s.state {
+		case StateReady:
+			sess := session{conn: s.conn, gen: s.gen}
+			s.mu.Unlock()
+			return sess, nil
+		case StateFailed:
+			f := s.failure
+			s.mu.Unlock()
+			return session{}, &notAnswered{state: StateFailed, msg: fmt.Sprintf("%s failed: %s. Start it again with Start; nothing restarts it.", s.describe(), f)}
+		case StateStarting:
+			ready, gen := s.ready, s.gen
+			s.mu.Unlock()
+			select {
+			case <-ready:
+			case <-ctx.Done():
+				return session{}, ctx.Err()
+			}
+			s.mu.Lock()
+			changed := s.gen != gen
+			s.mu.Unlock()
+			if changed {
+				return session{}, &notAnswered{state: s.status().State, msg: "the language server was stopped or restarted while this query waited"}
+			}
+		default: // off
+			s.mu.Unlock()
+			if err := s.tryStart(ctx); err != nil {
+				return session{}, err
+			}
+		}
+	}
+}
+
+// tryStart starts an off server when the policy allows it. The policy
+// runs without any lock held, so a slow one stops nothing: Stop, Status
+// and other queries are not kept waiting on it. After it answers, the
+// state is looked at again, since another caller may have started or
+// stopped the pair meanwhile; then this call leaves it to them.
+func (s *server) tryStart(ctx context.Context) error {
+	s.mu.Lock()
+	state, gen := s.state, s.gen
+	s.mu.Unlock()
+	if state != StateOff {
+		return nil
+	}
+	if err := s.allowed(ctx); err != nil {
+		return err
+	}
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if s.m.isClosed() {
+		return ErrClosed
+	}
+	s.mu.Lock()
+	moved := s.state != StateOff || s.gen != gen
+	s.mu.Unlock()
+	if moved {
+		return nil
+	}
+	s.beginStart()
+	return nil
+}
+
+// settle moves a starting server of generation gen to its end state.
+func (s *server) settle(gen int, state State, failure string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen != gen || s.state != StateStarting {
+		return false
+	}
+	s.state = state
+	s.failure = failure
+	close(s.ready)
+	return true
+}
+
+func (s *server) failureText(reason string) string {
+	s.mu.Lock()
+	printed := strings.TrimSpace(string(s.printed))
+	s.mu.Unlock()
+	if printed != "" {
+		reason += "; it printed: " + printed
+	}
+	clipped, cut := clipBytes(reason, s.m.opts.MaxFailureBytes)
+	if cut {
+		clipped += "..."
+	}
+	return clipped
+}
+
+func (s *server) log(msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.printed = append(s.printed, msg...)
+	s.printed = append(s.printed, '\n')
+	if over := len(s.printed) - 4096; over > 0 {
+		s.printed = s.printed[over:]
+	}
+}
+
+func (s *server) run(ctx context.Context, gen int) {
+	m := s.m
+	bctx, cancelBound := m.withBound(ctx, m.opts.StartTimeout)
+	defer cancelBound()
+
+	// Start may hang, so it runs apart and the bound is waited on.
+	type started struct {
+		proc agentworkspace.Process
+		err  error
+	}
+	ch := make(chan started, 1)
+	go func() {
+		p, err := m.ws.Start(ctx, agentworkspace.Command{Args: s.pair.Command, Dir: s.pair.Dir})
+		ch <- started{p, err}
+	}()
+	var proc agentworkspace.Process
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			s.settle(gen, StateFailed, s.failureText(fmt.Sprintf("it could not be started: %v", r.err)))
+			return
+		}
+		proc = r.proc
+	case <-bctx.Done():
+		go func() { // a start that finishes late is ended
+			if r := <-ch; r.proc != nil {
+				r.proc.Close()
+			}
+		}()
+		if timedOut(bctx) {
+			s.settle(gen, StateFailed, s.failureText(fmt.Sprintf("it was not started within %s", m.opts.StartTimeout)))
+		}
+		return
+	}
+	conn := jsonrpc.NewConn(proc.Stdout(), proc.Stdin(), jsonrpc.WithNotificationHandler(s.notification))
+
+	s.mu.Lock()
+	current := s.gen == gen && s.state == StateStarting
+	if current {
+		s.conn, s.proc = conn, proc
+	}
+	s.mu.Unlock()
+	if !current {
+		conn.Close()
+		proc.Close()
+		return
+	}
+
+	s.syncMu.Lock()
+	s.docs = map[string]*document{}
+	s.listing = nil
+	s.head = ""
+	s.baselined = false
+	s.syncMu.Unlock()
+	s.dmu.Lock()
+	s.diags = map[string]*published{}
+	s.want = map[string]wanted{}
+	s.filesDropped = 0
+	s.dmu.Unlock()
+
+	fail := func(reason string) {
+		if s.settle(gen, StateFailed, s.failureText(reason)) {
+			conn.Close()
+			proc.Close()
+		}
+	}
+
+	var result json.RawMessage
+	err := conn.Call(bctx, "initialize", s.initializeParams(), &result)
+	timeout := timedOut(bctx)
+	switch {
+	case err == nil:
+	case timeout:
+		fail(fmt.Sprintf("it did not answer initialize within %s", m.opts.StartTimeout))
+		return
+	case errors.Is(err, context.Canceled) && ctx.Err() != nil:
+		return // stopped; stop closes the process
+	default:
+		fail(fmt.Sprintf("initialize failed: %v", err))
+		return
+	}
+	if err := conn.Notify(ctx, "initialized", struct{}{}); err != nil {
+		fail(fmt.Sprintf("initialized could not be sent: %v", err))
+		return
+	}
+	s.baseline(ctx, session{conn: conn, gen: gen})
+
+	if !s.settle(gen, StateReady, "") {
+		return
+	}
+	go s.watch(session{conn: conn, gen: gen})
+}
+
+// watch moves a ready server to failed when its connection ends.
+func (s *server) watch(sess session) {
+	<-sess.conn.Done()
+	s.ended(sess)
+}
+
+// ended records that the process of a ready server's session is gone.
+// Nothing restarts it: it stays failed until Start.
+func (s *server) ended(sess session) {
+	text := s.failureText(fmt.Sprintf("the process ended: %v", sess.conn.Err()))
+	s.mu.Lock()
+	if s.gen != sess.gen || s.state != StateReady {
+		s.mu.Unlock()
+		return
+	}
+	s.state = StateFailed
+	s.failure = text
+	cancel, proc := s.cancel, s.proc
+	s.proc = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if proc != nil {
+		s.m.spawn(func() { proc.Close() })
+	}
+}
+
+// stop moves a starting, ready or failed server to off. The caller holds
+// startMu.
+func (s *server) stop() {
+	s.mu.Lock()
+	if s.state == StateOff {
+		s.mu.Unlock()
+		return
+	}
+	if s.state == StateStarting {
+		close(s.ready)
+	}
+	conn, proc, cancel := s.conn, s.proc, s.cancel
+	s.state = StateOff
+	s.gen++
+	s.failure = ""
+	s.conn, s.proc, s.cancel = nil, nil, nil
+	s.mu.Unlock()
+	if conn != nil {
+		conn.Close()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if proc != nil {
+		s.m.spawn(func() { proc.Close() })
+	}
+}
+
+// shutdown ends the server for Close: shutdown and exit within the
+// bound when it is ready, then the connection and the process.
+func (s *server) shutdown(bound time.Duration) {
+	s.mu.Lock()
+	state := s.state
+	if state == StateStarting {
+		close(s.ready)
+	}
+	conn, proc, cancel := s.conn, s.proc, s.cancel
+	s.state = StateOff
+	s.gen++
+	s.conn, s.proc, s.cancel = nil, nil, nil
+	s.mu.Unlock()
+	if conn != nil && state == StateReady {
+		ctx, done := s.m.withBound(context.Background(), bound)
+		if err := conn.Call(ctx, "shutdown", nil, nil); err == nil {
+			if err := conn.Notify(ctx, "exit", nil); err == nil {
+				select {
+				case <-conn.Done():
+				case <-ctx.Done():
+				}
+			}
+		}
+		done()
+	}
+	if conn != nil {
+		conn.Close()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if proc != nil {
+		proc.Close()
+	}
+}
+
+func (s *server) initializeParams() map[string]any {
+	uri := fileURI(s.root)
+	name := path.Base(s.root)
+	return map[string]any{
+		"processId": nil,
+		"clientInfo": map[string]any{
+			"name": "agentecosystem",
+		},
+		"rootUri": uri,
+		"workspaceFolders": []map[string]any{
+			{"uri": uri, "name": name},
+		},
+		"capabilities": map[string]any{
+			"general": map[string]any{
+				"positionEncodings": []string{"utf-16"},
+			},
+			"textDocument": map[string]any{
+				"synchronization": map[string]any{"didSave": false},
+				"publishDiagnostics": map[string]any{
+					"versionSupport": true,
+				},
+				"hover": map[string]any{
+					"contentFormat": []string{"markdown", "plaintext"},
+				},
+				"definition": map[string]any{"linkSupport": false},
+				"references": map[string]any{},
+				"documentSymbol": map[string]any{
+					"hierarchicalDocumentSymbolSupport": true,
+				},
+				"rename": map[string]any{"prepareSupport": false},
+			},
+			"workspace": map[string]any{
+				"workspaceFolders":      true,
+				"symbol":                map[string]any{},
+				"didChangeWatchedFiles": map[string]any{"dynamicRegistration": false},
+			},
+		},
+	}
+}

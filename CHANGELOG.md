@@ -6,3 +6,32 @@ uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
 ## Unreleased
+
+### Added
+
+- `lsp/internal/jsonrpc`: a JSON-RPC 2.0 connection with LSP `Content-Length`
+  framing, size bounds, `$/cancelRequest` on a cancelled call, and a
+  handler for the server's requests and notifications.
+- `lsp`: `Manager`, a language server for each (ecosystem, directory)
+  pair as a state machine (off, starting, ready, failed), with `Start`,
+  `Stop`, `Status` and `Close`; file sync before a query; the queries
+  `Definition`, `References`, `Hover`, `Symbols`, `WorkspaceSymbols`,
+  `Rename` and `Diagnostics`; and `Shipped`, the default pairs for Go,
+  Rust, TypeScript and Python. Only gopls is tested for real.
+- The sync lists the tree against HEAD (staged changes included), and
+  follows HEAD when it moves (checkouts, branch switches). The
+  connection bounds header reads, requests in flight and
+  `workspace/configuration` items; stored diagnostics are bounded in
+  files and in items per file.
+- The policy (`Options.Allow`) runs with no lock held; the start of a
+  process is bounded by the start bound as `initialize` is; a start does
+  not begin once `Close` has begun. Rename bounds its edits before it
+  reads any file and clips new text (`Options.MaxEditBytes`). A listing
+  over the sync bound is taken as a baseline and says so in
+  `Meta.Message`. The JSON-RPC package is internal
+  (`lsp/internal/jsonrpc`).
+- Stored diagnostics are clipped in bytes when they arrive. The sync
+  keeps the last HEAD while a listing is over the bound, takes a fresh
+  baseline (behind once) when git no longer has it, and sends created
+  (untracked and new) and deleted (gone) types in
+  `workspace/didChangeWatchedFiles`.
