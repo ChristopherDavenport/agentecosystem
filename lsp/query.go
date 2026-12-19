@@ -275,9 +275,10 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 			return fmt.Errorf("lsp: reading the locations: %w", err)
 		}
 		f := &files{s: q.s}
-		for _, l := range locs {
+		for i, l := range locs {
 			if len(res.Locations) >= q.s.m.opts.MaxLocations {
 				q.meta.Truncated = true
+				q.meta.More = len(locs) - i
 				break
 			}
 			res.Locations = append(res.Locations, f.location(l.URI, *l.Range))
@@ -434,6 +435,9 @@ func (m *Manager) Symbols(ctx context.Context, file string) (SymbolsResult, erro
 			return true
 		}
 		walk(raw, "")
+		if q.meta.Truncated {
+			q.meta.More = countSymbols(raw) - len(res.Symbols)
+		}
 		return nil
 	})
 	res.Meta = meta
@@ -476,9 +480,10 @@ func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsRe
 				return err
 			}
 			f := &files{s: q.s}
-			for _, r := range raw {
+			for i, r := range raw {
 				if len(res.Symbols) >= q.s.m.opts.MaxLocations {
 					q.meta.Truncated = true
+					q.meta.More = len(raw) - i
 					break
 				}
 				res.Symbols = append(res.Symbols, f.symbol("", r))
@@ -504,7 +509,7 @@ func (m *Manager) acrossReady(ctx context.Context, ask func(s *server) (Meta, er
 	}
 	out := Meta{Pairs: m.Status()}
 	if len(ready) == 0 {
-		out.Message = "no language server is ready; ask about a file to start the one that covers it, or Start one"
+		out.Message = fmt.Sprintf("no language server is running; ask about a file to start the one that covers it, or start one with %s", m.opts.StartHint)
 		return out, nil
 	}
 	var msgs []string
@@ -516,6 +521,7 @@ func (m *Manager) acrossReady(ctx context.Context, ask func(s *server) (Meta, er
 		out.Answered = out.Answered || part.Answered
 		out.Behind = out.Behind || part.Behind
 		out.Truncated = out.Truncated || part.Truncated
+		out.More += part.More
 		if part.Message != "" {
 			msgs = append(msgs, part.Message)
 		}
@@ -565,6 +571,7 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 		addOp := func(text string) {
 			if len(res.Unsupported) >= opts.MaxLocations {
 				q.meta.Truncated = true
+				q.meta.More++
 				return
 			}
 			res.Unsupported = append(res.Unsupported, text)
@@ -615,9 +622,12 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 		// The budget is spent before any file is read: only the files
 		// that keep an edit are looked at.
 		budget := opts.MaxLocations
-		for _, e := range entries {
+		for i, e := range entries {
 			if budget == 0 {
 				q.meta.Truncated = true
+				for _, rest := range entries[i:] {
+					q.meta.More += len(rest.raw)
+				}
 				break
 			}
 			slices.SortStableFunc(e.raw, func(a, b rawTextEdit) int {
@@ -627,6 +637,7 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 				return a.Range.Start.Character - b.Range.Start.Character
 			})
 			if len(e.raw) > budget {
+				q.meta.More += len(e.raw) - budget
 				e.raw = e.raw[:budget]
 				q.meta.Truncated = true
 			}
@@ -659,4 +670,13 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 	})
 	res.Meta = meta
 	return res, err
+}
+
+// countSymbols counts a symbol tree's nodes.
+func countSymbols(list []rawSymbol) int {
+	n := len(list)
+	for _, r := range list {
+		n += countSymbols(r.Children)
+	}
+	return n
 }

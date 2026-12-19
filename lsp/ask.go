@@ -116,7 +116,7 @@ func (m *Manager) refusal(ctx context.Context, s *server, sess session, qctx con
 	if errors.Is(err, jsonrpc.ErrEnded) {
 		s.ended(sess)
 		st := s.status()
-		return fmt.Sprintf("%s ended: %s. Start it again with Start; nothing restarts it.", s.describe(), st.Failure), true
+		return fmt.Sprintf("%s ended: %s. Start it again with %s; nothing restarts it.", s.describe(), st.Failure, m.opts.StartHint), true
 	}
 	var je *jsonrpc.Error
 	if errors.As(err, &je) {

@@ -413,9 +413,9 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		}
 		s.listing, s.head, s.baselined = cur, head, true
 		if g.lost {
-			return true, "git no longer has the commit the language server was last told about (history was rewritten), so it may be behind; stopping it and starting it again gives it a fresh view"
+			return true, fmt.Sprintf("git no longer has the commit the language server was last told about (history was rewritten), so it may be behind; stopping it and starting it again gives it a fresh view (%s, then %s)", s.m.opts.StopHint, s.m.opts.StartHint)
 		}
-		return true, fmt.Sprintf("the place differs from its last commit in more files than the sync bound of %d, so the language server may be behind; stopping it and starting it again gives it a fresh view", s.m.opts.MaxSyncFiles)
+		return true, fmt.Sprintf("the place differs from its last commit in more files than the sync bound of %d, so the language server may be behind; stopping it and starting it again gives it a fresh view (%s, then %s)", s.m.opts.MaxSyncFiles, s.m.opts.StopHint, s.m.opts.StartHint)
 	}
 	cur := make(map[string]string, len(g.changed))
 	texts := map[string][]byte{}

@@ -20,6 +20,11 @@ versions may break the API.
   oldest last query and no query in flight, reported in `Meta.Stopped`
   and the message (or `StartResult.Stopped`) and in the stopped pair's
   `Status.StoppedFor`; with none idle to stop, the start is refused.
+- `Options.StartHint` and `Options.StopHint` name, in messages, how to
+  start and stop a server (defaults `Start` and `language_server stop`).
+- `Meta.More` counts the items a bound cut when the count is known.
+- `Diagnostics` for the place and `WorkspaceSymbols` with no server
+  running answer `Answered: false`, with how to start one and the pairs.
 
 ## v0.0.1 - 2026-12-18
 

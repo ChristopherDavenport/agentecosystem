@@ -249,3 +249,62 @@ func TestCloseRacingStartsAndEvictionsLeavesNothingRunning(t *testing.T) {
 	}
 	eventually(t, "goroutines to end", func() bool { return runtime.NumGoroutine() <= before+30 })
 }
+
+func TestHintsReplaceTheMethodNamesInMessages(t *testing.T) {
+	opts := Options{StartHint: "the start tool", StopHint: "the stop tool", MaxRunning: 1}
+	// A failed server.
+	ws := newEnv(t, basicFiles, true)
+	ws.startErr = errors.New("no such program")
+	m := newManager(t, ws, Options{Allow: AllowAll, StartHint: opts.StartHint})
+	meta, _ := ping(tctx(t), m, "a.go")
+	if !strings.Contains(meta.Message, "Start it again with the start tool") {
+		t.Fatalf("message = %q", meta.Message)
+	}
+	meta, _ = ping(tctx(t), m, "a.go")
+	if !strings.Contains(meta.Message, "with the start tool;") || strings.Contains(meta.Message, "with Start") {
+		t.Fatalf("message = %q", meta.Message)
+	}
+	// The cap's refusal, with every server busy.
+	ws2 := newEnv(t, map[string]string{"a/x.go": "package a\n", "b/y.go": "package b\n"}, true)
+	busy, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	ws2.configure = func(f *fakeServer) {
+		f.on("test/ping", func(ctx context.Context, _ jsonRaw) (any, error) {
+			once.Do(func() { close(busy); <-release })
+			return nil, nil
+		})
+	}
+	opts.Allow = AllowAll
+	m2 := newManager(t, ws2, opts, threePairs()[:2]...)
+	go func() { _, _ = ping(tctx(t), m2, "a/x.go") }()
+	<-busy
+	meta, _ = ping(tctx(t), m2, "b/y.go")
+	close(release)
+	if !strings.Contains(meta.Message, "stop one with the stop tool") {
+		t.Fatalf("message = %q", meta.Message)
+	}
+	// The defaults keep today's wording.
+	d := Options{}.withDefaults()
+	if d.StartHint != "Start" || d.StopHint != "language_server stop" {
+		t.Fatalf("defaults = %q, %q", d.StartHint, d.StopHint)
+	}
+}
+
+func TestNoRunningServerAnswersWithHowToStartOne(t *testing.T) {
+	ws := newEnv(t, basicFiles, true)
+	m := newManager(t, ws, Options{Allow: AllowAll, StartHint: "the start tool"})
+	d, err := m.Diagnostics(tctx(t), "")
+	if err != nil || d.Answered || d.Settled || len(d.Pairs) != 1 || !strings.Contains(d.Message, "no language server is running") || !strings.Contains(d.Message, "the start tool") {
+		t.Fatalf("diagnostics = %+v, %v", d, err)
+	}
+	if d.Diagnostics == nil || len(d.Diagnostics) != 0 {
+		t.Fatalf("diagnostics = %#v", d.Diagnostics)
+	}
+	s, err := m.WorkspaceSymbols(tctx(t), "x")
+	if err != nil || s.Answered || len(s.Pairs) != 1 || !strings.Contains(s.Message, "the start tool") {
+		t.Fatalf("symbols = %+v, %v", s, err)
+	}
+	if ws.startCount() != 0 {
+		t.Fatal("something was started")
+	}
+}

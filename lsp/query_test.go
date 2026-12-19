@@ -116,7 +116,7 @@ func TestReferences(t *testing.T) {
 	if err != nil || !res.Answered {
 		t.Fatalf("res = %+v, %v", res, err)
 	}
-	if !res.Truncated || len(res.Locations) != 3 {
+	if !res.Truncated || res.More != 1 || len(res.Locations) != 3 {
 		t.Fatalf("locations = %+v, truncated %v", res.Locations, res.Truncated)
 	}
 	if got := res.Locations[1]; got.File != "b.go" || got.Line != 3 || got.Column != 6 || got.Text != "func B() {}" {
@@ -235,7 +235,7 @@ func TestSymbols(t *testing.T) {
 func TestWorkspaceSymbolsStartsNothing(t *testing.T) {
 	ws, m := queryEnv(t, Options{}, func(*fakeWS, *fakeServer) {})
 	res, err := m.WorkspaceSymbols(tctx(t), "x")
-	if err != nil || res.Answered || !strings.Contains(res.Message, "no language server is ready") {
+	if err != nil || res.Answered || !strings.Contains(res.Message, "no language server is running") {
 		t.Fatalf("res = %+v, %v", res, err)
 	}
 	if ws.startCount() != 0 {
@@ -537,6 +537,9 @@ func TestRenameBoundsBeforeReadingAndClips(t *testing.T) {
 	for _, f := range res.Files {
 		total += len(f.Edits)
 	}
+	if res.More != 7 { // ten edits in five files, three kept
+		t.Fatalf("more = %d", res.More)
+	}
 	if total != 3 || len(res.Files) != 2 || res.Files[0].File != "r1.go" || res.Files[1].File != "r2.go" || len(res.Files[1].Edits) != 1 {
 		t.Fatalf("files = %+v", res.Files)
 	}
@@ -554,5 +557,36 @@ func TestRenameBoundsBeforeReadingAndClips(t *testing.T) {
 	}
 	if len(res.Unsupported) != 1 || len(res.Unsupported[0]) > len("create file ")+200 {
 		t.Fatalf("unsupported = %q", res.Unsupported)
+	}
+}
+
+func TestSymbolsMoreCountsWhatWasCut(t *testing.T) {
+	rng := loc("", 0, 0, 1)["range"]
+	_, m := queryEnv(t, Options{MaxLocations: 2}, func(ws *fakeWS, f *fakeServer) {
+		f.on("textDocument/documentSymbol", func(context.Context, jsonRaw) (any, error) {
+			return []any{
+				map[string]any{"name": "T", "kind": 23, "range": rng, "selectionRange": rng, "children": []any{
+					map[string]any{"name": "F", "kind": 8, "range": rng, "selectionRange": rng},
+					map[string]any{"name": "G", "kind": 8, "range": rng, "selectionRange": rng},
+				}},
+				map[string]any{"name": "Run", "kind": 12, "range": rng, "selectionRange": rng},
+			}, nil
+		})
+		f.on("workspace/symbol", func(context.Context, jsonRaw) (any, error) {
+			return []any{
+				map[string]any{"name": "A", "kind": 12, "location": loc(ws.uri("b.go"), 0, 0, 1)},
+				map[string]any{"name": "B", "kind": 12, "location": loc(ws.uri("b.go"), 0, 0, 1)},
+				map[string]any{"name": "C", "kind": 12, "location": loc(ws.uri("b.go"), 0, 0, 1)},
+				map[string]any{"name": "D", "kind": 12, "location": loc(ws.uri("b.go"), 0, 0, 1)},
+			}, nil
+		})
+	})
+	res, err := m.Symbols(tctx(t), "u.go")
+	if err != nil || !res.Truncated || res.More != 2 || len(res.Symbols) != 2 {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	ws, err := m.WorkspaceSymbols(tctx(t), "x")
+	if err != nil || !ws.Truncated || ws.More != 2 || len(ws.Symbols) != 2 {
+		t.Fatalf("ws = %+v, %v", ws, err)
 	}
 }

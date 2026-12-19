@@ -106,6 +106,12 @@ type Options struct {
 	// CloseTimeout bounds the shutdown of each server at Close.
 	// Default 5 seconds.
 	CloseTimeout time.Duration
+	// StartHint is how a message tells the reader to start a server, such
+	// as a tool name the layer above serves. Default "Start".
+	StartHint string
+	// StopHint is how a message tells the reader to stop a server.
+	// Default "language_server stop".
+	StopHint string
 	// MaxRunning is the most servers that run at once, counting those
 	// starting and ready. Zero takes the default, 4; a negative number
 	// sets no cap. A start that would pass it first stops the ready
@@ -162,6 +168,12 @@ func (o Options) withDefaults() Options {
 	dur(&o.SettleTimeout, 5*time.Second)
 	dur(&o.SyncTimeout, 5*time.Second)
 	dur(&o.CloseTimeout, 5*time.Second)
+	if o.StartHint == "" {
+		o.StartHint = "Start"
+	}
+	if o.StopHint == "" {
+		o.StopHint = "language_server stop"
+	}
 	if o.MaxRunning == 0 {
 		o.MaxRunning = 4
 	}
@@ -220,4 +232,8 @@ type Meta struct {
 	Stopped []string `json:"stopped,omitempty"`
 	// Truncated is true when a bound cut the data.
 	Truncated bool `json:"truncated,omitempty"`
+	// More counts the items a bound cut (locations, symbols, edits,
+	// diagnostics), when the count is known; zero does not mean none
+	// were cut, Truncated says that.
+	More int `json:"more,omitempty"`
 }

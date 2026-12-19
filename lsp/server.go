@@ -172,7 +172,7 @@ func (s *server) acquire(ctx context.Context) (sess session, stopped []string, e
 		case StateFailed:
 			f := s.failure
 			s.mu.Unlock()
-			return session{}, stopped, &notAnswered{state: StateFailed, msg: fmt.Sprintf("%s failed: %s. Start it again with Start; nothing restarts it.", s.describe(), f)}
+			return session{}, stopped, &notAnswered{state: StateFailed, msg: fmt.Sprintf("%s failed: %s. Start it again with %s; nothing restarts it.", s.describe(), f, s.m.opts.StartHint)}
 		case StateStarting:
 			ready, gen := s.ready, s.gen
 			s.mu.Unlock()
@@ -248,7 +248,7 @@ func (s *server) startWithRoom() (stopped []string, err error) {
 		for m.running(s) >= limit {
 			victim := m.makeRoom(s)
 			if victim == nil {
-				return stopped, &notAnswered{state: StateOff, msg: fmt.Sprintf("%d language servers are running, the cap; stop one with language_server stop", limit)}
+				return stopped, &notAnswered{state: StateOff, msg: fmt.Sprintf("%d language servers are running, the cap; stop one with %s", limit, m.opts.StopHint)}
 			}
 			stopped = append(stopped, victim.pair.name())
 		}

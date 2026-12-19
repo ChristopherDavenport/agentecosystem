@@ -167,6 +167,7 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 	if res.Omitted > 0 || res.NotKept > 0 || res.FilesNotKept > 0 {
 		res.Truncated = true
 	}
+	res.More = res.Omitted + res.NotKept
 	if res.FilesNotKept > 0 && res.Message == "" {
 		res.Message = "the server reported more files than are kept"
 	}
