@@ -1,9 +1,12 @@
 package project
 
 import (
+	"context"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func validated(f File) (string, error) {
@@ -93,5 +96,39 @@ func TestReservedEnv(t *testing.T) {
 	c.Env = map[string]string{"CI": "1", "GOMAXPROCS": "2"}
 	if msg, err := validated(File{Path: "workspace.md", Checks: []Check{c}}); err != nil {
 		t.Errorf("fine env: %s", msg)
+	}
+}
+
+func TestFindBounds(t *testing.T) {
+	ctx := context.Background()
+	big := strings.Repeat("x", 300<<10)
+	fsys := fstest.MapFS{
+		"workspace.md":   {Data: []byte("x")},
+		"a/workspace.md": {Data: []byte(big)},
+		"b/workspace.md": {Data: []byte("x"), Mode: fs.ModeSymlink},
+		"c/workspace.md": {Data: []byte("x")},
+		"d/workspace.md": {Data: []byte("x")},
+	}
+	paths, rep, err := Find(ctx, fsys, FindOptions{MaxFiles: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"workspace.md", "c/workspace.md"}; !slices.Equal(paths, want) {
+		t.Fatalf("paths = %v", paths)
+	}
+	reasons := map[string]string{}
+	for _, s := range rep.Skipped {
+		reasons[s.Path] = s.Reason
+	}
+	if reasons["a/workspace.md"] != "larger than the size bound" || reasons["d/workspace.md"] != "more files than the bound" {
+		t.Fatalf("skipped %+v", rep.Skipped)
+	}
+	if _, ok := reasons["b/workspace.md"]; ok {
+		t.Fatal("a symbolic link is reported as a file")
+	}
+	for _, p := range paths {
+		if p == "b/workspace.md" {
+			t.Fatal("a symbolic link is returned")
+		}
 	}
 }
