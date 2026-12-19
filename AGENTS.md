@@ -42,6 +42,12 @@ does not exist yet.
   attached to a write's result; every wait has a bound and a context;
   files are read through the place's `FS()` and commands run through its
   `Exec`, never the host's file system.
+- `lsp.Discover` finds a place's pairs from marker files (go.mod, Cargo.toml,
+  tsconfig.json or package.json, pyproject.toml, setup.py or
+  requirements.txt) through `FS()` alone: it follows no symlinked directory,
+  reads no file but a root `go.work` (64 KiB), and is bounded in depth,
+  directories and pairs, with a report of what was cut. `Manager.Pairs`
+  lists a manager's pairs; a manager may have none.
 - Only gopls is tested for real (`TestGopls`, skipped without it on
   `PATH`); the other shipped commands (`Shipped`) are not.
 

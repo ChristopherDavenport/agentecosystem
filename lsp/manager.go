@@ -72,6 +72,19 @@ func NewManager(ws agentworkspace.Starter, pairs []Pair, opts Options) (*Manager
 	return m, nil
 }
 
+// Pairs returns the pairs the manager was built with, in the order it
+// was given them.
+func (m *Manager) Pairs() []Pair {
+	out := make([]Pair, 0, len(m.servers))
+	for _, s := range m.servers {
+		p := s.pair
+		p.Command = slices.Clone(p.Command)
+		p.Globs = slices.Clone(p.Globs)
+		out = append(out, p)
+	}
+	return out
+}
+
 // Status lists every pair with its state, command and start count.
 func (m *Manager) Status() []PairStatus {
 	out := make([]PairStatus, 0, len(m.servers))

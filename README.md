@@ -21,6 +21,10 @@ is planned.
   diagnostics answer says which files the server has not answered for.
   `lsp.Shipped()` has the default pairs for Go, Rust, TypeScript and
   Python; only gopls has been run.
+- `lsp.Discover`: finds the pairs a place has from its marker files
+  (`go.mod`, `Cargo.toml`, `tsconfig.json`/`package.json`,
+  `pyproject.toml`/`setup.py`/`requirements.txt`), bounded, and says what
+  it cut.
 - `lsp/internal/jsonrpc` (internal): the JSON-RPC connection with LSP framing it stands on.
 
 The package offers a Go API; the tools over it are written in
