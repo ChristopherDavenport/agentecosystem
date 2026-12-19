@@ -27,6 +27,16 @@ is planned.
   (`go.mod`, `Cargo.toml`, `tsconfig.json`/`package.json`,
   `pyproject.toml`/`setup.py`/`requirements.txt`), bounded, and says what
   it cut.
+- `checks`: the checks an ecosystem gets with no configuration. `Shipped`
+  has, for Go, a `test` check (build the tests at the pin, run
+  `go test -json`, lay the person's `*_test.go` and `testdata` back) and
+  a `vet` check, and the usual test commands for Rust, TypeScript and
+  Python (unrun here). `Discover` finds a tree's projects by marker
+  files and names one check each (`go-test`, `go-test-tools`), moving its
+  paths under the project's directory.
+- `reader`: bounded readers for what a check prints (`exit`,
+  `go-test-json`, `tap`, `junit`), giving counts and the failing tests.
+  The text is the project's own: untrusted.
 - `lsp/internal/jsonrpc` (internal): the JSON-RPC connection with LSP framing it stands on.
 
 The package offers a Go API; the tools over it are written in

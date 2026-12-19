@@ -5,6 +5,16 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- `checks`: `Shipped` (default checks per ecosystem) and `Discover`
+  (derived, named checks for a tree's projects); `reader`: `Read` and
+  `Names` for the `exit`, `go-test-json`, `tap` and `junit` readers.
+  `lsp.Discover` and `checks.Discover` share `internal/walk`.
+- Requires agentworkspace v0.0.22.
+
 ## v0.0.2 - 2026-12-18
 
 ### Added

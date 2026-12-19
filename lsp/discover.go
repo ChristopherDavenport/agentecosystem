@@ -1,18 +1,13 @@
 package lsp
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"errors"
-	"fmt"
-	"io"
-	"io/fs"
-	"path"
 	"slices"
 	"strings"
 
 	"github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/agentecosystem/internal/walk"
 )
 
 // DiscoverOptions says what Discover looks for and how far it looks.
@@ -60,20 +55,6 @@ type DiscoverReport struct {
 	Unknown []string `json:"unknown,omitempty"`
 }
 
-const maxGoWorkBytes = 64 << 10
-
-var defaultSkip = []string{".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "venv", "__pycache__"}
-
-// markers lists, for each ecosystem, the marker files in order of
-// preference; a directory has the ecosystem when it holds the first of
-// them that exists.
-var markers = map[string][]string{
-	"go":         {"go.mod"},
-	"rust":       {"Cargo.toml"},
-	"typescript": {"tsconfig.json", "package.json"},
-	"python":     {"pyproject.toml", "setup.py", "requirements.txt"},
-}
-
 // Discover looks through the place for the ecosystems' marker files and
 // returns a pair for each directory that holds one, with the shipped
 // command, globs and language id (or the override's command), ordered by
@@ -93,26 +74,13 @@ var markers = map[string][]string{
 // reads up to 64 KiB. Nothing is started.
 func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOptions) ([]Pair, DiscoverReport, error) {
 	var rep DiscoverReport
-	if opts.MaxDepth <= 0 {
-		opts.MaxDepth = 4
-	}
-	if opts.MaxDirs <= 0 {
-		opts.MaxDirs = 5000
-	}
-	if opts.MaxEntries <= 0 {
-		opts.MaxEntries = opts.MaxDirs * 64
-	}
 	if opts.MaxPairs <= 0 {
 		opts.MaxPairs = 16
-	}
-	skip := opts.Skip
-	if skip == nil {
-		skip = defaultSkip
 	}
 	shipped := Shipped()
 	var want []string
 	for _, e := range opts.Ecosystems {
-		if _, ok := shipped[e]; !ok || markers[e] == nil {
+		if _, ok := shipped[e]; !ok || !walk.Known(e) {
 			if !slices.Contains(rep.Unknown, e) {
 				rep.Unknown = append(rep.Unknown, e)
 			}
@@ -125,91 +93,15 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 	if len(want) == 0 {
 		return nil, rep, nil
 	}
-
 	fsys := ws.FS()
-	found := map[string][]string{} // ecosystem -> directories, in walk order
-	visited, entriesRead := 0, 0
-	var walk func(dir string, depth int, claimed map[string]bool) error
-	walk = func(dir string, depth int, claimed map[string]bool) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if visited >= opts.MaxDirs || rep.EntriesCut {
-			rep.DirsCut = true
-			return nil
-		}
-		visited++
-		name := dir
-		if name == "" {
-			name = "."
-		}
-		entries, cut, err := readEntries(fsys, name, opts.MaxEntries-entriesRead)
-		entriesRead += len(entries)
-		if cut {
-			rep.EntriesCut, rep.DirsCut = true, true
-		}
-		if err != nil {
-			if dir == "" {
-				return err
-			}
-			return nil // a directory that cannot be read is passed over
-		}
-		files := map[string]bool{}
-		for _, e := range entries {
-			if e.Type().IsRegular() {
-				files[e.Name()] = true
-			}
-		}
-		next, copied := claimed, false
-		for _, eco := range want {
-			if eco == "go" {
-				if files["go.mod"] {
-					found[eco] = append(found[eco], dir)
-				}
-				continue
-			}
-			for _, mk := range markers[eco] {
-				if !files[mk] {
-					continue
-				}
-				if !claimed[eco] {
-					found[eco] = append(found[eco], dir)
-					if !copied {
-						next, copied = cloneSet(claimed), true
-					}
-					next[eco] = true
-				}
-				break
-			}
-		}
-		for _, e := range entries {
-			if rep.EntriesCut {
-				break
-			}
-			if !e.IsDir() { // a symbolic link to a directory is not IsDir
-				continue
-			}
-			n := e.Name()
-			if strings.HasPrefix(n, ".") || slices.Contains(skip, n) {
-				continue
-			}
-			if depth >= opts.MaxDepth {
-				rep.DirsCut = true
-				continue
-			}
-			if err := walk(path.Join(dir, n), depth+1, next); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if err := walk("", 0, map[string]bool{}); err != nil {
+	found, wrep, err := walk.Walk(ctx, fsys, want, walk.Options{MaxDepth: opts.MaxDepth, MaxDirs: opts.MaxDirs, MaxEntries: opts.MaxEntries, Skip: opts.Skip})
+	rep.DirsCut, rep.EntriesCut = wrep.DirsCut, wrep.EntriesCut
+	if err != nil {
 		return nil, rep, err
 	}
-
 	if slices.Contains(want, "go") {
 		var note string
-		found["go"], note = applyGoWork(fsys, found["go"])
+		found["go"], note = walk.ApplyGoWork(fsys, found["go"])
 		if note != "" {
 			rep.Notes = append(rep.Notes, note)
 		}
@@ -241,167 +133,4 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 	}
 	slices.Sort(rep.Unknown)
 	return pairs, rep, nil
-}
-
-func cloneSet(m map[string]bool) map[string]bool {
-	out := make(map[string]bool, len(m)+1)
-	for k, v := range m {
-		out[k] = v
-	}
-	return out
-}
-
-// applyGoWork replaces the modules a go.work at the root names with one
-// pair at the root. Directories are those holding a go.mod. A go.work
-// that is larger than the read cap, or that cannot be parsed, is ignored
-// (each module keeps its own pair) and the note says so.
-func applyGoWork(fsys fs.FS, dirs []string) ([]string, string) {
-	f, err := fsys.Open("go.work")
-	if err != nil {
-		return dirs, ""
-	}
-	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return dirs, ""
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxGoWorkBytes+1))
-	if err != nil {
-		return dirs, "go.work was ignored: it could not be read"
-	}
-	if len(data) > maxGoWorkBytes {
-		return dirs, fmt.Sprintf("go.work was ignored: it is larger than %d bytes, so each module has its own pair", maxGoWorkBytes)
-	}
-	used, err := parseGoWorkUse(bytes.NewReader(data))
-	if err != nil {
-		return dirs, "go.work was ignored: it could not be read as lines of text"
-	}
-	if len(used) == 0 {
-		return dirs, ""
-	}
-	var out []string
-	named := false
-	for _, d := range dirs {
-		if used[d] {
-			named = true
-			continue
-		}
-		out = append(out, d)
-	}
-	if named {
-		out = append(out, "")
-	}
-	return out, ""
-}
-
-// readEntries reads a directory's entries in batches, sorted by name,
-// at most limit of them. It says whether it stopped short of the end.
-func readEntries(fsys fs.FS, name string, limit int) (entries []fs.DirEntry, cut bool, err error) {
-	if limit <= 0 {
-		return nil, true, nil
-	}
-	f, err := fsys.Open(name)
-	if err != nil {
-		return nil, false, err
-	}
-	defer f.Close()
-	d, ok := f.(fs.ReadDirFile)
-	if !ok {
-		// No batches: read it whole and count after the fact.
-		all, err := fs.ReadDir(fsys, name)
-		if err != nil {
-			return nil, false, err
-		}
-		sortEntries(all)
-		if len(all) > limit {
-			all, cut = all[:limit], true
-		}
-		return all, cut, nil
-	}
-	for {
-		n := min(discoverBatch, limit-len(entries))
-		batch, err := d.ReadDir(n)
-		entries = append(entries, batch...)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, false, err
-		}
-		if len(entries) >= limit {
-			// Stopped at the limit; there may be nothing more.
-			if more, err := d.ReadDir(1); len(more) > 0 && err == nil {
-				cut = true
-			}
-			break
-		}
-	}
-	sortEntries(entries)
-	return entries, cut, nil
-}
-
-func sortEntries(entries []fs.DirEntry) {
-	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
-}
-
-const discoverBatch = 256
-
-// parseGoWorkUse reads the directories a go.work's use directives name,
-// as cleaned relative paths ("" for the root). It is tolerant: lines it
-// does not understand are skipped, and so are paths that leave the
-// root.
-func parseGoWorkUse(r io.Reader) (map[string]bool, error) {
-	used := map[string]bool{}
-	add := func(s string) {
-		s = strings.TrimSpace(s)
-		if i := strings.Index(s, "//"); i >= 0 {
-			s = strings.TrimSpace(s[:i])
-		}
-		s = strings.Trim(s, "\"`")
-		if s == "" {
-			return
-		}
-		c := path.Clean(s)
-		if c == "." {
-			c = ""
-		}
-		if path.IsAbs(c) || c == ".." || strings.HasPrefix(c, "../") {
-			return
-		}
-		used[c] = true
-	}
-	inBlock := false
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 4096), maxGoWorkBytes)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if i := strings.Index(line, "//"); i == 0 {
-			continue
-		}
-		switch {
-		case inBlock:
-			if strings.HasPrefix(line, ")") {
-				inBlock = false
-				continue
-			}
-			add(line)
-		case strings.HasPrefix(line, "use"):
-			rest := strings.TrimSpace(strings.TrimPrefix(line, "use"))
-			if strings.HasPrefix(rest, "(") {
-				rest = strings.TrimSpace(strings.TrimPrefix(rest, "("))
-				if rest == "" || strings.HasPrefix(rest, "//") {
-					inBlock = true
-					continue
-				}
-				if strings.HasSuffix(rest, ")") { // use ( ./a )
-					add(strings.TrimSuffix(rest, ")"))
-					continue
-				}
-				inBlock = true
-				add(rest)
-				continue
-			}
-			add(rest)
-		}
-	}
-	return used, sc.Err()
 }
