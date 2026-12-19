@@ -1,0 +1,182 @@
+// Package lsp runs language servers in a place and asks them questions.
+//
+// A [Manager] holds one state machine for each [Pair] of ecosystem and
+// directory: off, starting, ready or failed. Only a query or an explicit
+// [Manager.Start] starts a server, and only when the [Options.Allow]
+// policy says so; a server that dies stays failed until it is started
+// again. The queries (definition, references, hover, symbols, rename and
+// diagnostics) are reads. Before a query is answered the manager tells
+// the server of the files that changed in the place, so the answer is
+// about the tree as it is. Nothing is pushed: what a server knows reaches
+// the caller only when it asks.
+//
+// The server runs through the place's [agentworkspace.Starter] and is
+// spoken to over its standard input and output; files are read through
+// the place's file system and commands run through its Exec, so the
+// place may be a container or a remote one. The package offers a Go API
+// with plain result structs that marshal to JSON; tools over it are
+// written elsewhere.
+package lsp
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// State is where a server is in its life.
+type State string
+
+// The states of a server, as machine 3 of the design has them.
+const (
+	// StateOff means no process runs and nothing is starting one.
+	StateOff State = "off"
+	// StateStarting means the process was started and has not answered
+	// initialize yet.
+	StateStarting State = "starting"
+	// StateReady means the server answered initialize and its process is
+	// alive.
+	StateReady State = "ready"
+	// StateFailed means the start did not finish, or the process ended.
+	// Only Start moves it on.
+	StateFailed State = "failed"
+)
+
+// A Pair names one language server: the command that runs it, the
+// directory of the place it serves and the files that belong to it.
+type Pair struct {
+	// Ecosystem names the ecosystem, such as "go".
+	Ecosystem string `json:"ecosystem"`
+	// Dir is the directory the server serves, relative to the
+	// workspace root. Empty means the root.
+	Dir string `json:"dir"`
+	// Command is the command line that starts the server.
+	Command []string `json:"command"`
+	// Globs say which files belong to the pair, relative to Dir, such
+	// as "**/*.go". A "**" segment matches any number of directories
+	// and a "{a,b}" group alternates.
+	Globs []string `json:"globs"`
+	// LanguageID is the languageId sent in didOpen, such as "go".
+	LanguageID string `json:"languageId"`
+}
+
+// A PairStatus is one pair's state, as Status lists it.
+type PairStatus struct {
+	Ecosystem string   `json:"ecosystem"`
+	Dir       string   `json:"dir"`
+	Command   []string `json:"command"`
+	Globs     []string `json:"globs,omitempty"`
+	State     State    `json:"state"`
+	// Starts counts how many times the server was started.
+	Starts int `json:"starts"`
+	// Failure, for a failed pair, says why and what the server printed,
+	// clipped.
+	Failure string `json:"failure,omitempty"`
+}
+
+// Options bounds and configures a Manager. The zero value is usable: a
+// zero bound takes its default. A nil Allow refuses every start.
+type Options struct {
+	// Allow decides whether a pair's server may be started. A nil
+	// error allows it; a non-nil error's text says what would allow it,
+	// and is told to the caller.
+	Allow func(ctx context.Context, p Pair) error
+	// StartTimeout bounds a start, up to the answer to initialize.
+	// Default 60 seconds.
+	StartTimeout time.Duration
+	// QueryTimeout bounds one query, its sync included. Default 30
+	// seconds.
+	QueryTimeout time.Duration
+	// SettleTimeout bounds how long Diagnostics waits for the server to
+	// answer for the versions just sent. Default 5 seconds.
+	SettleTimeout time.Duration
+	// SyncTimeout bounds the listing of changed files. Default 5
+	// seconds.
+	SyncTimeout time.Duration
+	// MaxSyncFiles is the most changed files one listing may name; past
+	// it the sync is skipped and answers say the server may be behind.
+	// Default 5000.
+	MaxSyncFiles int
+	// MaxFileBytes is the largest file sent to a server. Default 4 MiB.
+	MaxFileBytes int64
+	// CloseTimeout bounds the shutdown of each server at Close.
+	// Default 5 seconds.
+	CloseTimeout time.Duration
+	// MaxLocations is the most locations, symbols or edits one answer
+	// holds. Default 200.
+	MaxLocations int
+	// MaxLineBytes clips the text of a location's line. Default 200.
+	MaxLineBytes int
+	// MaxHoverBytes clips hover text. Default 4096.
+	MaxHoverBytes int
+	// MaxDiagnosticsPerFile bounds the diagnostics listed for one file.
+	// Default 50.
+	MaxDiagnosticsPerFile int
+	// MaxDiagnostics bounds the diagnostics listed in all. Default 500.
+	MaxDiagnostics int
+	// MaxFailureBytes clips what a failed server printed. Default 2048.
+	MaxFailureBytes int
+	// After is the clock the bounds wait on, replaced in tests. It
+	// returns a channel that receives after the duration. The default is
+	// time.After.
+	After func(d time.Duration) <-chan time.Time
+}
+
+func (o Options) withDefaults() Options {
+	dur := func(p *time.Duration, d time.Duration) {
+		if *p <= 0 {
+			*p = d
+		}
+	}
+	num := func(p *int, n int) {
+		if *p <= 0 {
+			*p = n
+		}
+	}
+	dur(&o.StartTimeout, 60*time.Second)
+	dur(&o.QueryTimeout, 30*time.Second)
+	dur(&o.SettleTimeout, 5*time.Second)
+	dur(&o.SyncTimeout, 5*time.Second)
+	dur(&o.CloseTimeout, 5*time.Second)
+	num(&o.MaxSyncFiles, 5000)
+	num(&o.MaxLocations, 200)
+	num(&o.MaxLineBytes, 200)
+	num(&o.MaxHoverBytes, 4096)
+	num(&o.MaxDiagnosticsPerFile, 50)
+	num(&o.MaxDiagnostics, 500)
+	num(&o.MaxFailureBytes, 2048)
+	if o.MaxFileBytes <= 0 {
+		o.MaxFileBytes = 4 << 20
+	}
+	if o.After == nil {
+		o.After = time.After
+	}
+	return o
+}
+
+// AllowAll is an Options.Allow that allows every start.
+func AllowAll(context.Context, Pair) error { return nil }
+
+// ErrClosed is returned by a Manager's methods after Close.
+var ErrClosed = errors.New("lsp: the manager is closed")
+
+// Meta is what every query answer carries.
+type Meta struct {
+	// Answered is true when a ready server answered the question.
+	Answered bool `json:"answered"`
+	// Message, when the question was not answered, says why and what
+	// would change it.
+	Message string `json:"message,omitempty"`
+	// State is the state of the server that was asked, empty when no
+	// pair covers the question.
+	State State `json:"state,omitempty"`
+	// Server is the pair that was asked.
+	Server *PairStatus `json:"server,omitempty"`
+	// Pairs lists every pair, when none covers the file.
+	Pairs []PairStatus `json:"pairs,omitempty"`
+	// Behind is true when the server may not have seen the latest
+	// changes: the listing of changed files was skipped or cut.
+	Behind bool `json:"behind,omitempty"`
+	// Truncated is true when a bound cut the data.
+	Truncated bool `json:"truncated,omitempty"`
+}
