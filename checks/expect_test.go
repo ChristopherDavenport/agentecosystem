@@ -45,6 +45,7 @@ func TestÜber(t *testing.T) {}
 		{"go:build", "//go:build integration\n\npackage m\nimport \"testing\"\nfunc TestA(t *testing.T) {}\n", []string{"TestA"}, "m", true},
 		{"+build", "// +build linux\n\npackage m\nimport \"testing\"\nfunc TestA(t *testing.T) {}\n", []string{"TestA"}, "m", true},
 		{"a comment that is not a constraint", "// Package m talks about //go:build in prose.\npackage m\nimport \"testing\"\nfunc TestA(t *testing.T) {}\n", []string{"TestA"}, "m", false},
+		{"skip in own body", "package m\nimport \"testing\"\nfunc TestA(t *testing.T) { if x { t.Skip() } }\nfunc TestB(t *testing.T) { t.Run(\"s\", func(t *testing.T) { t.Skipf(\"%d\", 1) }) }\nfunc TestC(t *testing.T) { helper(t) }\nfunc TestD(t *testing.T) { b.SkipNow() }\nfunc TestE(t *testing.T) { Skip() }\n", []string{"TestA", "TestB", "TestC", "TestD", "TestE"}, "m", false},
 		{"body-less declaration", "package m\nimport \"testing\"\nfunc TestA(t *testing.T)\n", nil, "m", false},
 	}
 	for _, tt := range tests {
@@ -52,6 +53,11 @@ func TestÜber(t *testing.T) {}
 			got, err := scanTestFile("x_test.go", []byte(tt.src))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tt.name == "skip in own body" {
+				if !got.maySkip["TestA"] || !got.maySkip["TestB"] || got.maySkip["TestC"] || !got.maySkip["TestD"] || got.maySkip["TestE"] {
+					t.Fatalf("maySkip = %v", got.maySkip)
+				}
 			}
 			if !slices.Equal(got.tests, tt.want) || got.pkg != tt.pkg || got.constrained != tt.constrained {
 				t.Fatalf("got %+v, want %v %s %v", got, tt.want, tt.pkg, tt.constrained)
@@ -129,9 +135,9 @@ func TestExpectedTests(t *testing.T) {
 	}
 	exp, notes := expectedTests(mapTree(files), "")
 	want := []Expected{
-		{"example.com/m", []string{"TestA", "TestB", "TestOut"}},
-		{"example.com/m/sub", []string{"TestS"}},
-		{"example.com/m/sub/deep", []string{"TestD"}},
+		{"example.com/m", []string{"TestA", "TestB", "TestOut"}, nil},
+		{"example.com/m/sub", []string{"TestS"}, nil},
+		{"example.com/m/sub/deep", []string{"TestD"}, nil},
 	}
 	if fmt.Sprint(exp) != fmt.Sprint(want) {
 		t.Fatalf("expect = %v, want %v", exp, want)
@@ -211,30 +217,30 @@ func recordedRun(t *testing.T, name string) reader.Summary {
 }
 
 func TestJudgeOnRecordedRuns(t *testing.T) {
-	m := func(tests ...string) []Expected { return []Expected{{"example.com/m", tests}} }
+	m := func(tests ...string) []Expected { return []Expected{{Package: "example.com/m", Tests: tests}} }
 	tests := []struct {
-		name            string
-		expect          []Expected
-		missing, failed string
+		name                     string
+		expect                   []Expected
+		missing, failed, skipped string
 	}{
-		{"pass", m("TestA", "TestB"), "", ""},
-		{"skip", m("TestRan", "TestSkipped"), "", ""},
-		{"fail", m("TestBad", "TestOK"), "", "example.com/m.TestBad"},
-		{"xtest", m("TestIn", "TestOut"), "", ""},
+		{"pass", m("TestA", "TestB"), "", "", ""},
+		{"skip", []Expected{{"example.com/m", []string{"TestRan", "TestSkipped"}, []string{"TestSkipped"}}}, "", "", ""},
+		{"fail", m("TestBad", "TestOK"), "", "example.com/m.TestBad", ""},
+		{"xtest", m("TestIn", "TestOut"), "", "", ""},
 		// An os.Exit(0) in an init: go test -json reports the package as
 		// passed and no test at all.
-		{"initexit", m("TestA", "TestB"), "example.com/m.TestA,example.com/m.TestB", ""},
+		{"initexit", m("TestA", "TestB"), "example.com/m.TestA,example.com/m.TestB", "", ""},
 		// A TestMain that never calls m.Run.
-		{"nomain", m("TestA"), "example.com/m.TestA", ""},
-		{"subtests", m("TestAfter", "TestParent"), "", "example.com/m.TestParent"},
-		{"pass", append(m("TestA"), Expected{"example.com/other", []string{"TestX"}}), "example.com/other.TestX", ""},
+		{"nomain", m("TestA"), "example.com/m.TestA", "", ""},
+		{"subtests", m("TestAfter", "TestParent"), "", "example.com/m.TestParent", ""},
+		{"pass", append(m("TestA"), Expected{"example.com/other", []string{"TestX"}, nil}), "example.com/other.TestX", "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := recordedRun(t, tt.name)
-			missing, failed := Judge(tt.expect, s)
-			if strings.Join(missing, ",") != tt.missing || strings.Join(failed, ",") != tt.failed {
-				t.Fatalf("missing %v, failed %v; ran %+v", missing, failed, s.Ran)
+			missing, failed, skipped := Judge(tt.expect, s)
+			if strings.Join(missing, ",") != tt.missing || strings.Join(failed, ",") != tt.failed || strings.Join(skipped, ",") != tt.skipped {
+				t.Fatalf("missing %v, failed %v, skipped %v; ran %+v", missing, failed, skipped, s.Ran)
 			}
 		})
 	}
@@ -244,11 +250,11 @@ func TestJudgeHandlesRepeatsAndNothing(t *testing.T) {
 	s := reader.Summary{Ran: []reader.Result{
 		{Package: "p", Test: "T", Outcome: "pass"}, {Package: "p", Test: "T", Outcome: "fail"}, {Package: "p", Test: "U", Outcome: "pass"},
 	}}
-	missing, failed := Judge([]Expected{{"p", []string{"T", "U", "V"}}}, s)
-	if strings.Join(missing, ",") != "p.V" || strings.Join(failed, ",") != "p.T" {
-		t.Fatalf("missing %v, failed %v", missing, failed)
+	missing, failed, skipped := Judge([]Expected{{Package: "p", Tests: []string{"T", "U", "V"}}}, s)
+	if strings.Join(missing, ",") != "p.V" || strings.Join(failed, ",") != "p.T" || skipped != nil {
+		t.Fatalf("missing %v, failed %v, skipped %v", missing, failed, skipped)
 	}
-	if m, f := Judge(nil, s); m != nil || f != nil {
+	if m, f, k := Judge(nil, s); m != nil || f != nil || k != nil {
 		t.Fatal("nothing expected, something named")
 	}
 }
@@ -322,15 +328,17 @@ func TestExpectAgreesWithARealRun(t *testing.T) {
 		t.Skip("go is not on PATH")
 	}
 	cases := []struct {
-		name            string
-		files           map[string]string
-		missing, failed int
+		name                     string
+		files                    map[string]string
+		missing, failed, skipped int
 	}{
-		{"normal", map[string]string{"a_test.go": tf("m", "TestA", "TestB"), "x_test.go": tf("m_test", "TestOut"), "sub/s_test.go": tf("sub", "TestS")}, 0, 0},
-		{"skip", map[string]string{"a_test.go": "package m\nimport \"testing\"\nfunc TestSk(t *testing.T) { t.Skip(\"x\") }\nfunc TestOK(t *testing.T) {}\n"}, 0, 0},
-		{"one fails", map[string]string{"a_test.go": "package m\nimport \"testing\"\nfunc TestBad(t *testing.T) { t.Fatal(\"x\") }\nfunc TestOK(t *testing.T) {}\n"}, 0, 1},
-		{"init exits", map[string]string{"a_test.go": tf("m", "TestA", "TestB"), "zz_test.go": "package m\nimport \"os\"\nfunc init() { os.Exit(0) }\n"}, 2, 0},
-		{"main never runs", map[string]string{"a_test.go": tf("m", "TestA"), "zz_test.go": "package m\nimport \"testing\"\nfunc TestMain(m *testing.M) {}\n"}, 1, 0},
+		{"normal", map[string]string{"a_test.go": tf("m", "TestA", "TestB"), "x_test.go": tf("m_test", "TestOut"), "sub/s_test.go": tf("sub", "TestS")}, 0, 0, 0},
+		{"skip", map[string]string{"a_test.go": "package m\nimport \"testing\"\nfunc TestSk(t *testing.T) { t.Skip(\"x\") }\nfunc TestOK(t *testing.T) {}\n"}, 0, 0, 0},
+		{"one fails", map[string]string{"a_test.go": "package m\nimport \"testing\"\nfunc TestBad(t *testing.T) { t.Fatal(\"x\") }\nfunc TestOK(t *testing.T) {}\n"}, 0, 1, 0},
+		{"init exits", map[string]string{"a_test.go": tf("m", "TestA", "TestB"), "zz_test.go": "package m\nimport \"os\"\nfunc init() { os.Exit(0) }\n"}, 2, 0, 0},
+		{"helper skips", map[string]string{"a_test.go": "package m\nimport \"testing\"\nfunc TestH(t *testing.T) { skipIt(t) }\nfunc TestOwn(t *testing.T) { t.Skip(\"mine\") }\n", "h_test.go": "package m\nimport \"testing\"\nfunc skipIt(t *testing.T) { t.Skip(\"h\") }\n"}, 0, 0, 1},
+		{"source skips", map[string]string{"a.go": "package m\nimport \"testing\"\nfunc Require(t *testing.T) { t.Skip(\"x\") }\n", "a_test.go": "package m\nimport \"testing\"\nfunc TestN(t *testing.T) { Require(t) }\n"}, 0, 0, 1},
+		{"main never runs", map[string]string{"a_test.go": tf("m", "TestA"), "zz_test.go": "package m\nimport \"testing\"\nfunc TestMain(m *testing.M) {}\n"}, 1, 0, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -357,9 +365,9 @@ func TestExpectAgreesWithARealRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			missing, failed := Judge(ds[0].Default.Expect, s)
-			if len(missing) != c.missing || len(failed) != c.failed {
-				t.Fatalf("missing %v, failed %v; expect %v; output %s", missing, failed, ds[0].Default.Expect, out)
+			missing, failed, skipped := Judge(ds[0].Default.Expect, s)
+			if len(missing) != c.missing || len(failed) != c.failed || len(skipped) != c.skipped {
+				t.Fatalf("missing %v, failed %v, skipped %v; expect %v; output %s", missing, failed, skipped, ds[0].Default.Expect, out)
 			}
 		})
 	}

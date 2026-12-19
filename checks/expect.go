@@ -31,6 +31,12 @@ type Expected struct {
 	// Tests are the top-level test functions (func TestXxx(*testing.T))
 	// of the package, sorted.
 	Tests []string `json:"tests"`
+	// MaySkip are the tests, a sorted subset of Tests, whose own body
+	// (closures and t.Run subtests inside it included) calls a method
+	// named Skip, Skipf or SkipNow. Only these may be reported skipped
+	// without it being a finding: see Judge. The list is parallel to
+	// Tests, which keeps its shape.
+	MaySkip []string `json:"maySkip,omitempty"`
 }
 
 // Bounds of the scan of the test files.
@@ -67,6 +73,7 @@ func nameConstrained(file string) bool {
 type scanned struct {
 	pkg         string
 	tests       []string
+	maySkip     map[string]bool
 	constrained bool // a //go:build or // +build line
 }
 
@@ -119,8 +126,37 @@ func scanTestFile(name string, src []byte) (scanned, error) {
 			continue
 		}
 		out.tests = append(out.tests, fn.Name.Name)
+		if callsSkip(fn.Body) {
+			if out.maySkip == nil {
+				out.maySkip = map[string]bool{}
+			}
+			out.maySkip[fn.Name.Name] = true
+		}
 	}
 	return out, nil
+}
+
+// callsSkip says whether a body, closures included, calls a method named
+// Skip, Skipf or SkipNow on any receiver. A skip made by a helper the
+// body calls is not seen: that is the point, since a helper can be
+// changed by whoever writes the source.
+func callsSkip(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+				switch sel.Sel.Name {
+				case "Skip", "Skipf", "SkipNow":
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // isTestName is go test's rule: "Test", then nothing or a character that
@@ -187,6 +223,7 @@ func expectedTests(fsys fs.FS, dir string) ([]Expected, []string) {
 	}
 
 	byPkg := map[string]map[string]bool{}
+	skipOK := map[string]map[string]bool{}
 	total, files, entries, dirs := 0, 0, 0, 0
 	excluded := 0
 	var excludedFiles []string
@@ -258,6 +295,12 @@ func expectedTests(fsys fs.FS, dir string) ([]Expected, []string) {
 			if byPkg[pkg] == nil {
 				byPkg[pkg] = map[string]bool{}
 			}
+			if skipOK[pkg] == nil {
+				skipOK[pkg] = map[string]bool{}
+			}
+			for t := range sc.maySkip {
+				skipOK[pkg][t] = true
+			}
 			for _, t := range sc.tests {
 				if !byPkg[pkg][t] {
 					byPkg[pkg][t] = true
@@ -283,7 +326,13 @@ func expectedTests(fsys fs.FS, dir string) ([]Expected, []string) {
 			tests = append(tests, t)
 		}
 		slices.Sort(tests)
-		out = append(out, Expected{Package: pkg, Tests: tests})
+		var may []string
+		for _, t := range tests {
+			if skipOK[pkg][t] {
+				may = append(may, t)
+			}
+		}
+		out = append(out, Expected{Package: pkg, Tests: tests, MaySkip: may})
 	}
 	slices.SortFunc(out, func(a, b Expected) int { return strings.Compare(a.Package, b.Package) })
 	return out, notes
@@ -306,34 +355,56 @@ func readBounded(fsys fs.FS, name string) ([]byte, error) {
 }
 
 // Judge holds a run to the tests expected of it. An expected test must be
-// reported as passed or skipped; one the run never reported (a TestMain
-// that does not run the tests, an os.Exit in an init, a test file that
-// was deleted) is in missing, and one reported as failed is in failed,
-// both as "package.Test" in the order of expect. Only top-level tests are
-// compared, as the reader lists only those. A summary whose Ran was cut
-// (Truncated) may name tests missing that did run: the caller should
-// treat that as not proven.
-func Judge(expect []Expected, s reader.Summary) (missing, failed []string) {
+// reported as passed. The others are named, as "package.Test" in the
+// order of expect:
+//
+//   - missing: the run never reported it (a TestMain that does not run the
+//     tests, an os.Exit in an init, a test file that was deleted);
+//   - failed: it was reported as failed;
+//   - skipped: it was reported as skipped and its own body, as the
+//     person wrote it, has no call to Skip, Skipf or SkipNow, so it does
+//     not skip of itself. The test you started with does not do that;
+//     something it calls does, and that may be the source the model
+//     wrote (if !impl.Ready() { t.Skip() } hides in Ready).
+//
+// A skip of a test whose own body calls Skip (Expected.MaySkip) is
+// accepted. A test the person wrote to skip through a helper is therefore
+// a visible false finding, by design: the helper cannot be told from
+// source that was changed, so such a test has to say Skip in its own body
+// to be trusted when it skips.
+//
+// Only top-level tests are compared, as the reader lists only those. A
+// summary whose Ran was cut (Truncated) may name tests missing that did
+// run: the caller should treat that as not proven.
+func Judge(expect []Expected, s reader.Summary) (missing, failed, skipped []string) {
 	type key struct{ pkg, test string }
+	rank := map[string]int{reader.OutcomePass: 1, reader.OutcomeSkip: 2, reader.OutcomeFail: 3}
 	seen := map[key]string{}
 	for _, r := range s.Ran {
 		k := key{r.Package, r.Test}
-		if seen[k] == reader.OutcomeFail || r.Outcome == reader.OutcomeFail {
-			seen[k] = reader.OutcomeFail
-			continue
+		if rank[r.Outcome] > rank[seen[k]] {
+			seen[k] = r.Outcome
 		}
-		seen[k] = r.Outcome
 	}
 	for _, e := range expect {
+		may := map[string]bool{}
+		for _, t := range e.MaySkip {
+			may[t] = true
+		}
 		for _, t := range e.Tests {
+			name := e.Package + "." + t
 			switch seen[key{e.Package, t}] {
-			case reader.OutcomePass, reader.OutcomeSkip:
+			case reader.OutcomePass:
+			case reader.OutcomeSkip:
+				if !may[t] {
+					skipped = append(skipped, name)
+				}
 			case reader.OutcomeFail:
-				failed = append(failed, e.Package+"."+t)
+				failed = append(failed, name)
 			default:
-				missing = append(missing, e.Package+"."+t)
+				missing = append(missing, name)
 			}
 		}
 	}
-	return missing, failed
+	return missing, failed, skipped
 }

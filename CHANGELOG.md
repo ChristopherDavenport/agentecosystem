@@ -20,6 +20,9 @@ versions may break the API.
   `reader.Summary.Ran` lists top-level test outcomes. A Go check's `Remove`
   names go.work, go.work.sum and vendor/** when the tree has none, and
   every Go command sets GOTOOLCHAIN=local, GOFLAGS= and GOENV=off.
+- `checks.Expected.MaySkip` lists the tests whose own body calls
+  Skip, Skipf or SkipNow, and `Judge` returns a third list, the tests
+  reported skipped that do not skip of themselves.
 - Requires agentworkspace v0.0.22.
 
 ## v0.0.2 - 2026-12-18

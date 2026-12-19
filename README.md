@@ -37,7 +37,9 @@ is planned.
   For Go, `Discover` also lists the tests the person's files declare
   (`Default.Expect`) so `Judge` can tell a run that skipped them (a
   `TestMain` that never calls `m.Run`, an `os.Exit` in an `init`) from a
-  pass, and removes a `go.work` or `vendor/` the tree did not have.
+  pass, and a test reported skipped whose own body has no `Skip` call (a
+  helper or the source skipped it: `Judge`'s third list, a visible false
+  finding for a test that skips through a helper), and removes a `go.work` or `vendor/` the tree did not have.
 - `reader`: bounded readers for what a check prints (`exit`,
   `go-test-json`, `tap`, `junit`), giving counts and the failing tests.
   The text is the project's own: untrusted.
