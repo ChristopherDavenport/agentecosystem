@@ -14,6 +14,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/ChristopherDavenport/agentecosystem/internal/naming"
 	"github.com/ChristopherDavenport/agentecosystem/project"
 )
 
@@ -30,14 +31,15 @@ const maxDepth = 16
 // changed; the error joins every refusal, none quoting a value. On an error
 // the File is the zero value.
 func Read(path string, data []byte) (project.File, []string, error) {
+	shown := naming.SafePath(path)
 	fail := func(err error) (project.File, []string, error) { return project.File{}, nil, err }
 	if len(data) > MaxInputBytes {
-		return fail(fmt.Errorf("%s: the file is %d bytes, at most %d", path, len(data), MaxInputBytes))
+		return fail(fmt.Errorf("%s: the file is %d bytes, at most %d", shown, len(data), MaxInputBytes))
 	}
 	sum := sha256.Sum256(data)
 	f := project.File{Path: path, Hash: hex.EncodeToString(sum[:])}
 
-	front, body, hasFront, err := split(path, data)
+	front, body, hasFront, err := split(shown, data)
 	if err != nil {
 		return fail(err)
 	}
@@ -50,7 +52,7 @@ func Read(path string, data []byte) (project.File, []string, error) {
 		return f, notes, nil
 	}
 
-	r := &reader{path: path}
+	r := &reader{path: shown}
 	root, err := r.parse(front)
 	if err != nil {
 		return fail(err)
@@ -100,7 +102,20 @@ type reader struct {
 
 // failAt records a refusal at the key path and line.
 func (r *reader) failAt(keyPath string, line int, format string, args ...any) {
-	r.errs = append(r.errs, fmt.Errorf("%s: %s: line %d: %s", r.path, keyPath, line, fmt.Sprintf(format, args...)))
+	r.errs = append(r.errs, fmt.Errorf("%s: %s: line %d: %s", r.path, safeKeyPath(keyPath), line, fmt.Sprintf(format, args...)))
+}
+
+// safeKeyPath prints a dotted key path with every component that is not a
+// plain key as <key>: the keys are the file's text.
+func safeKeyPath(kp string) string {
+	if kp == "front matter" {
+		return kp
+	}
+	parts := strings.Split(kp, ".")
+	for i, p := range parts {
+		parts[i] = naming.SafeKey(p)
+	}
+	return strings.Join(parts, ".")
 }
 
 var yamlLinePattern = regexp.MustCompile(`line ([0-9]+)`)

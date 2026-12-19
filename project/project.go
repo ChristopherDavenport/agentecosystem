@@ -22,6 +22,7 @@ import (
 
 	"github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/agentecosystem/internal/naming"
 	"github.com/ChristopherDavenport/agentecosystem/reader"
 )
 
@@ -143,9 +144,10 @@ func relDir(p string) bool {
 // A file with an error is not to be used.
 func (f *File) Validate(o Options) (notes []string, err error) {
 	o = o.withDefaults()
+	fp := naming.SafePath(f.Path)
 	var errs []error
 	bad := func(where, format string, args ...any) {
-		errs = append(errs, fmt.Errorf("%s: %s: %s", f.Path, where, fmt.Sprintf(format, args...)))
+		errs = append(errs, fmt.Errorf("%s: %s: %s", fp, where, fmt.Sprintf(format, args...)))
 	}
 	if len(f.Checks) > o.MaxChecks {
 		bad("checks", "more than %d checks", o.MaxChecks)
@@ -165,7 +167,7 @@ func (f *File) Validate(o Options) (notes []string, err error) {
 			bad(where, "name is not a check name (a lowercase letter, then lowercase letters, digits and dashes, at most 40 characters)")
 		}
 		if c.TimeoutSeconds > o.MaxTimeoutSeconds {
-			notes = append(notes, fmt.Sprintf("%s: %s: timeout: over the limit of %d seconds; this check is not offered", f.Path, where, o.MaxTimeoutSeconds))
+			notes = append(notes, fmt.Sprintf("%s: %s: timeout: over the limit of %d seconds; this check is not offered", fp, where, o.MaxTimeoutSeconds))
 			continue
 		}
 		validateCheck(c, where, o, bad)
@@ -175,7 +177,7 @@ func (f *File) Validate(o Options) (notes []string, err error) {
 	if f.ServicesFile != "" {
 		switch {
 		case path.Dir(f.Path) != ".":
-			notes = append(notes, fmt.Sprintf("%s: services.file: only the root %s may name a compose file; ignored", f.Path, FileName))
+			notes = append(notes, fmt.Sprintf("%s: services.file: only the root %s may name a compose file; ignored", fp, FileName))
 			f.ServicesFile = ""
 		case !relDir(f.ServicesFile):
 			bad("services.file", "must be a relative path inside the project, clean, with no '..'")
@@ -202,7 +204,7 @@ func (f *File) Validate(o Options) (notes []string, err error) {
 	}
 	if len(f.Body) > o.MaxBodyBytes {
 		f.Body = clipLines(f.Body, o.MaxBodyBytes)
-		notes = append(notes, fmt.Sprintf("%s: body: longer than %d bytes; cut at a line end", f.Path, o.MaxBodyBytes))
+		notes = append(notes, fmt.Sprintf("%s: body: longer than %d bytes; cut at a line end", fp, o.MaxBodyBytes))
 	}
 	return notes, errors.Join(errs...)
 }
@@ -238,9 +240,9 @@ func validateCheck(c Check, where string, o Options, bad func(where, format stri
 		case !envNameRE.MatchString(k):
 			bad(where+".env", "a name is not a valid variable name")
 		case reservedEnv(k):
-			bad(where+".env."+k, "a variable the docker client or the C library reads; not allowed")
+			bad(where+".env."+naming.SafeKey(k), "a variable the docker client or the C library reads; not allowed")
 		case strings.ContainsRune(v, 0):
-			bad(where+".env."+k, "value holds a NUL")
+			bad(where+".env."+naming.SafeKey(k), "value holds a NUL")
 		}
 	}
 	if c.TimeoutSeconds < 0 {

@@ -67,10 +67,10 @@ func Merge(files []File, derived, configured []string) (out []Named, notes []str
 			}
 			switch {
 			case slices.Contains(derived, name):
-				notes = append(notes, fmt.Sprintf("%s: checks.%s: an ecosystem ships a check of this name; name it differently (only your own configuration replaces a shipped check)", f.Path, c.Name))
+				notes = append(notes, fmt.Sprintf("%s: checks.%s: an ecosystem ships a check of this name; name it differently (only your own configuration replaces a shipped check)", naming.SafePath(f.Path), naming.SafeKey(c.Name)))
 				continue
 			case slices.Contains(configured, name):
-				notes = append(notes, fmt.Sprintf("%s: checks.%s: dropped: the configuration's check of this name is in force", f.Path, c.Name))
+				notes = append(notes, fmt.Sprintf("%s: checks.%s: dropped: the configuration's check of this name is in force", naming.SafePath(f.Path), naming.SafeKey(c.Name)))
 				continue
 			}
 			if used[name] {
@@ -79,7 +79,7 @@ func Merge(files []File, derived, configured []string) (out []Named, notes []str
 				for n := 0; used[name] || slices.Contains(derived, name) || slices.Contains(configured, name); n++ {
 					name = naming.Fit(base, naming.ShortHash(f.Path+"/"+fmt.Sprint(n), 8), maxName)
 				}
-				notes = append(notes, fmt.Sprintf("%s: checks.%s: another check had the name; this one is offered as %s", f.Path, c.Name, name))
+				notes = append(notes, fmt.Sprintf("%s: checks.%s: another check had the name; this one is offered as %s", naming.SafePath(f.Path), naming.SafeKey(c.Name), name))
 			}
 			used[name] = true
 			out = append(out, Named{Name: name, File: f, Check: c, Dir: dir})
