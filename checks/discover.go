@@ -2,8 +2,6 @@ package checks
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/agentecosystem/internal/naming"
 	"github.com/ChristopherDavenport/agentecosystem/internal/walk"
 )
 
@@ -185,7 +184,7 @@ func moveTo(d Default, dir string) (Default, []string) {
 	move := func(patterns []string) []string {
 		var out []string
 		for _, pat := range patterns {
-			moved, wide := movePattern(pat, dir)
+			moved, wide := naming.MovePattern(pat, dir)
 			out = append(out, moved)
 			if wide {
 				notes = append(notes, fmt.Sprintf("restore pattern %q matches at any depth, so it cannot be limited to %s and also restores matching files outside it", pat, dir))
@@ -215,52 +214,12 @@ func mapCmds(cs []agentworkspace.PlanCommand, f func(agentworkspace.PlanCommand)
 	return out
 }
 
-// movePattern puts a restore pattern under dir when the grammar of
-// agentworkspace.ParseRestore can say it: a literal path or dir/**.
-// A pattern that matches at any depth (**/name, **/glob, **/dir/**) would
-// need a wildcard in the middle of a path, which the grammar refuses, so
-// it is kept as it is and wide is true.
-func movePattern(pat, dir string) (moved string, wide bool) {
-	rp, err := agentworkspace.ParseRestore(pat)
-	if err != nil {
-		return pat, true
-	}
-	if _, anchored := rp.Anchor(); !anchored {
-		return pat, true
-	}
-	cand := dir + "/" + pat
-	if _, err := agentworkspace.ParseRestore(cand); err != nil {
-		return pat, true // a directory name the grammar cannot take
-	}
-	return cand, false
-}
-
-func slug(dir string) string {
-	var b strings.Builder
-	dash := true
-	for _, r := range strings.ToLower(dir) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			b.WriteRune(r)
-			dash = false
-		} else if !dash {
-			b.WriteByte('-')
-			dash = true
-		}
-	}
-	return strings.Trim(b.String(), "-")
-}
-
-func shortHash(s string, n int) string {
-	h := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(h[:])[:n]
-}
-
 // uniqueName makes the check's name: readable, within the name grammar,
 // stable, and not in used. A name that is too long, or was taken, gets a
 // short hash of the directory.
 func uniqueName(eco, kind, dir string, used map[string]bool) string {
 	base := eco + "-" + kind
-	if s := slug(dir); dir != "" {
+	if s := naming.Slug(dir); dir != "" {
 		if s == "" {
 			s = "dir"
 		}
@@ -269,29 +228,19 @@ func uniqueName(eco, kind, dir string, used map[string]bool) string {
 	name := base
 	hashed := false
 	if len(name) > 32 {
-		name = fit(base, shortHash(dir, 8))
+		name = naming.Fit(base, naming.ShortHash(dir, 8), 32)
 		hashed = true
 	}
 	for used[name] || !nameRE.MatchString(name) {
 		if !hashed {
-			name = fit(base, shortHash(dir, 6))
+			name = naming.Fit(base, naming.ShortHash(dir, 6), 32)
 			hashed = true
 			continue
 		}
-		name = fit(base, shortHash(name+dir, 8))
+		name = naming.Fit(base, naming.ShortHash(name+dir, 8), 32)
 	}
 	used[name] = true
 	return name
-}
-
-// fit joins base and a suffix with "-", cutting base so the result is at
-// most 32 bytes.
-func fit(base, suffix string) string {
-	room := 32 - len(suffix) - 1
-	if len(base) > room {
-		base = strings.TrimRight(base[:room], "-_")
-	}
-	return base + "-" + suffix
 }
 
 func mapStrings(in []string, f func(string) string) []string {
