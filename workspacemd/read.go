@@ -77,9 +77,13 @@ func Read(path string, data []byte) (project.File, []string, error) {
 // CRLF; the body is returned with LF endings, without the blank lines
 // before and the white space after it.
 func split(path string, data []byte) (front []byte, body string, hasFront bool, err error) {
-	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	text := strings.TrimPrefix(string(data), "\ufeff")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 	if lines[0] != "---" {
+		if strings.HasPrefix(lines[0], "---") && strings.Trim(lines[0][3:], " \t") == "" {
+			return nil, "", false, fmt.Errorf("%s: the front matter opening line has trailing space", path)
+		}
 		return nil, tidyBody(text), false, nil
 	}
 	for i := 1; i < len(lines); i++ {
@@ -441,6 +445,10 @@ func (r *reader) commands(kp string, n *yaml.Node) ([][]string, bool) {
 	}
 }
 
+// envTags are the kinds of scalar an env value may be; a timestamp or
+// binary is refused, a null too.
+var envTags = map[string]bool{"!!str": true, "!!int": true, "!!float": true, "!!bool": true}
+
 func (r *reader) env(kp string, n *yaml.Node) map[string]string {
 	ps, ok := r.mapping(kp, n)
 	if !ok {
@@ -448,7 +456,7 @@ func (r *reader) env(kp string, n *yaml.Node) map[string]string {
 	}
 	out := make(map[string]string, len(ps))
 	for _, p := range ps {
-		if p.v.Kind != yaml.ScalarNode || isNull(p.v) {
+		if p.v.Kind != yaml.ScalarNode || !envTags[p.v.Tag] {
 			r.failAt(kp, p.v.Line+1, "a variable's value must be a string, number or boolean")
 			continue
 		}

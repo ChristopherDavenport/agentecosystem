@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 )
 
@@ -35,5 +36,63 @@ func TestErrorsNeverHoldFileText(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestByteOrderMarkBeforeTheFrontMatter(t *testing.T) {
+	f, _, err := Read("workspace.md", []byte("\ufeff---\nchecks:\n  a:\n    run: [x]\n---\nbody\n"))
+	if err != nil || len(f.Checks) != 1 || f.Body != "body" {
+		t.Fatalf("f = %+v, err = %v", f, err)
+	}
+}
+
+func TestOpeningLineWithTrailingSpace(t *testing.T) {
+	for _, open := range []string{"--- ", "---\t", "---  \t"} {
+		_, _, err := Read("workspace.md", []byte(open+"\nchecks: {}\n---\nbody\n"))
+		if err == nil || !strings.Contains(err.Error(), "front matter opening line has trailing space") {
+			t.Errorf("%q: err = %v", open, err)
+		}
+	}
+	// Text that merely starts with dashes is a body.
+	f, _, err := Read("workspace.md", []byte("----\nbody\n"))
+	if err != nil || f.Body != "----\nbody" {
+		t.Errorf("f = %+v, err = %v", f, err)
+	}
+}
+
+func TestEnvValueKinds(t *testing.T) {
+	src := func(v string) []byte { return fm("checks:\n  a:\n    run: [x]\n    env: {A: " + v + "}") }
+	for _, v := range []string{"2001-12-14", "2001-12-14T21:59:43Z", "!!binary aGVsbG8=", "!!timestamp 2001-12-14", "!!set {a}", "~"} {
+		if _, _, err := Read("workspace.md", src(v)); err == nil {
+			t.Errorf("env value %q is read", v)
+		}
+	}
+	// Pinned: an integer, a float and a boolean are read as their text.
+	for v, want := range map[string]string{"5": "5", "true": "true", "1.5": "1.5", `"x"`: "x"} {
+		f, _, err := Read("workspace.md", src(v))
+		if err != nil || f.Checks[0].Env["A"] != want {
+			t.Errorf("env value %q: %+v, %v", v, f.Checks, err)
+		}
+	}
+}
+
+func TestTimestampAndBinaryAreNotStrings(t *testing.T) {
+	for _, v := range []string{"2001-12-14", "!!binary aGVsbG8="} {
+		_, _, err := Read("workspace.md", fm("checks:\n  a:\n    run: [x]\n    description: "+v))
+		if err == nil {
+			t.Errorf("description %q is read", v)
+		}
+	}
+}
+
+func TestVeryDeepFrontMatterIsRefusedQuickly(t *testing.T) {
+	deep := strings.Repeat("[", 10000) + strings.Repeat("]", 10000)
+	start := time.Now()
+	_, _, err := Read("workspace.md", fm("checks: "+deep))
+	if err == nil {
+		t.Fatal("deep front matter is read")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("took %v", d)
 	}
 }
