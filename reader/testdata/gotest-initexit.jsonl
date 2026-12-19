@@ -1,0 +1,3 @@
+{"Time":"2026-12-19T07:28:40.914898355-08:00","Action":"start","Package":"example.com/m"}
+{"Time":"2026-12-19T07:28:40.918306893-08:00","Action":"output","Package":"example.com/m","Output":"ok  \texample.com/m\t0.003s\n"}
+{"Time":"2026-12-19T07:28:40.918368111-08:00","Action":"pass","Package":"example.com/m","Elapsed":0.003}

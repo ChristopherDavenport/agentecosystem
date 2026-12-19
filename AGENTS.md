@@ -2,7 +2,7 @@
 
 What a language or package ecosystem (Go, npm, pnpm, cargo, uv, and a
 project's own) needs for an agent working in an isolated place. The
-repository is mostly a scaffold: only the `lsp` packages are built. The design is
+repository is mostly a scaffold: only the `lsp`, `checks` and `reader` packages are built. The design is
 `docs/proposals/environments.md` in `../agentworkspace`; read its
 sections "A repository for ecosystems", "Several languages, and a
 project's own tooling", "Everything is offered over MCP" and "Stages"
@@ -20,6 +20,25 @@ does not exist yet.
   as go-test-json, junit, tap or exit, and the readers.
 - The diagnostics event (the language server client itself is built).
 - Reading a project's `workspace.md` (Markdown with front matter).
+
+## Layout
+
+- `lsp`, `lsp/internal/jsonrpc`: the language server client (below).
+- `checks`: `Shipped()` is the check each ecosystem gets with no
+  configuration (plan, the restore patterns that are the person's tests,
+  a reader name); `Discover` finds the projects of a tree by marker files
+  and returns one named `Derived` check each, paths made relative to the
+  project directory. For Go it also lists the expected tests (`Expect`,
+  `Judge`), the files that must stay absent (`Remove`) and the manifests;
+  `Derived.Dir` and `Expected.Package` are untrusted project text. Only Go's `test` is run for real by the tests; the
+  rest are unrun defaults. It runs nothing and reads no file.
+- `reader`: `Read(name, r, opts)` turns a test run's output (`exit`,
+  `go-test-json`, `tap`, `junit`) into a bounded `Summary`. The output is
+  written by project code: every string in a `Failure` is untrusted text.
+  `GENERATE_TESTDATA=1 go test -run TestGenerate ./reader/` re-records
+  the Go outputs in `reader/testdata`.
+- `internal/walk`: the marker table and directory walk `lsp.Discover` and
+  `checks.Discover` share, so both name the same projects.
 
 ## Built: `lsp`
 

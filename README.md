@@ -27,6 +27,22 @@ is planned.
   (`go.mod`, `Cargo.toml`, `tsconfig.json`/`package.json`,
   `pyproject.toml`/`setup.py`/`requirements.txt`), bounded, and says what
   it cut.
+- `checks`: the checks an ecosystem gets with no configuration. `Shipped`
+  has, for Go, a `test` check (build the tests at the pin, run
+  `go test -json`, lay the person's `*_test.go` and `testdata` back) and
+  a `vet` check, and the usual test commands for Rust, TypeScript and
+  Python (unrun here). `Discover` finds a tree's projects by marker
+  files and names one check each (`go-test`, `go-test-tools`), moving its
+  paths under the project's directory.
+  For Go, `Discover` also lists the tests the person's files declare
+  (`Default.Expect`) so `Judge` can tell a run that skipped them (a
+  `TestMain` that never calls `m.Run`, an `os.Exit` in an `init`) from a
+  pass, and a test reported skipped whose own body has no `Skip` call (a
+  helper or the source skipped it: `Judge`'s third list, a visible false
+  finding for a test that skips through a helper), and removes a `go.work` or `vendor/` the tree did not have.
+- `reader`: bounded readers for what a check prints (`exit`,
+  `go-test-json`, `tap`, `junit`), giving counts and the failing tests.
+  The text is the project's own: untrusted.
 - `lsp/internal/jsonrpc` (internal): the JSON-RPC connection with LSP framing it stands on.
 
 The package offers a Go API; the tools over it are written in

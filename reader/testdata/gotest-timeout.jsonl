@@ -1,0 +1,38 @@
+{"Time":"2026-12-19T07:07:06.097138489-08:00","Action":"start","Package":"example.com/m"}
+{"Time":"2026-12-19T07:07:06.100498991-08:00","Action":"run","Package":"example.com/m","Test":"TestSlow"}
+{"Time":"2026-12-19T07:07:06.100540392-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"=== RUN   TestSlow\n"}
+{"Time":"2026-12-19T07:07:07.777575453-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"panic: test timed out after 1s\n"}
+{"Time":"2026-12-19T07:07:07.777641834-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\trunning tests:\n"}
+{"Time":"2026-12-19T07:07:07.777647259-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t\tTestSlow (1s)\n"}
+{"Time":"2026-12-19T07:07:07.777650083-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\n"}
+{"Time":"2026-12-19T07:07:07.777652718-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"goroutine 17 [running]:\n"}
+{"Time":"2026-12-19T07:07:07.777655364-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"testing.(*M).startAlarm.func1()\n"}
+{"Time":"2026-12-19T07:07:07.777657997-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t/home/chris/coding/golang/transparent-ai/.worktrees/bin/goroot-1.26.12/src/testing/testing.go:2802 +0x354\n"}
+{"Time":"2026-12-19T07:07:07.777665629-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"created by time.goFunc\n"}
+{"Time":"2026-12-19T07:07:07.777668729-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t/home/chris/coding/golang/transparent-ai/.worktrees/bin/goroot-1.26.12/src/time/sleep.go:215 +0x2d\n"}
+{"Time":"2026-12-19T07:07:07.777671976-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\n"}
+{"Time":"2026-12-19T07:07:07.777674482-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"goroutine 1 [chan receive]:\n"}
+{"Time":"2026-12-19T07:07:07.777677246-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"testing.(*T).Run(0x170afbfb6008, {0x5857f5?, 0x0?}, 0x592e48)\n"}
+{"Time":"2026-12-19T07:07:07.777680705-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t/home/chris/coding/golang/transparent-ai/.worktrees/bin/goroot-1.26.12/src/testing/testing.go:2109 +0x4e5\n"}
+{"Time":"2026-12-19T07:07:07.777683628-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"testing.runTests.func1(0x170afbfb6008)\n"}
+{"Time":"2026-12-19T07:07:07.777688-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t/home/chris/coding/golang/transparent-ai/.worktrees/bin/goroot-1.26.12/src/testing/testing.go:2585 +0x3e\n"}
+{"Time":"2026-12-19T07:07:07.777690727-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"testing.tRunner(0x170afbfb6008, 0x170afbf86c58)\n"}
+{"Time":"2026-12-19T07:07:07.777693883-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t/home/chris/coding/golang/transparent-ai/.worktrees/bin/goroot-1.26.12/src/testing/testing.go:2036 +0xea\n"}
+{"Time":"2026-12-19T07:07:07.777696587-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"testing.runTests({0x586dfc, 0xd}, {0x586dfc, 0xd}, 0x170afbe2a2d0, {0x6d1490, 0x1, 0x1}, {0xc2c1c546c5fa9a7c, 0x3b9dbf5c, ...})\n"}
+{"Time":"2026-12-19T07:07:07.777699387-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t/home/chris/coding/golang/transparent-ai/.worktrees/bin/goroot-1.26.12/src/testing/testing.go:2583 +0x505\n"}
+{"Time":"2026-12-19T07:07:07.777701979-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"testing.(*M).Run(0x170afbf8a6e0)\n"}
+{"Time":"2026-12-19T07:07:07.777704584-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t/home/chris/coding/golang/transparent-ai/.worktrees/bin/goroot-1.26.12/src/testing/testing.go:2443 +0x6ac\n"}
+{"Time":"2026-12-19T07:07:07.7777072-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"main.main()\n"}
+{"Time":"2026-12-19T07:07:07.777709656-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t_testmain.go:46 +0x9b\n"}
+{"Time":"2026-12-19T07:07:07.777712289-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\n"}
+{"Time":"2026-12-19T07:07:07.777719005-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"goroutine 6 [sleep]:\n"}
+{"Time":"2026-12-19T07:07:07.777721739-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"time.Sleep(0x2540be400)\n"}
+{"Time":"2026-12-19T07:07:07.77772429-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t/home/chris/coding/golang/transparent-ai/.worktrees/bin/goroot-1.26.12/src/runtime/time.go:363 +0x165\n"}
+{"Time":"2026-12-19T07:07:07.777727907-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"example.com/m.TestSlow(0x170afbfb6248?)\n"}
+{"Time":"2026-12-19T07:07:07.77773054-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t/tmp/TestGenerate2427529507/003/a_test.go:3 +0x1d\n"}
+{"Time":"2026-12-19T07:07:07.777733107-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"testing.tRunner(0x170afbfb6248, 0x592e48)\n"}
+{"Time":"2026-12-19T07:07:07.777735664-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t/home/chris/coding/golang/transparent-ai/.worktrees/bin/goroot-1.26.12/src/testing/testing.go:2036 +0xea\n"}
+{"Time":"2026-12-19T07:07:07.77773866-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"created by testing.(*T).Run in goroutine 1\n"}
+{"Time":"2026-12-19T07:07:07.777741493-08:00","Action":"output","Package":"example.com/m","Test":"TestSlow","Output":"\t/home/chris/coding/golang/transparent-ai/.worktrees/bin/goroot-1.26.12/src/testing/testing.go:2101 +0x4c5\n"}
+{"Time":"2026-12-19T07:07:07.778343093-08:00","Action":"output","Package":"example.com/m","Output":"FAIL\texample.com/m\t1.006s\n"}
+{"Time":"2026-12-19T07:07:07.778392355-08:00","Action":"fail","Package":"example.com/m","Elapsed":1.007}

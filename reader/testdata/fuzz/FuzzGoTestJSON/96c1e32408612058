@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"ACtion\":\"run\",\"PACkAge\":\"example.com/m\",\"Test\":\"TestOK\"}\n{\"ACtion\":\"output\",\"PACkAge\":\"example.com/m\",\"Test\":\"TestOK\",\"Output\":\"00000000000000000000000000000\"}")
