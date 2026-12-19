@@ -6,3 +6,15 @@ uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
 ## Unreleased
+
+### Added
+
+- `lsp/jsonrpc`: a JSON-RPC 2.0 connection with LSP `Content-Length`
+  framing, size bounds, `$/cancelRequest` on a cancelled call, and a
+  handler for the server's requests and notifications.
+- `lsp`: `Manager`, a language server for each (ecosystem, directory)
+  pair as a state machine (off, starting, ready, failed), with `Start`,
+  `Stop`, `Status` and `Close`; file sync before a query; the queries
+  `Definition`, `References`, `Hover`, `Symbols`, `WorkspaceSymbols`,
+  `Rename` and `Diagnostics`; and `Shipped`, the default pairs for Go,
+  Rust, TypeScript and Python. Only gopls is tested for real.

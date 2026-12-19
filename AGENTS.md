@@ -2,7 +2,7 @@
 
 What a language or package ecosystem (Go, npm, pnpm, cargo, uv, and a
 project's own) needs for an agent working in an isolated place. The
-repository is a scaffold: nothing is built yet. The design is
+repository is mostly a scaffold: only the `lsp` packages are built. The design is
 `docs/proposals/environments.md` in `../agentworkspace`; read its
 sections "A repository for ecosystems", "Several languages, and a
 project's own tooling", "Everything is offered over MCP" and "Stages"
@@ -10,22 +10,43 @@ before writing code.
 
 ## Planned contents
 
-None of this exists yet.
+Only the language server client exists (see "Built" below). The rest
+does not exist yet.
 
 - The ecosystem implementations and shipped configuration that today
   live in `agentworkspace/ecosystem` (`FromConfig`, `Detect`, `Shipped`,
   `ecosystems.json`) and its conformance table `agentworkspace/ecosystemtest`.
 - Checks: a named command with protected globs and a result reader such
   as go-test-json, junit, tap or exit, and the readers.
-- A language server client (LSP over a process's pipes) and the
-  diagnostics event.
+- The diagnostics event (the language server client itself is built).
 - Reading a project's `workspace.md` (Markdown with front matter).
+
+## Built: `lsp`
+
+- `lsp/jsonrpc`: a JSON-RPC 2.0 connection over a reader and a writer
+  with LSP's `Content-Length` framing, with size bounds and a clean end
+  when the reader ends.
+- `lsp`: `Manager` runs one language server for each `Pair` (ecosystem,
+  directory) in a place that is an `agentworkspace.Starter`, as machine 3
+  of `../agentworkspace/docs/proposals/behaviours.md`: states off,
+  starting, ready, failed. It offers a Go API with plain result structs
+  (definition, references, hover, symbols, rename as an edit list,
+  diagnostics with settle and an `Unsettled` list). The tools over it are
+  written elsewhere (`../workspace-mcp`).
+- Rules the code keeps: nothing starts a server but a query or `Start`,
+  and only when `Options.Allow` permits (a nil `Allow` refuses); a dead
+  server stays failed until `Start`; nothing is pushed: no event, nothing
+  attached to a write's result; every wait has a bound and a context;
+  files are read through the place's `FS()` and commands run through its
+  `Exec`, never the host's file system.
+- Only gopls is tested for real (`TestGopls`, skipped without it on
+  `PATH`); the other shipped commands (`Shipped`) are not.
 
 ## Module
 
 - Module path: `github.com/ChristopherDavenport/agentecosystem`.
 - Go 1.26 is the floor. One package, `agentecosystem`, at the root for
-  now.
+  now, and the `lsp` and `lsp/jsonrpc` packages under it.
 - The module imports the standard library and
   `github.com/ChristopherDavenport/agentworkspace` alone. The allowed
   list is in the Makefile (`ALLOWED`) and in `boundary_test.go`; extend
