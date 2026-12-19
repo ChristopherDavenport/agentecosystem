@@ -14,7 +14,7 @@ import (
 
 	"github.com/ChristopherDavenport/agentworkspace"
 
-	"github.com/ChristopherDavenport/agentecosystem/lsp/jsonrpc"
+	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
 
 const testWait = 10 * time.Second
@@ -168,6 +168,8 @@ type fakeWS struct {
 	servers   []*fakeServer
 	procs     []*fakeProc
 
+	hang chan struct{} // when set, Start blocks on it, ignoring its context
+
 	omu   sync.Mutex
 	opens map[string]int // files opened through FS, by name
 }
@@ -209,6 +211,9 @@ func (w *fakeWS) git(t *testing.T, args ...string) {
 }
 
 func (w *fakeWS) Start(ctx context.Context, cmd agentworkspace.Command) (agentworkspace.Process, error) {
+	if w.hang != nil {
+		<-w.hang
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.starts = append(w.starts, cmd)

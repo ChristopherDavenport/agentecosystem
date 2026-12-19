@@ -84,6 +84,8 @@ type Edit struct {
 	EndLine   int    `json:"endLine"`
 	EndColumn int    `json:"endColumn"`
 	NewText   string `json:"newText"`
+	// NewTextCut is true when NewText was clipped to the bound.
+	NewTextCut bool `json:"newTextCut,omitempty"`
 	// OldLine is the text of the first line of the range as it is now.
 	OldLine string `json:"oldLine,omitempty"`
 }
@@ -154,14 +156,22 @@ func (f *files) get(rel string) []string {
 	return lines
 }
 
+// nameOf names a URI as the place does, without reading anything. A URI
+// that is not a file URI is given as it is, clipped, and counts as
+// outside.
+func (f *files) nameOf(uri string) (name string, outside bool) {
+	abs, ok := uriPath(uri)
+	if !ok {
+		name, _ = clipBytes(uri, 200)
+		return name, true
+	}
+	return placeFile(f.s.m.ws.Root(), abs)
+}
+
 // resolve names a URI as the place does and gives the lines of the file
 // when it is inside the place and readable.
 func (f *files) resolve(uri string) (name string, outside bool, lines []string) {
-	abs, ok := uriPath(uri)
-	if !ok {
-		return uri, true, nil
-	}
-	name, outside = placeFile(f.s.m.ws.Root(), abs)
+	name, outside = f.nameOf(uri)
 	if !outside {
 		lines = f.get(name)
 	}
@@ -279,12 +289,16 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 }
 
 // Definition returns where the symbol at the position is defined.
+// A question the server did not answer comes back with Meta.Answered false
+// and a nil error; see Meta.
 func (m *Manager) Definition(ctx context.Context, p Position) (LocationsResult, error) {
 	return m.locations(ctx, p, "textDocument/definition", nil)
 }
 
 // References returns where the symbol at the position is used,
 // including its declaration when asked.
+// A question the server did not answer comes back with Meta.Answered false
+// and a nil error; see Meta.
 func (m *Manager) References(ctx context.Context, p Position, includeDeclaration bool) (LocationsResult, error) {
 	return m.locations(ctx, p, "textDocument/references", map[string]any{
 		"context": map[string]any{"includeDeclaration": includeDeclaration},
@@ -292,6 +306,8 @@ func (m *Manager) References(ctx context.Context, p Position, includeDeclaration
 }
 
 // Hover returns what the server says about the symbol at the position.
+// A question the server did not answer comes back with Meta.Answered false
+// and a nil error; see Meta.
 func (m *Manager) Hover(ctx context.Context, p Position) (HoverResult, error) {
 	var res HoverResult
 	meta, err := m.ask(ctx, p.File, func(ctx context.Context, q *asked) error {
@@ -380,6 +396,8 @@ type rawSymbol struct {
 
 // Symbols returns the symbols of a file, flattened, with the name of the
 // symbol that holds each as its container.
+// A question the server did not answer comes back with Meta.Answered false
+// and a nil error; see Meta.
 func (m *Manager) Symbols(ctx context.Context, file string) (SymbolsResult, error) {
 	res := SymbolsResult{Symbols: []Symbol{}}
 	meta, err := m.ask(ctx, file, func(ctx context.Context, q *asked) error {
@@ -447,6 +465,8 @@ func (f *files) symbol(uri string, r rawSymbol) Symbol {
 
 // WorkspaceSymbols searches the symbols of the workspace across every
 // ready server. It starts none.
+// A question the server did not answer comes back with Meta.Answered false
+// and a nil error; see Meta.
 func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsResult, error) {
 	res := SymbolsResult{Symbols: []Symbol{}}
 	meta, err := m.acrossReady(ctx, func(s *server) (Meta, error) {
@@ -516,6 +536,8 @@ type rawWorkspaceEdit struct {
 
 // Rename asks the server for the edits that rename the symbol at the
 // position. It applies nothing.
+// A question the server did not answer comes back with Meta.Answered false
+// and a nil error; see Meta.
 func (m *Manager) Rename(ctx context.Context, p Position, newName string) (RenameResult, error) {
 	res := RenameResult{Files: []FileEdits{}}
 	meta, err := m.ask(ctx, p.File, func(ctx context.Context, q *asked) error {
@@ -533,6 +555,19 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 		}
 		if edit == nil {
 			return &notAnswered{state: StateReady, msg: "the server cannot rename the symbol at that position"}
+		}
+		opts := q.s.m.opts
+		f := &files{s: q.s}
+		named := func(uri string) string {
+			n, _ := f.nameOf(uri)
+			return n
+		}
+		addOp := func(text string) {
+			if len(res.Unsupported) >= opts.MaxLocations {
+				q.meta.Truncated = true
+				return
+			}
+			res.Unsupported = append(res.Unsupported, text)
 		}
 		byURI := map[string][]rawTextEdit{}
 		for uri, edits := range edit.Changes {
@@ -552,61 +587,72 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			if json.Unmarshal(raw, &probe) != nil {
 				continue
 			}
-			f := &files{s: q.s}
-			named := func(uri string) string {
-				n, _, _ := f.resolve(uri)
-				return n
-			}
 			switch probe.Kind {
 			case "":
 				byURI[probe.TextDocument.URI] = append(byURI[probe.TextDocument.URI], probe.Edits...)
 			case "create":
-				res.Unsupported = append(res.Unsupported, "create file "+named(probe.URI))
+				addOp("create file " + named(probe.URI))
 			case "rename":
-				res.Unsupported = append(res.Unsupported, fmt.Sprintf("rename file %s to %s", named(probe.OldURI), named(probe.NewURI)))
+				addOp(fmt.Sprintf("rename file %s to %s", named(probe.OldURI), named(probe.NewURI)))
 			case "delete":
-				res.Unsupported = append(res.Unsupported, "delete file "+named(probe.URI))
+				addOp("delete file " + named(probe.URI))
 			default:
-				res.Unsupported = append(res.Unsupported, probe.Kind+" "+named(probe.URI))
+				clipped, _ := clipBytes(probe.Kind, 40)
+				addOp(clipped + " " + named(probe.URI))
 			}
 		}
-		f := &files{s: q.s}
 		type entry struct {
-			fe    FileEdits
-			lines []string
-			raw   []rawTextEdit
+			uri, name string
+			outside   bool
+			raw       []rawTextEdit
 		}
-		var entries []entry
+		entries := make([]entry, 0, len(byURI))
 		for uri, edits := range byURI {
-			name, outside, lines := f.resolve(uri)
-			entries = append(entries, entry{FileEdits{File: name, Outside: outside}, lines, edits})
+			name, outside := f.nameOf(uri)
+			entries = append(entries, entry{uri, name, outside, edits})
 		}
-		sort.Slice(entries, func(i, j int) bool { return entries[i].fe.File < entries[j].fe.File })
-		budget := q.s.m.opts.MaxLocations
+		sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
+		// The budget is spent before any file is read: only the files
+		// that keep an edit are looked at.
+		budget := opts.MaxLocations
 		for _, e := range entries {
+			if budget == 0 {
+				q.meta.Truncated = true
+				break
+			}
 			slices.SortStableFunc(e.raw, func(a, b rawTextEdit) int {
 				if a.Range.Start.Line != b.Range.Start.Line {
 					return a.Range.Start.Line - b.Range.Start.Line
 				}
 				return a.Range.Start.Character - b.Range.Start.Character
 			})
+			if len(e.raw) > budget {
+				e.raw = e.raw[:budget]
+				q.meta.Truncated = true
+			}
+			budget -= len(e.raw)
+			var lines []string
+			if !e.outside {
+				lines = f.get(e.name)
+			}
+			fe := FileEdits{File: e.name, Outside: e.outside}
 			for _, te := range e.raw {
-				if budget == 0 {
+				text, cut := clipBytes(te.NewText, opts.MaxEditBytes)
+				if cut {
 					q.meta.Truncated = true
-					break
 				}
-				budget--
-				e.fe.Edits = append(e.fe.Edits, Edit{
-					Line:      te.Range.Start.Line + 1,
-					Column:    column(e.lines, te.Range.Start.Line, te.Range.Start.Character),
-					EndLine:   te.Range.End.Line + 1,
-					EndColumn: column(e.lines, te.Range.End.Line, te.Range.End.Character),
-					NewText:   te.NewText,
-					OldLine:   f.lineText(e.lines, te.Range.Start.Line),
+				fe.Edits = append(fe.Edits, Edit{
+					Line:       te.Range.Start.Line + 1,
+					Column:     column(lines, te.Range.Start.Line, te.Range.Start.Character),
+					EndLine:    te.Range.End.Line + 1,
+					EndColumn:  column(lines, te.Range.End.Line, te.Range.End.Character),
+					NewText:    text,
+					NewTextCut: cut,
+					OldLine:    f.lineText(lines, te.Range.Start.Line),
 				})
 			}
-			if len(e.fe.Edits) > 0 {
-				res.Files = append(res.Files, e.fe)
+			if len(fe.Edits) > 0 {
+				res.Files = append(res.Files, fe)
 			}
 		}
 		return nil

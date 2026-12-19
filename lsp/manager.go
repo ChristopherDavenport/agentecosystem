@@ -117,21 +117,34 @@ func (m *Manager) Start(ctx context.Context, ecosystem, dir string) (StartResult
 		return StartResult{}, err
 	}
 	res := StartResult{}
-	s.startMu.Lock()
 	s.mu.Lock()
-	state := s.state
+	state, seen := s.state, s.gen
 	s.mu.Unlock()
 	if state == StateOff || state == StateFailed {
-		if ref := s.allowed(ctx); ref != nil {
-			s.startMu.Unlock()
+		// The policy runs without a lock held; see tryStart.
+		if err := s.allowed(ctx); err != nil {
+			var ref *notAnswered
+			if !errors.As(err, &ref) {
+				return res, err
+			}
 			res.Message = ref.msg
 			res.Status = s.status()
 			return res, nil
 		}
-		s.beginStart()
-		res.Started = true
+		s.startMu.Lock()
+		if m.isClosed() {
+			s.startMu.Unlock()
+			return res, ErrClosed
+		}
+		s.mu.Lock()
+		unchanged := s.gen == seen
+		s.mu.Unlock()
+		if unchanged {
+			s.beginStart()
+			res.Started = true
+		}
+		s.startMu.Unlock()
 	}
-	s.startMu.Unlock()
 
 	s.mu.Lock()
 	ready, gen := s.ready, s.gen
@@ -183,6 +196,10 @@ func (m *Manager) Close() error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			// Under startMu, so no start begins after the shutdown: a
+			// start sees the manager closed.
+			s.startMu.Lock()
+			defer s.startMu.Unlock()
 			s.shutdown(m.opts.CloseTimeout)
 		}()
 	}
@@ -192,7 +209,7 @@ func (m *Manager) Close() error {
 	go func() { m.wg.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-m.opts.After(m.opts.CloseTimeout):
+	case <-m.opts.after(m.opts.CloseTimeout):
 		return errors.New("lsp: a server process did not end within the close bound")
 	}
 	return nil
@@ -224,7 +241,7 @@ func (m *Manager) spawn(f func()) {
 // manager's clock. Its cause is errBound when the time passed.
 func (m *Manager) withBound(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(parent)
-	timer := m.opts.After(d)
+	timer := m.opts.after(d)
 	go func() {
 		select {
 		case <-timer:

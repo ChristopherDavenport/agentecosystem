@@ -11,7 +11,7 @@ import (
 
 	"github.com/ChristopherDavenport/agentworkspace"
 
-	"github.com/ChristopherDavenport/agentecosystem/lsp/jsonrpc"
+	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
 
 // The file the position tests use: an emoji (two UTF-16 units) before
@@ -507,5 +507,52 @@ func TestDiagnosticsOfAnUncoveredFileAndAnOffServer(t *testing.T) {
 	res, err = m.Diagnostics(tctx(t), "")
 	if err != nil || res.Answered || res.Settled || ws.startCount() != 0 {
 		t.Fatalf("res = %+v, %v", res, err)
+	}
+}
+
+func TestRenameBoundsBeforeReadingAndClips(t *testing.T) {
+	names := []string{"r1.go", "r2.go", "r3.go", "r4.go", "r5.go"}
+	changes := map[string]any{}
+	ws, m := queryEnv(t, Options{MaxLocations: 3, MaxEditBytes: 5}, func(ws *fakeWS, f *fakeServer) {
+		for _, n := range names {
+			changes[ws.uri(n)] = []any{
+				map[string]any{"range": loc("", 0, 0, 1)["range"], "newText": "abcdefghij"},
+				map[string]any{"range": loc("", 1, 0, 1)["range"], "newText": "k"},
+			}
+		}
+		f.on("textDocument/rename", func(context.Context, jsonRaw) (any, error) {
+			return map[string]any{
+				"changes": changes,
+				"documentChanges": []any{
+					map[string]any{"kind": "create", "uri": "https://example.com/" + strings.Repeat("x", 500)},
+				},
+			}, nil
+		})
+	})
+	res, err := m.Rename(tctx(t), Position{File: "u.go", Line: 3, Symbol: "Name"}, "X")
+	if err != nil || !res.Answered || !res.Truncated {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	var total int
+	for _, f := range res.Files {
+		total += len(f.Edits)
+	}
+	if total != 3 || len(res.Files) != 2 || res.Files[0].File != "r1.go" || res.Files[1].File != "r2.go" || len(res.Files[1].Edits) != 1 {
+		t.Fatalf("files = %+v", res.Files)
+	}
+	if e := res.Files[0].Edits[0]; e.NewText != "abcde" || !e.NewTextCut {
+		t.Fatalf("edit = %+v", e)
+	}
+	if e := res.Files[0].Edits[1]; e.NewText != "k" || e.NewTextCut {
+		t.Fatalf("edit = %+v", e)
+	}
+	// Files past the budget were never opened.
+	for _, n := range []string{"r3.go", "r4.go", "r5.go"} {
+		if got := ws.opened(n); got != 0 {
+			t.Errorf("%s was read %d times", n, got)
+		}
+	}
+	if len(res.Unsupported) != 1 || len(res.Unsupported[0]) > len("create file ")+200 {
+		t.Fatalf("unsupported = %q", res.Unsupported)
 	}
 }

@@ -52,6 +52,9 @@ type DiagnosticsResult struct {
 	FilesNotKept int `json:"filesNotKept,omitempty"`
 	// Settled is true when the server answered for every file changed;
 	// when false the list is not final and Unsettled says which files.
+	// A server that publishes without versions cannot say which content
+	// a publish is for, so for it any publish after the send counts as
+	// the answer, and it may be for the old content.
 	Settled   bool        `json:"settled"`
 	Unsettled []Unsettled `json:"unsettled,omitempty"`
 }
@@ -97,6 +100,8 @@ type serverDiagnostics struct {
 // server about every document it holds. A file the server has not
 // answered for is listed in Unsettled, with what is known, and Settled
 // is false: the list is never given as final when it is not.
+// A question the server did not answer comes back with Meta.Answered false
+// and a nil error; see Meta.
 func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResult, error) {
 	res := DiagnosticsResult{Diagnostics: []Diagnostic{}}
 	var parts []serverDiagnostics

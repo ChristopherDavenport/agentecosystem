@@ -12,7 +12,7 @@ import (
 
 	"github.com/ChristopherDavenport/agentworkspace"
 
-	"github.com/ChristopherDavenport/agentecosystem/lsp/jsonrpc"
+	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
 
 // session is one live connection to a server, tagged with the
@@ -101,13 +101,17 @@ func (s *server) describe() string {
 }
 
 // allowed asks the policy whether the server may be started. A nil
-// return means it may.
-func (s *server) allowed(ctx context.Context) *notAnswered {
+// return means it may, a *notAnswered that it may not, and the
+// context's error that the caller's own wait ended.
+func (s *server) allowed(ctx context.Context) error {
 	allow := s.m.opts.Allow
 	if allow == nil {
 		return &notAnswered{state: StateOff, msg: fmt.Sprintf("%s is not running and starting it is not allowed: no Allow policy is set. The command that would start it is: %s", s.describe(), strings.Join(s.pair.Command, " "))}
 	}
 	if err := allow(ctx, s.pair); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err() // the caller's own end, not a refusal
+		}
 		return &notAnswered{state: StateOff, msg: fmt.Sprintf("%s is not running and starting it is not allowed: %v. The command that would start it is: %s", s.describe(), err, strings.Join(s.pair.Command, " "))}
 	}
 	return nil
@@ -117,6 +121,7 @@ func (s *server) allowed(ctx context.Context) *notAnswered {
 // startMu and has checked the policy.
 func (s *server) beginStart() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.state = StateStarting
 	s.gen++
 	s.starts++
@@ -126,7 +131,6 @@ func (s *server) beginStart() {
 	gen := s.gen
 	ctx, cancel := context.WithCancel(s.m.ctx)
 	s.cancel = cancel
-	s.mu.Unlock()
 	s.m.spawn(func() { s.run(ctx, gen) })
 }
 
@@ -167,17 +171,31 @@ func (s *server) acquire(ctx context.Context) (session, error) {
 	}
 }
 
+// tryStart starts an off server when the policy allows it. The policy
+// runs without any lock held, so a slow one stops nothing: Stop, Status
+// and other queries are not kept waiting on it. After it answers, the
+// state is looked at again, since another caller may have started or
+// stopped the pair meanwhile; then this call leaves it to them.
 func (s *server) tryStart(ctx context.Context) error {
-	s.startMu.Lock()
-	defer s.startMu.Unlock()
 	s.mu.Lock()
-	state := s.state
+	state, gen := s.state, s.gen
 	s.mu.Unlock()
 	if state != StateOff {
 		return nil
 	}
-	if ref := s.allowed(ctx); ref != nil {
-		return ref
+	if err := s.allowed(ctx); err != nil {
+		return err
+	}
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if s.m.isClosed() {
+		return ErrClosed
+	}
+	s.mu.Lock()
+	moved := s.state != StateOff || s.gen != gen
+	s.mu.Unlock()
+	if moved {
+		return nil
 	}
 	s.beginStart()
 	return nil
@@ -222,9 +240,36 @@ func (s *server) log(msg string) {
 
 func (s *server) run(ctx context.Context, gen int) {
 	m := s.m
-	proc, err := m.ws.Start(ctx, agentworkspace.Command{Args: s.pair.Command, Dir: s.pair.Dir})
-	if err != nil {
-		s.settle(gen, StateFailed, s.failureText(fmt.Sprintf("it could not be started: %v", err)))
+	bctx, cancelBound := m.withBound(ctx, m.opts.StartTimeout)
+	defer cancelBound()
+
+	// Start may hang, so it runs apart and the bound is waited on.
+	type started struct {
+		proc agentworkspace.Process
+		err  error
+	}
+	ch := make(chan started, 1)
+	go func() {
+		p, err := m.ws.Start(ctx, agentworkspace.Command{Args: s.pair.Command, Dir: s.pair.Dir})
+		ch <- started{p, err}
+	}()
+	var proc agentworkspace.Process
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			s.settle(gen, StateFailed, s.failureText(fmt.Sprintf("it could not be started: %v", r.err)))
+			return
+		}
+		proc = r.proc
+	case <-bctx.Done():
+		go func() { // a start that finishes late is ended
+			if r := <-ch; r.proc != nil {
+				r.proc.Close()
+			}
+		}()
+		if timedOut(bctx) {
+			s.settle(gen, StateFailed, s.failureText(fmt.Sprintf("it was not started within %s", m.opts.StartTimeout)))
+		}
 		return
 	}
 	conn := jsonrpc.NewConn(proc.Stdout(), proc.Stdin(), jsonrpc.WithNotificationHandler(s.notification))
@@ -260,11 +305,9 @@ func (s *server) run(ctx context.Context, gen int) {
 		}
 	}
 
-	bctx, cancel := m.withBound(ctx, m.opts.StartTimeout)
 	var result json.RawMessage
-	err = conn.Call(bctx, "initialize", s.initializeParams(), &result)
+	err := conn.Call(bctx, "initialize", s.initializeParams(), &result)
 	timeout := timedOut(bctx)
-	cancel()
 	switch {
 	case err == nil:
 	case timeout:

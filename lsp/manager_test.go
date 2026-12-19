@@ -447,3 +447,124 @@ func TestNewManagerRefusesBadPairs(t *testing.T) {
 		})
 	}
 }
+
+func TestAllowRunsWithoutHoldingTheLocks(t *testing.T) {
+	ws := newEnv(t, basicFiles, true)
+	ws.configure = func(f *fakeServer) {
+		f.on("test/ping", func(context.Context, jsonRaw) (any, error) { return nil, nil })
+	}
+	inAllow := make(chan struct{}, 4)
+	release := make(chan struct{})
+	allow := func(ctx context.Context, _ Pair) error {
+		inAllow <- struct{}{}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	m := newManager(t, ws, Options{Allow: allow})
+	first := make(chan Meta, 1)
+	go func() { meta, _ := ping(tctx(t), m, "a.go"); first <- meta }()
+	<-inAllow
+
+	// Meanwhile the pair is off, as machine 3 says, and nothing waits on
+	// the policy but the call that asked it.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if st := m.Status()[0]; st.State != StateOff || st.Starts != 0 {
+			t.Errorf("status = %+v", st)
+		}
+		st, err := m.Stop(tctx(t), "go", "")
+		if err != nil || st.State != StateOff {
+			t.Errorf("stop = %+v, %v", st, err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Status or Stop waited on the policy")
+	}
+	// A query with a short context returns at its context, not at the
+	// policy.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := ping(ctx, m, "a.go"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	close(release)
+	if meta := <-first; !meta.Answered {
+		t.Fatalf("meta = %+v", meta)
+	}
+	if st := stateOf(m); st.State != StateReady || st.Starts != 1 {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+func TestStartThatHangsFailsAtTheStartBound(t *testing.T) {
+	ws := newEnv(t, basicFiles, true)
+	ws.hang = make(chan struct{})
+	m := newManager(t, ws, Options{Allow: AllowAll, StartTimeout: 100 * time.Millisecond})
+	meta, err := ping(tctx(t), m, "a.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Answered || meta.State != StateFailed || !strings.Contains(meta.Message, "not started within") {
+		t.Fatalf("meta = %+v", meta)
+	}
+	// The start that finishes late is ended, not leaked.
+	close(ws.hang)
+	eventually(t, "the late process to be closed", func() bool {
+		ws.mu.Lock()
+		defer ws.mu.Unlock()
+		return len(ws.procs) == 1 && ws.procs[0].closed()
+	})
+}
+
+func TestStartAndQueriesRaceWithClose(t *testing.T) {
+	for range 20 {
+		ws := newEnv(t, basicFiles, false)
+		ws.configure = func(f *fakeServer) {
+			f.on("test/ping", func(context.Context, jsonRaw) (any, error) { return nil, nil })
+		}
+		m, err := NewManager(ws, []Pair{goPair}, Options{Allow: AllowAll})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				_, _ = ping(tctx(t), m, "a.go")
+			}()
+			go func() {
+				defer wg.Done()
+				_, _ = m.Start(tctx(t), "go", "")
+			}()
+		}
+		time.Sleep(time.Millisecond)
+		if err := m.Close(); err != nil {
+			t.Fatal(err)
+		}
+		wg.Wait()
+		eventually(t, "every process to be closed", func() bool {
+			ws.mu.Lock()
+			defer ws.mu.Unlock()
+			for _, p := range ws.procs {
+				if !p.closed() {
+					return false
+				}
+			}
+			return true
+		})
+		if st := stateOf(m); st.State != StateOff {
+			t.Fatalf("status after close = %+v", st)
+		}
+		if _, err := m.Start(tctx(t), "go", ""); !errors.Is(err, ErrClosed) {
+			t.Fatalf("start after close: %v", err)
+		}
+	}
+}

@@ -9,7 +9,7 @@ versions may break the API.
 
 ### Added
 
-- `lsp/jsonrpc`: a JSON-RPC 2.0 connection with LSP `Content-Length`
+- `lsp/internal/jsonrpc`: a JSON-RPC 2.0 connection with LSP `Content-Length`
   framing, size bounds, `$/cancelRequest` on a cancelled call, and a
   handler for the server's requests and notifications.
 - `lsp`: `Manager`, a language server for each (ecosystem, directory)
@@ -23,3 +23,10 @@ versions may break the API.
   connection bounds header reads, requests in flight and
   `workspace/configuration` items; stored diagnostics are bounded in
   files and in items per file.
+- The policy (`Options.Allow`) runs with no lock held; the start of a
+  process is bounded by the start bound as `initialize` is; a start does
+  not begin once `Close` has begun. Rename bounds its edits before it
+  reads any file and clips new text (`Options.MaxEditBytes`). A listing
+  over the sync bound is taken as a baseline and says so in
+  `Meta.Message`. The JSON-RPC package is internal
+  (`lsp/internal/jsonrpc`).

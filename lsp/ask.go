@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/ChristopherDavenport/agentecosystem/lsp/jsonrpc"
+	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
 
 // asked is what a query's body is given: the server, its live session

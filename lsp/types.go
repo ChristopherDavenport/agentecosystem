@@ -123,10 +123,13 @@ type Options struct {
 	MaxItemsKept int
 	// MaxFailureBytes clips what a failed server printed. Default 2048.
 	MaxFailureBytes int
-	// After is the clock the bounds wait on, replaced in tests. It
+	// MaxEditBytes clips the new text of one rename edit. Default 4096.
+	MaxEditBytes int
+
+	// after is the clock the bounds wait on, replaced in tests. It
 	// returns a channel that receives after the duration. The default is
 	// time.After.
-	After func(d time.Duration) <-chan time.Time
+	after func(d time.Duration) <-chan time.Time
 }
 
 func (o Options) withDefaults() Options {
@@ -157,8 +160,9 @@ func (o Options) withDefaults() Options {
 	if o.MaxFileBytes <= 0 {
 		o.MaxFileBytes = 4 << 20
 	}
-	if o.After == nil {
-		o.After = time.After
+	num(&o.MaxEditBytes, 4096)
+	if o.after == nil {
+		o.after = time.After
 	}
 	return o
 }
@@ -169,7 +173,11 @@ func AllowAll(context.Context, Pair) error { return nil }
 // ErrClosed is returned by a Manager's methods after Close.
 var ErrClosed = errors.New("lsp: the manager is closed")
 
-// Meta is what every query answer carries.
+// Meta is what every query answer carries. A question the server did
+// not answer, for any reason of the server's or the place's, is a Meta
+// with Answered false and a Message, returned with a nil error; an
+// error from a query method means the caller's context ended or the
+// manager is closed.
 type Meta struct {
 	// Answered is true when a ready server answered the question.
 	Answered bool `json:"answered"`

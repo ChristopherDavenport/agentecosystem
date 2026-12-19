@@ -23,7 +23,7 @@ does not exist yet.
 
 ## Built: `lsp`
 
-- `lsp/jsonrpc`: a JSON-RPC 2.0 connection over a reader and a writer
+- `lsp/internal/jsonrpc`: a JSON-RPC 2.0 connection over a reader and a writer
   with LSP's `Content-Length` framing, with size bounds and a clean end
   when the reader ends.
 - `lsp`: `Manager` runs one language server for each `Pair` (ecosystem,
@@ -33,7 +33,10 @@ does not exist yet.
   (definition, references, hover, symbols, rename as an edit list,
   diagnostics with settle and an `Unsettled` list). The tools over it are
   written elsewhere (`../workspace-mcp`).
-- Rules the code keeps: nothing starts a server but a query or `Start`,
+- Rules the code keeps: every query method returns a question the
+  server did not answer as `Meta{Answered: false}` with a nil error, and
+  an error only when the caller's context ended or the manager is closed;
+  the policy runs without a lock held; nothing starts a server but a query or `Start`,
   and only when `Options.Allow` permits (a nil `Allow` refuses); a dead
   server stays failed until `Start`; nothing is pushed: no event, nothing
   attached to a write's result; every wait has a bound and a context;
@@ -46,7 +49,7 @@ does not exist yet.
 
 - Module path: `github.com/ChristopherDavenport/agentecosystem`.
 - Go 1.26 is the floor. One package, `agentecosystem`, at the root for
-  now, and the `lsp` and `lsp/jsonrpc` packages under it.
+  now, and the `lsp` package and its internal `lsp/internal/jsonrpc` under it.
 - The module imports the standard library and
   `github.com/ChristopherDavenport/agentworkspace` alone. The allowed
   list is in the Makefile (`ALLOWED`) and in `boundary_test.go`; extend

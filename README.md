@@ -21,7 +21,7 @@ is planned.
   diagnostics answer says which files the server has not answered for.
   `lsp.Shipped()` has the default pairs for Go, Rust, TypeScript and
   Python; only gopls has been run.
-- `lsp/jsonrpc`: the JSON-RPC connection with LSP framing it stands on.
+- `lsp/internal/jsonrpc` (internal): the JSON-RPC connection with LSP framing it stands on.
 
 The package offers a Go API; the tools over it are written in
 workspace-mcp.
