@@ -25,6 +25,8 @@ versions may break the API.
 - `Meta.More` counts the items a bound cut when the count is known.
 - `Diagnostics` for the place and `WorkspaceSymbols` with no server
   running answer `Answered: false`, with how to start one and the pairs.
+- `Manager.PairFor` returns the pair that would serve a file, with its
+  state, starting nothing.
 
 ## v0.0.1 - 2026-12-18
 

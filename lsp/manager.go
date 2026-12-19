@@ -96,6 +96,24 @@ func (m *Manager) Status() []PairStatus {
 	return out
 }
 
+// PairFor returns the pair that would serve a query for file, a path
+// relative to the workspace root, with its current state and start
+// count. It is the selection the queries use: the pair whose Dir holds
+// the file and whose globs match it, the deepest Dir first. It starts
+// nothing and tells no server anything. The bool is false when no pair
+// covers the file or the name is not a path inside the workspace.
+func (m *Manager) PairFor(file string) (PairStatus, bool) {
+	name, err := cleanFile(file)
+	if err != nil {
+		return PairStatus{}, false
+	}
+	s := m.pick(name)
+	if s == nil {
+		return PairStatus{}, false
+	}
+	return s.status(), true
+}
+
 func (m *Manager) find(ecosystem, dir string) (*server, error) {
 	dir = path.Clean(dir)
 	if dir == "." {

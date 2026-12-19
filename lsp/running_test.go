@@ -308,3 +308,46 @@ func TestNoRunningServerAnswersWithHowToStartOne(t *testing.T) {
 		t.Fatal("something was started")
 	}
 }
+
+func TestPairForAgreesWithWhatAQueryPicks(t *testing.T) {
+	ws := newEnv(t, map[string]string{
+		"x.go": "package x\n", "sub/y.go": "package y\n", "sub/deep/z.go": "package z\n",
+		"web/app.tsx": "x\n", "web/app.py": "x\n", "notes.md": "x\n",
+	}, true)
+	ws.configure = func(f *fakeServer) {
+		f.on("test/ping", func(context.Context, jsonRaw) (any, error) { return nil, nil })
+	}
+	sub, deep, web := goPair, goPair, Shipped()["typescript"]
+	sub.Ecosystem, sub.Dir = "go-sub", "sub"
+	deep.Ecosystem, deep.Dir = "go-deep", "sub/deep"
+	web.Dir = "web"
+	m := newManager(t, ws, Options{Allow: AllowAll}, goPair, sub, deep, web)
+	for file, want := range map[string]string{
+		"x.go": "go", "sub/y.go": "go-sub", "sub/deep/z.go": "go-deep",
+		"web/app.tsx": "typescript", "web/app.py": "", "notes.md": "", "../x.go": "", "": "",
+	} {
+		st, ok := m.PairFor(file)
+		if (want != "") != ok || st.Ecosystem != want {
+			t.Errorf("PairFor(%q) = %q, %v; want %q", file, st.Ecosystem, ok, want)
+		}
+	}
+	if ws.startCount() != 0 {
+		t.Fatal("PairFor started something")
+	}
+	// A query picks the same pair, and then PairFor shows its state.
+	meta, err := ping(tctx(t), m, "sub/deep/z.go")
+	if err != nil || !meta.Answered || meta.Server.Ecosystem != "go-deep" {
+		t.Fatalf("meta = %+v, %v", meta, err)
+	}
+	if st, _ := m.PairFor("sub/deep/z.go"); st.Ecosystem != "go-deep" || st.State != StateReady || st.Starts != 1 {
+		t.Fatalf("status = %+v", st)
+	}
+	if len(ws.server(0).calls("textDocument/didOpen")) != 1 {
+		t.Fatal("unexpected traffic to the server")
+	}
+	before := len(ws.server(0).calls("workspace/didChangeWatchedFiles"))
+	m.PairFor("sub/deep/z.go")
+	if len(ws.server(0).calls("workspace/didChangeWatchedFiles")) != before || ws.startCount() != 1 {
+		t.Fatal("PairFor touched the server")
+	}
+}
