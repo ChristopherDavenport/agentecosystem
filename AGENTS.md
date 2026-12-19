@@ -2,7 +2,7 @@
 
 What a language or package ecosystem (Go, npm, pnpm, cargo, uv, and a
 project's own) needs for an agent working in an isolated place. The
-repository is mostly a scaffold: only the `lsp`, `checks` and `reader` packages are built. The design is
+repository is mostly a scaffold: only the `lsp`, `checks`, `reader` and `project` packages and the nested module `workspacemd` are built. The design is
 `docs/proposals/environments.md` in `../agentworkspace`; read its
 sections "A repository for ecosystems", "Several languages, and a
 project's own tooling", "Everything is offered over MCP" and "Stages"
@@ -19,7 +19,7 @@ does not exist yet.
 - Checks: a named command with protected globs and a result reader such
   as go-test-json, junit, tap or exit, and the readers.
 - The diagnostics event (the language server client itself is built).
-- Reading a project's `workspace.md` (Markdown with front matter).
+- Serving a project's `workspace.md` and its language servers in force (the reading is built: `project`, `workspacemd`).
 
 ## Layout
 
@@ -37,7 +37,19 @@ does not exist yet.
   written by project code: every string in a `Failure` is untrusted text.
   `GENERATE_TESTDATA=1 go test -run TestGenerate ./reader/` re-records
   the Go outputs in `reader/testdata`.
-- `internal/walk`: the marker table and directory walk `lsp.Discover` and
+- `project`: a project's `workspace.md` as plain data (`File`, `Check`),
+  `Validate` (every problem joined, naming file, check and key, never
+  quoting a value; a check over the timeout cap is dropped alone),
+  `Check.Plan`, `Merge` (a nested file's check is `<name>-<slug of dir>`; a
+  name an ecosystem ships is refused, only the person's configuration
+  replaces a shipped check), `Find`, `BodyBlock`. Standard library and
+  agentworkspace only. Format: `docs/workspace-md.md`.
+- `workspacemd` (nested module, own `go.mod`, `go.yaml.in/yaml/v3`): `Read`
+  walks the YAML nodes against a closed list of keys, as agentworkspace's
+  `compose` does, and refuses aliases, anchors, merge keys, custom tags,
+  repeated keys and depth over 16. No error quotes a value.
+- `internal/naming`: slug, short hash, name fitting and pattern moving that
+  `checks` and `project` share. `internal/walk`: the marker table and directory walk `lsp.Discover` and
   `checks.Discover` share, so both name the same projects.
 
 ## Built: `lsp`
@@ -89,6 +101,16 @@ does not exist yet.
   It is not dax's alone.
 - A project's `workspace.md` may set only a closed list of parts. It
   never sets anything that runs on the host or reaches outside the place.
+
+## Nested module
+
+`workspacemd` is a nested module: the root may not import YAML. Releases
+are lockstep as agentworkspace's: root and nested module at one version
+from one commit, the nested go.mod requiring the root at exactly that
+version with `replace ... => ..` (`make replaces` checks it, `make
+extracted` builds without it, `scripts/`). `make release` writes the tags
+`vX.Y.Z` and `workspacemd/vX.Y.Z`. `boundary_test.go` skips a directory
+with a go.mod.
 
 ## Siblings
 

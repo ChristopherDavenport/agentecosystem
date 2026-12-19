@@ -43,6 +43,14 @@ is planned.
 - `reader`: bounded readers for what a check prints (`exit`,
   `go-test-json`, `tap`, `junit`), giving counts and the failing tests.
   The text is the project's own: untrusted.
+- `project`: a project's own `workspace.md` as plain data (`File`,
+  `Check`), with `Validate`, `Check.Plan`, the naming of the checks of a
+  file below the root, `Merge` with the checks an ecosystem ships and the
+  person's configuration, `Find` and `BodyBlock`. Standard library and
+  agentworkspace only.
+- `workspacemd` (a nested module, `.../agentecosystem/workspacemd`, on a
+  YAML library): `Read` turns the file's bytes into a `project.File` by a
+  closed list of keys. See [docs/workspace-md.md](docs/workspace-md.md).
 - `lsp/internal/jsonrpc` (internal): the JSON-RPC connection with LSP framing it stands on.
 
 The package offers a Go API; the tools over it are written in
@@ -55,8 +63,8 @@ workspace-mcp.
 - Checks: a named command with protected globs and a result reader
   (go-test-json, junit, tap, exit).
 - The diagnostics event.
-- Reading a project's `workspace.md` and its closed list of settable
-  parts.
+- Serving the project's `workspace.md` through workspace-mcp, and its
+  language servers in force.
 
 The `Ecosystem` contract and the `fetch` package stay in
 [agentworkspace](../agentworkspace); this module imports it, never the
