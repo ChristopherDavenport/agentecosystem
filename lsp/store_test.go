@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func storedURIs(m *Manager) []string {
@@ -137,5 +138,33 @@ func TestNoFileIsReadBeyondTheCut(t *testing.T) {
 	}
 	if res.Omitted != 5 || res.Total != 8 {
 		t.Fatalf("omitted = %d, total = %d", res.Omitted, res.Total)
+	}
+}
+
+func TestHugeDiagnosticTextIsClippedWhenItArrives(t *testing.T) {
+	ws, m := storeEnv(t, Options{}, 1)
+	uri := ws.uri("f1.go")
+	huge := strings.Repeat("é", 1<<20) // 2 MiB
+	ws.server(0).publish(uri, nil, map[string]any{
+		"range":    loc("", 0, 0, 1)["range"],
+		"severity": 1,
+		"source":   strings.Repeat("s", 10000),
+		"code":     strings.Repeat("c", 10000),
+		"message":  huge,
+	})
+	eventually(t, "the publish", func() bool { return len(storedURIs(m)) == 1 })
+	s := m.servers[0]
+	s.dmu.Lock()
+	d := s.diags[uri].items[0]
+	s.dmu.Unlock()
+	if len(d.Message) > maxDiagnosticMessageBytes+3 || !strings.HasSuffix(d.Message, "...") || !utf8.ValidString(d.Message) {
+		t.Fatalf("message is %d bytes", len(d.Message))
+	}
+	if len(d.Source) > 256 || len(codeText(d.Code)) > 256 || !utf8.ValidString(d.Source) {
+		t.Fatalf("source %d bytes, code %d bytes", len(d.Source), len(codeText(d.Code)))
+	}
+	res, err := m.Diagnostics(tctx(t), "")
+	if err != nil || len(res.Diagnostics) != 1 || len(res.Diagnostics[0].Message) > maxDiagnosticMessageBytes+3 {
+		t.Fatalf("res = %+v, %v", res, err)
 	}
 }

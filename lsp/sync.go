@@ -51,6 +51,26 @@ type rawDiagnostic struct {
 	Message  string          `json:"message"`
 }
 
+// maxSourceBytes bounds the source and the code of a stored diagnostic.
+const maxSourceBytes = 256
+
+// clipDiagnostic bounds the text of a diagnostic when it arrives, so what
+// is stored is bounded in bytes and not only in count.
+func clipDiagnostic(d rawDiagnostic) rawDiagnostic {
+	var cut bool
+	if d.Message, cut = clipBytes(d.Message, maxDiagnosticMessageBytes); cut {
+		d.Message += "..."
+	}
+	d.Source, _ = clipBytes(d.Source, maxSourceBytes)
+	if len(d.Code) > 0 {
+		code, _ := clipBytes(codeText(d.Code), maxSourceBytes)
+		if b, err := json.Marshal(code); err == nil {
+			d.Code = b
+		}
+	}
+	return d
+}
+
 // keepFirst keeps the n most severe diagnostics, in the order the server
 // gave them among equals, and says how many it dropped.
 func keepFirst(items []rawDiagnostic, n int) ([]rawDiagnostic, int) {
@@ -86,6 +106,9 @@ func (s *server) notification(method string, params json.RawMessage) {
 			return // only files under the pair's root are kept
 		}
 		items, cut := keepFirst(p.Diagnostics, s.m.opts.MaxItemsKept)
+		for i := range items {
+			items[i] = clipDiagnostic(items[i])
+		}
 		s.dmu.Lock()
 		s.pubSeq++
 		_, wantedURI := s.want[p.URI]
@@ -254,6 +277,11 @@ type gitState struct {
 	head    string   // HEAD's object id, empty with no commits
 	changed []string // the tree against HEAD (staged changes included) and untracked files, relative to the pair's Dir
 	moved   []string // the files that differ between the last HEAD and this one, relative to the pair's Dir
+	// untracked are the changed files git does not know yet.
+	untracked map[string]bool
+	// lost is true when HEAD moved and git no longer has the last HEAD,
+	// as after rewritten history or a gc, so what moved cannot be told.
+	lost bool
 }
 
 // git runs git in the pair's directory through the place. ok is false
@@ -318,15 +346,23 @@ func (s *server) listGit(ctx context.Context, oldHead string) (g gitState, over,
 	if !ok || code != 0 {
 		return g, false, false
 	}
-	paths = append(paths, splitNUL(out)...)
+	g.untracked = map[string]bool{}
+	for _, p := range splitNUL(out) {
+		g.untracked[p] = true
+		paths = append(paths, p)
+	}
 	slices.Sort(paths)
 	g.changed = slices.Compact(paths)
 	if oldHead != "" && g.head != "" && g.head != oldHead {
 		out, code, ok := s.git(bctx, "diff", "--name-only", "--no-renames", "--relative", "-z", oldHead, g.head)
-		if !ok || code != 0 {
+		switch {
+		case !ok:
 			return g, false, false
+		case code != 0:
+			g.lost = true // git does not know the old commit
+		default:
+			g.moved = splitNUL(out)
 		}
-		g.moved = splitNUL(out)
 	}
 	if len(g.changed)+len(g.moved) > s.m.opts.MaxSyncFiles {
 		return g, true, true
@@ -356,14 +392,29 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 	if !ok {
 		return true, ""
 	}
-	if over {
-		// A fresh baseline: the files are known by name, not by content,
-		// so the next listing within the bound sends each of them once.
+	if over || g.lost {
+		// A fresh baseline. Over the bound the files are known by name,
+		// not by content, so the next listing within the bound sends
+		// each of them once; the old HEAD is kept, so that listing also
+		// tells what a move of HEAD changed meanwhile. When the old HEAD
+		// is gone, the new one is the baseline and the answer is behind
+		// this once.
 		cur := make(map[string]string, len(g.changed))
 		for _, p := range g.changed {
-			cur[path.Join(s.pair.Dir, p)] = ""
+			rel := path.Join(s.pair.Dir, p)
+			cur[rel] = ""
+			if !over {
+				cur[rel], _ = s.hashFile(rel)
+			}
 		}
-		s.listing, s.head, s.baselined = cur, g.head, true
+		head := s.head
+		if g.lost || !s.baselined {
+			head = g.head
+		}
+		s.listing, s.head, s.baselined = cur, head, true
+		if g.lost {
+			return true, "git no longer has the commit the language server was last told about (history was rewritten), so it may be behind; stopping it and starting it again gives it a fresh view"
+		}
 		return true, fmt.Sprintf("the place differs from its last commit in more files than the sync bound of %d, so the language server may be behind; stopping it and starting it again gives it a fresh view", s.m.opts.MaxSyncFiles)
 	}
 	cur := make(map[string]string, len(g.changed))
@@ -399,6 +450,10 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 	// A file that differs between the old HEAD and this one and is in
 	// neither listing was clean before and is clean now, with other
 	// content: a checkout or a branch switch changed it.
+	untracked := make(map[string]bool, len(g.untracked))
+	for p := range g.untracked {
+		untracked[path.Join(s.pair.Dir, p)] = true
+	}
 	var movedWatched []watchedChange
 	for _, p := range g.moved {
 		rel := path.Join(s.pair.Dir, p)
@@ -415,7 +470,11 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 			now[rel], texts[rel] = h, t
 			continue
 		}
-		movedWatched = append(movedWatched, watchedChange{URI: uri, Type: 2})
+		typ := 2
+		if _, err := fs.Stat(s.m.ws.FS(), rel); errors.Is(err, fs.ErrNotExist) {
+			typ = 3
+		}
+		movedWatched = append(movedWatched, watchedChange{URI: uri, Type: typ})
 	}
 	slices.Sort(changed)
 
@@ -441,9 +500,15 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 			}
 			continue
 		}
+		// Gone from the place: deleted. Untracked and not in the last
+		// listing: created. Otherwise changed.
 		typ := 2
-		if gone {
+		_, inPrev := s.listing[rel]
+		switch {
+		case gone:
 			typ = 3
+		case untracked[rel] && !inPrev:
+			typ = 1
 		}
 		watched = append(watched, watchedChange{URI: uri, Type: typ})
 	}

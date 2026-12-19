@@ -126,7 +126,8 @@ func TestSyncChangedUnopenedFilesAreWatched(t *testing.T) {
 	}
 	mustPing(t, m, "a.go")
 	got := watchedCalls(t, srv)
-	want := map[string]int{ws.uri("b.go"): 2, ws.uri("c.go"): 2, ws.uri("README.md"): 3}
+	// Modified is changed, new is created, gone is deleted.
+	want := map[string]int{ws.uri("b.go"): 2, ws.uri("c.go"): 1, ws.uri("README.md"): 3}
 	if len(got) != 1 || len(got[0]) != len(want) {
 		t.Fatalf("watched = %v, want %v", got, want)
 	}
@@ -487,5 +488,73 @@ func TestSyncListingOverTheBoundIsAFreshBaseline(t *testing.T) {
 	mustPing(t, m, "a.go")
 	if len(watchedCalls(t, srv)) != 1 {
 		t.Fatal("sent again")
+	}
+}
+
+func TestSyncHeadMovedWhileOverTheBoundIsToldOnceBackUnder(t *testing.T) {
+	ws, m := gitEnv(t, Options{MaxSyncFiles: 2})
+	mustPing(t, m, "a.go")
+	srv := ws.server(0)
+	for _, f := range []string{"x.go", "y.go", "z.go"} {
+		ws.write(t, f, "package a\n")
+	}
+	ws.git(t, "checkout", "-q", "other") // HEAD moves; b.go differs
+	if meta := mustPing(t, m, "a.go"); !meta.Behind {
+		t.Fatalf("meta = %+v", meta)
+	}
+	for _, f := range []string{"y.go", "z.go"} {
+		if err := ws.Remove(context.Background(), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta := mustPing(t, m, "a.go")
+	if meta.Behind {
+		t.Fatalf("meta = %+v", meta)
+	}
+	got := watchedCalls(t, srv)
+	if len(got) != 1 || got[0][ws.uri("b.go")] != 2 || got[0][ws.uri("x.go")] != 2 {
+		t.Fatalf("watched = %v", got)
+	}
+}
+
+func TestSyncOldHeadGitNoLongerHasIsOneBehindThenNormal(t *testing.T) {
+	ws, m := gitEnv(t, Options{})
+	mustPing(t, m, "a.go")
+	srv := ws.server(0)
+	s := m.servers[0]
+	s.syncMu.Lock()
+	s.head = strings.Repeat("ab", 20) // an object id git does not have
+	s.syncMu.Unlock()
+	ws.git(t, "checkout", "-q", "other") // HEAD differs from it now
+	meta := mustPing(t, m, "a.go")
+	if !meta.Behind || !strings.Contains(meta.Message, "history was rewritten") || !strings.Contains(meta.Message, "stopping it and starting it again") {
+		t.Fatalf("meta = %+v", meta)
+	}
+	if meta := mustPing(t, m, "a.go"); meta.Behind || meta.Message != "" {
+		t.Fatalf("the next sync should be normal: %+v", meta)
+	}
+	// And it follows HEAD again.
+	ws.git(t, "checkout", "-q", "-")
+	mustPing(t, m, "a.go")
+	got := watchedCalls(t, srv)
+	if len(got) != 1 || got[0][ws.uri("b.go")] != 2 {
+		t.Fatalf("watched = %v", got)
+	}
+}
+
+func TestSyncAFileThatIsGoneAfterABranchSwitchIsDeleted(t *testing.T) {
+	ws, m := gitEnv(t, Options{})
+	ws.git(t, "checkout", "-q", "-b", "del")
+	ws.git(t, "rm", "-q", "b.go")
+	ws.git(t, "commit", "-q", "-m", "del")
+	ws.git(t, "checkout", "-q", "-")
+	if _, err := m.Start(tctx(t), "go", ""); err != nil {
+		t.Fatal(err)
+	}
+	ws.git(t, "checkout", "-q", "del")
+	mustPing(t, m, "a.go")
+	got := watchedCalls(t, ws.server(0))
+	if len(got) != 1 || len(got[0]) != 1 || got[0][ws.uri("b.go")] != 3 {
+		t.Fatalf("watched = %v", got)
 	}
 }

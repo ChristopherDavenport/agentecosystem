@@ -261,10 +261,7 @@ func (s *server) gather(only string, open []string) serverDiagnostics {
 		_, _, lines := f.resolve(c.uri)
 		d := c.d
 		_, word := severityOf(d.Severity)
-		msg, cut := clipBytes(d.Message, maxDiagnosticMessageBytes)
-		if cut {
-			msg += "..."
-		}
+		msg := d.Message // clipped when it arrived
 		out.list = append(out.list, Diagnostic{
 			File:      c.name,
 			Line:      d.Range.Start.Line + 1,

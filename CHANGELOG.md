@@ -30,3 +30,8 @@ versions may break the API.
   over the sync bound is taken as a baseline and says so in
   `Meta.Message`. The JSON-RPC package is internal
   (`lsp/internal/jsonrpc`).
+- Stored diagnostics are clipped in bytes when they arrive. The sync
+  keeps the last HEAD while a listing is over the bound, takes a fresh
+  baseline (behind once) when git no longer has it, and sends created
+  (untracked and new) and deleted (gone) types in
+  `workspace/didChangeWatchedFiles`.
