@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -53,7 +54,7 @@ type Derived struct {
 	Name      string `json:"name"`
 	Ecosystem string `json:"ecosystem"`
 	// Dir is the project's directory relative to the tree's root; ""
-	// is the root.
+	// is the root. It is a name from the project's tree: untrusted text.
 	Dir string `json:"dir"`
 	// Default is the ecosystem's default with every command's Dir under
 	// Dir and the restore patterns moved under Dir where the pattern
@@ -145,6 +146,9 @@ func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report,
 	out := make([]Derived, 0, len(items))
 	for _, it := range items {
 		def, notes := moveTo(it.def, it.dir)
+		if it.eco == "go" {
+			notes = append(notes, goExtras(fsys, it.dir, it.def.Kind, &def)...)
+		}
 		out = append(out, Derived{
 			Name:      uniqueName(it.eco, it.def.Kind, it.dir, used),
 			Ecosystem: it.eco,
@@ -191,6 +195,7 @@ func moveTo(d Default, dir string) (Default, []string) {
 	}
 	p.Restore = move(p.Restore)
 	p.Remove = slices.Clone(p.Remove)
+	d.Manifests = mapStrings(d.Manifests, func(m string) string { return path.Join(dir, m) })
 	d.Tests = slices.Clone(d.Tests)
 	if len(d.Tests) > 0 {
 		d.Tests = p.Restore // the same patterns, moved the same way
@@ -287,4 +292,45 @@ func fit(base, suffix string) string {
 		base = strings.TrimRight(base[:room], "-_")
 	}
 	return base + "-" + suffix
+}
+
+func mapStrings(in []string, f func(string) string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	for i, s := range in {
+		out[i] = f(s)
+	}
+	return out
+}
+
+// goExtras adds to a Go check what depends on the tree: the files that
+// must stay absent when the person's tree has none (a go.work or a vendor
+// directory the model adds can change which code the tests build
+// against), and, for the test check, the tests the person's files
+// declare.
+func goExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
+	absent := func(name string) bool {
+		_, err := fs.Stat(fsys, name)
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	for _, f := range []string{"go.work", "go.work.sum"} {
+		if absent(f) {
+			d.Plan.Remove = append(d.Plan.Remove, f)
+		}
+	}
+	vendor := path.Join(dir, "vendor")
+	if absent(vendor) {
+		pat := vendor + "/**"
+		if _, err := agentworkspace.ParseRestore(pat); err == nil {
+			d.Plan.Remove = append(d.Plan.Remove, pat)
+		} else {
+			notes = append(notes, fmt.Sprintf("a vendor directory cannot be kept out of %s: the pattern grammar refuses its name", dir))
+		}
+	}
+	if kind == "test" {
+		d.Expect, d.ExpectNotes = expectedTests(fsys, dir)
+	}
+	return notes
 }

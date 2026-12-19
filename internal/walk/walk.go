@@ -91,7 +91,7 @@ func Walk(ctx context.Context, fsys fs.FS, want []string, opts Options) (map[str
 		if name == "" {
 			name = "."
 		}
-		entries, cut, err := readEntries(fsys, name, opts.MaxEntries-entriesRead)
+		entries, cut, err := ReadEntries(fsys, name, opts.MaxEntries-entriesRead)
 		entriesRead += len(entries)
 		if cut {
 			rep.EntriesCut, rep.DirsCut = true, true
@@ -208,9 +208,9 @@ func ApplyGoWork(fsys fs.FS, dirs []string) ([]string, string) {
 	return out, ""
 }
 
-// readEntries reads a directory's entries in batches, sorted by name,
+// ReadEntries reads a directory's entries in batches, sorted by name,
 // at most limit of them. It says whether it stopped short of the end.
-func readEntries(fsys fs.FS, name string, limit int) (entries []fs.DirEntry, cut bool, err error) {
+func ReadEntries(fsys fs.FS, name string, limit int) (entries []fs.DirEntry, cut bool, err error) {
 	if limit <= 0 {
 		return nil, true, nil
 	}

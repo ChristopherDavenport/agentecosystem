@@ -13,6 +13,13 @@ versions may break the API.
   (derived, named checks for a tree's projects); `reader`: `Read` and
   `Names` for the `exit`, `go-test-json`, `tap` and `junit` readers.
   `lsp.Discover` and `checks.Discover` share `internal/walk`.
+- `checks.Default` gains `Expect` (the tests the person's `*_test.go`
+  files declare, read with go/parser, for a Go project; build-constrained
+  and GOOS/GOARCH files left out and noted), `ExpectNotes` and
+  `Manifests` (go.mod, go.sum); `checks.Judge` holds a run to the list;
+  `reader.Summary.Ran` lists top-level test outcomes. A Go check's `Remove`
+  names go.work, go.work.sum and vendor/** when the tree has none, and
+  every Go command sets GOTOOLCHAIN=local, GOFLAGS= and GOENV=off.
 - Requires agentworkspace v0.0.22.
 
 ## v0.0.2 - 2026-12-18

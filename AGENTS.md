@@ -28,7 +28,9 @@ does not exist yet.
   configuration (plan, the restore patterns that are the person's tests,
   a reader name); `Discover` finds the projects of a tree by marker files
   and returns one named `Derived` check each, paths made relative to the
-  project directory. Only Go's `test` is run for real by the tests; the
+  project directory. For Go it also lists the expected tests (`Expect`,
+  `Judge`), the files that must stay absent (`Remove`) and the manifests;
+  `Derived.Dir` and `Expected.Package` are untrusted project text. Only Go's `test` is run for real by the tests; the
   rest are unrun defaults. It runs nothing and reads no file.
 - `reader`: `Read(name, r, opts)` turns a test run's output (`exit`,
   `go-test-json`, `tap`, `junit`) into a bounded `Summary`. The output is

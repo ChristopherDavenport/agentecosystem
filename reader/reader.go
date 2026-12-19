@@ -31,6 +31,9 @@ type Options struct {
 	// MaxLineBytes is the longest line read whole; a longer one is cut
 	// and counted as unparsed. Default 1 MiB.
 	MaxLineBytes int
+	// MaxRan is how many top-level test results Summary.Ran keeps.
+	// Default 5000.
+	MaxRan int
 	// MaxInputBytes is how much of the input is read; the rest is left
 	// and Truncated is set. Default 64 MiB.
 	MaxInputBytes int64
@@ -45,6 +48,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxLineBytes <= 0 {
 		o.MaxLineBytes = 1 << 20
+	}
+	if o.MaxRan <= 0 {
+		o.MaxRan = 5000
 	}
 	if o.MaxInputBytes <= 0 {
 		o.MaxInputBytes = 64 << 20
@@ -62,6 +68,22 @@ type Failure struct {
 	Output string `json:"output,omitempty"`
 }
 
+// The outcomes a Result has.
+const (
+	OutcomePass = "pass"
+	OutcomeFail = "fail"
+	OutcomeSkip = "skip"
+)
+
+// A Result is how one top-level test ended. Both fields are untrusted
+// text.
+type Result struct {
+	Package string `json:"package"`
+	Test    string `json:"test"`
+	// Outcome is OutcomePass, OutcomeFail or OutcomeSkip.
+	Outcome string `json:"outcome"`
+}
+
 // A Summary is what a run's output says.
 type Summary struct {
 	Passed  int `json:"passed"`
@@ -71,6 +93,12 @@ type Summary struct {
 	// they failed. A parent test that failed only because a subtest did
 	// is not listed.
 	Failures []Failure `json:"failures,omitempty"`
+	// Ran lists how each top-level test (no subtests) ended, for a
+	// caller that holds a run to a list of expected tests. Only the
+	// go-test-json reader fills it. A test the run never reported is not
+	// in it, which is what such a caller looks for. At most MaxRan; when
+	// more were reported Truncated is set.
+	Ran []Result `json:"ran,omitempty"`
 	// Truncated is true when a bound cut something: the input, the
 	// failures kept, the tests tracked.
 	Truncated bool `json:"truncated,omitempty"`

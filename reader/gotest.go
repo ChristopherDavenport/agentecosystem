@@ -120,6 +120,13 @@ func readGoTestJSON(r io.Reader, o Options) (Summary, error) {
 			}
 			st := live[k]
 			delete(live, k)
+			if !strings.Contains(ev.Test, "/") {
+				if len(s.Ran) < o.MaxRan {
+					s.Ran = append(s.Ran, Result{Package: ev.Package, Test: ev.Test, Outcome: ev.Action})
+				} else {
+					s.Truncated = true
+				}
+			}
 			switch ev.Action {
 			case "pass":
 				s.Passed++

@@ -32,6 +32,18 @@ type Default struct {
 	// Tests are the restore patterns that are the person's tests, also in
 	// Plan.Restore. A tree that may not change them is protected by them.
 	Tests []string `json:"tests,omitempty"`
+	// Manifests are files that stay writable but whose change a caller
+	// must put in front of the reader, because a changed one can change
+	// what the run builds against (for Go, go.mod and go.sum). Paths are
+	// relative to the project directory.
+	Manifests []string `json:"manifests,omitempty"`
+	// Expect are the tests the person's test files declare, set by
+	// Discover for ecosystems that can list them (Go), so a caller can
+	// hold a run to it with Judge. Empty means no guard, and ExpectNotes
+	// says why when it should have one.
+	Expect []Expected `json:"expect,omitempty"`
+	// ExpectNotes say what the list leaves out or why it is off.
+	ExpectNotes []string `json:"expectNotes,omitempty"`
 	// Tested says whether this repository's tests run the check for
 	// real. The others are the ecosystems' usual commands, unrun here.
 	Tested bool `json:"tested"`
@@ -39,6 +51,26 @@ type Default struct {
 
 func cmd(dir string, argv ...string) agentworkspace.PlanCommand {
 	return agentworkspace.PlanCommand{Argv: argv, Dir: dir}
+}
+
+// goCmd is a go command with the environment that keeps a project from
+// choosing its own toolchain or flags:
+//
+//   - GOTOOLCHAIN=local: the same as the ecosystem's own setting (so no
+//     toolchain is fetched), repeated so a plan does not depend on it.
+//   - GOFLAGS empty: a flag set in the place's environment (such as
+//     -mod=mod, which lets go test rewrite go.mod and go.sum) does not
+//     reach the run. The ecosystem sets no GOFLAGS for a run; its
+//     -modcacherw belongs to the fetch step alone.
+//   - GOENV=off: no user config file (go env -w) is read.
+//
+// GOPROXY=off, GOSUMDB=off, GOMODCACHE and GOCACHE are the ecosystem's
+// (agentworkspace's ecosystems.json) and are not set here, so the plan
+// does not undo them.
+func goCmd(argv ...string) agentworkspace.PlanCommand {
+	c := cmd("", argv...)
+	c.Env = map[string]string{"GOTOOLCHAIN": "local", "GOFLAGS": "", "GOENV": "off"}
+	return c
 }
 
 // Shipped returns the defaults by ecosystem, under the names package lsp
@@ -50,35 +82,39 @@ func cmd(dir string, argv ...string) agentworkspace.PlanCommand {
 // ecosystems, unrun here.
 func Shipped() map[string][]Default {
 	goTests := []string{"**/*_test.go", "**/testdata/**"}
-	goBuild := &agentworkspace.Baseline{Build: []agentworkspace.PlanCommand{
-		// Compiles the tests at the pin, which fills the build cache the
-		// run starts from.
-		cmd("", "go", "test", "-count=1", "-run", "^$", "./..."),
-	}}
+	goBuild := func() *agentworkspace.Baseline {
+		return &agentworkspace.Baseline{Build: []agentworkspace.PlanCommand{
+			// Compiles the tests at the pin, which fills the build cache the
+			// run starts from.
+			goCmd("go", "test", "-count=1", "-run", "^$", "./..."),
+		}}
+	}
 	return map[string][]Default{
 		"go": {
 			{
 				Kind:        "test",
 				Description: "go test over every package of the module, judged by the tests as they were at the start",
 				Plan: agentworkspace.Plan{
-					Baseline:       goBuild,
-					Run:            []agentworkspace.PlanCommand{cmd("", "go", "test", "-json", "-count=1", "./...")},
+					Baseline:       goBuild(),
+					Run:            []agentworkspace.PlanCommand{goCmd("go", "test", "-json", "-count=1", "./...")},
 					Restore:        append([]string(nil), goTests...),
 					TimeoutSeconds: 600,
 				},
-				Reader: "go-test-json",
-				Tests:  goTests,
-				Tested: true,
+				Reader:    "go-test-json",
+				Tests:     goTests,
+				Manifests: []string{"go.mod", "go.sum"},
+				Tested:    true,
 			},
 			{
 				Kind:        "vet",
 				Description: "go vet over every package of the module",
 				Plan: agentworkspace.Plan{
-					Baseline:       goBuild,
-					Run:            []agentworkspace.PlanCommand{cmd("", "go", "vet", "./...")},
+					Baseline:       goBuild(),
+					Run:            []agentworkspace.PlanCommand{goCmd("go", "vet", "./...")},
 					TimeoutSeconds: 600,
 				},
-				Reader: "exit",
+				Reader:    "exit",
+				Manifests: []string{"go.mod", "go.sum"},
 			},
 		},
 		"rust": {{
