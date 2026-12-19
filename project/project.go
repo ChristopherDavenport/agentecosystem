@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/ChristopherDavenport/agentworkspace"
 
@@ -106,16 +107,19 @@ var (
 )
 
 // envReserved are variable names, upper case, that a check may not set, and
-// envReservedPrefixes the prefixes: each changes how the docker client or
-// the C library runs. It is the list agentworkspace's container package
+// envReservedPrefixes the prefixes: each changes how the docker client, the
+// C library or a toolchain (its proxy, registry or version) runs. It is the list agentworkspace's container package
 // keeps for a secret's name, copied here since this module does not import
 // that package. A name is checked in either case.
 var (
 	envReserved = []string{
 		"PATH", "HOME", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
 		"SSL_CERT_FILE", "SSL_CERT_DIR", "GLIBC_TUNABLES", "HOSTALIASES", "LOCALDOMAIN", "RES_OPTIONS", "BASH_ENV",
+		"GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GONOPROXY", "GOENV", "GOSUMDB", "GONOSUMDB", "GONOSUMCHECK",
+		"GOPRIVATE", "GOINSECURE", "GOWORK", "CARGO_HOME", "RUSTUP_TOOLCHAIN", "NPM_CONFIG_REGISTRY",
+		"PIP_INDEX_URL", "UV_INDEX_URL",
 	}
-	envReservedPrefixes = []string{"DOCKER_", "LD_", "DYLD_", "SSH_", "XDG_", "GODEBUG"}
+	envReservedPrefixes = []string{"DOCKER_", "LD_", "DYLD_", "SSH_", "XDG_", "GODEBUG", "NPM_CONFIG_"}
 )
 
 func reservedEnv(name string) bool {
@@ -170,7 +174,7 @@ func (f *File) Validate(o Options) (notes []string, err error) {
 			notes = append(notes, fmt.Sprintf("%s: %s: timeout: over the limit of %d seconds; this check is not offered", fp, where, o.MaxTimeoutSeconds))
 			continue
 		}
-		validateCheck(c, where, o, bad)
+		validateCheck(c, where, FileDir(*f), o, bad)
 		kept = append(kept, c)
 	}
 	f.Checks = kept
@@ -209,7 +213,7 @@ func (f *File) Validate(o Options) (notes []string, err error) {
 	return notes, errors.Join(errs...)
 }
 
-func validateCheck(c Check, where string, o Options, bad func(where, format string, args ...any)) {
+func validateCheck(c Check, where, fileDir string, o Options, bad func(where, format string, args ...any)) {
 	cmds := func(key string, list [][]string, required bool) {
 		if len(list) == 0 {
 			if required {
@@ -240,7 +244,7 @@ func validateCheck(c Check, where string, o Options, bad func(where, format stri
 		case !envNameRE.MatchString(k):
 			bad(where+".env", "a name is not a valid variable name")
 		case reservedEnv(k):
-			bad(where+".env."+naming.SafeKey(k), "a variable the docker client or the C library reads; not allowed")
+			bad(where+".env."+naming.SafeKey(k), "a variable that changes how the runtime or a toolchain is set up; not allowed")
 		case strings.ContainsRune(v, 0):
 			bad(where+".env."+naming.SafeKey(k), "value holds a NUL")
 		}
@@ -260,6 +264,24 @@ func validateCheck(c Check, where string, o Options, bad func(where, format stri
 	}
 	pats("restore", c.Restore)
 	pats("remove", c.Remove)
+	if fileDir != "" {
+		// A nested file's remove pattern must stay under the file's
+		// directory: a wide one would delete files of other projects. A
+		// wide restore only restores more, so it stays allowed.
+		for i, p := range c.Remove {
+			if _, err := agentworkspace.ParseRestore(p); err != nil {
+				continue
+			}
+			if _, wide := naming.MovePattern(p, fileDir); wide {
+				bad(where+".remove", "pattern %d would match outside the file's directory; a nested file's remove patterns must be literal paths or dir/**", i+1)
+			}
+		}
+	}
+	if d := c.Description; len(d) > 200 {
+		bad(where+".description", "longer than 200 bytes")
+	} else if strings.ContainsFunc(d, badDescRune) {
+		bad(where+".description", "holds a control, formatting or line-separator character")
+	}
 	svc := map[string]bool{}
 	for i, s := range c.Services {
 		if !svcRE.MatchString(s) {
@@ -271,12 +293,21 @@ func validateCheck(c Check, where string, o Options, bad func(where, format stri
 	}
 }
 
+// badDescRune is a rune a description may not hold: a control character, a
+// Unicode format character (bidi controls, zero-width joiners) or a line or
+// paragraph separator.
+func badDescRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029'
+}
+
 // Definitive reports whether a run of the check protects anything: it has
 // restore patterns. A caller reports a check that restores nothing as not
 // definitive, and why.
 func (c Check) Definitive() bool { return len(c.Restore) > 0 }
 
-// Plan is the check as a plan for the maker. fileDir is the directory of the
+// Plan is the check as a plan for the maker. Whether the check is definitive
+// must be read from Check.Definitive, never from the plan's Restore: Plan
+// always adds **/workspace.md to it. fileDir is the directory of the
 // file that holds it ("" for the root file). Every command's Dir is under
 // fileDir. A nested file's restore and remove patterns are moved under its
 // directory where the pattern grammar allows (a literal path or dir/**); a
