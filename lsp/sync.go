@@ -12,6 +12,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strings"
 
 	"github.com/ChristopherDavenport/agentworkspace"
 )
@@ -21,6 +22,7 @@ type published struct {
 	version *int
 	seq     int
 	items   []rawDiagnostic
+	cut     int // diagnostics dropped past the per-file bound
 }
 
 // A wanted is the version of a document just sent, and how many
@@ -49,6 +51,21 @@ type rawDiagnostic struct {
 	Message  string          `json:"message"`
 }
 
+// keepFirst keeps the n most severe diagnostics, in the order the server
+// gave them among equals, and says how many it dropped.
+func keepFirst(items []rawDiagnostic, n int) ([]rawDiagnostic, int) {
+	if len(items) <= n {
+		return items, 0
+	}
+	kept := slices.Clone(items)
+	slices.SortStableFunc(kept, func(a, b rawDiagnostic) int {
+		ra, _ := severityOf(a.Severity)
+		rb, _ := severityOf(b.Severity)
+		return ra - rb
+	})
+	return kept[:n], len(items) - n
+}
+
 // notification handles what the server sends without being asked.
 func (s *server) notification(method string, params json.RawMessage) {
 	switch method {
@@ -61,9 +78,26 @@ func (s *server) notification(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &p) != nil {
 			return
 		}
+		abs, isFile := uriPath(p.URI)
+		if !isFile {
+			return
+		}
+		if _, outside := placeFile(s.root, abs); outside {
+			return // only files under the pair's root are kept
+		}
+		items, cut := keepFirst(p.Diagnostics, s.m.opts.MaxItemsKept)
 		s.dmu.Lock()
 		s.pubSeq++
-		s.diags[p.URI] = &published{version: p.Version, seq: s.pubSeq, items: p.Diagnostics}
+		_, wantedURI := s.want[p.URI]
+		_, known := s.diags[p.URI]
+		switch {
+		case !known && !wantedURI && len(s.diags) >= s.m.opts.MaxFilesKept:
+			s.filesDropped++
+		case len(items) == 0 && !wantedURI:
+			delete(s.diags, p.URI)
+		default:
+			s.diags[p.URI] = &published{version: p.Version, seq: s.pubSeq, items: items, cut: cut}
+		}
 		old := s.wake
 		s.wake = make(chan struct{})
 		s.dmu.Unlock()
@@ -154,16 +188,16 @@ func (s *server) absPath(rel string) string { return path.Join(s.m.ws.Root(), re
 // prepare tells the server what it must know before a query: the files
 // that changed in the place since the last look, and the file the query
 // names. It says whether the listing of changed files was skipped.
-func (s *server) prepare(ctx context.Context, sess session, file string) (behind bool, err error) {
+func (s *server) prepare(ctx context.Context, sess session, file string) (behind bool, note string, err error) {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
-	behind = s.syncListing(ctx, sess)
+	behind, note = s.syncListing(ctx, sess)
 	if file != "" {
 		if err := s.openDoc(ctx, sess, file); err != nil {
-			return behind, err
+			return behind, note, err
 		}
 	}
-	return behind, nil
+	return behind, note, nil
 }
 
 // openDoc opens a file on the server, or sends its new content when it
@@ -215,32 +249,89 @@ func (s *server) noteSent(uri string, version int) {
 	s.dmu.Unlock()
 }
 
-// listChanged asks the place which files differ from the last commit or
-// are not tracked. It returns false when the listing could not be had.
-func (s *server) listChanged(ctx context.Context) ([]string, bool) {
-	opts := s.m.opts
-	bctx, cancel := s.m.withBound(ctx, opts.SyncTimeout)
-	defer cancel()
-	out, err := s.m.ws.Exec(bctx, agentworkspace.Command{
-		Args:    []string{"git", "ls-files", "-m", "-o", "-d", "--exclude-standard", "-z"},
+// A gitState is what the place's git says about the working tree.
+type gitState struct {
+	head    string   // HEAD's object id, empty with no commits
+	changed []string // the tree against HEAD (staged changes included) and untracked files, relative to the pair's Dir
+	moved   []string // the files that differ between the last HEAD and this one, relative to the pair's Dir
+}
+
+// git runs git in the pair's directory through the place. ok is false
+// when it could not be run or timed out.
+func (s *server) git(ctx context.Context, args ...string) (out []byte, code int, ok bool) {
+	o, err := s.m.ws.Exec(ctx, agentworkspace.Command{
+		Args:    append([]string{"git"}, args...),
 		Dir:     s.pair.Dir,
-		Timeout: opts.SyncTimeout,
+		Timeout: s.m.opts.SyncTimeout,
 	})
-	if err != nil || out == nil || out.ExitCode != 0 || out.TimedOut {
-		return nil, false
+	if err != nil || o == nil || o.TimedOut {
+		return nil, 0, false
 	}
-	var paths []string
-	for _, p := range bytes.Split(out.Stdout, []byte{0}) {
+	return o.Stdout, o.ExitCode, true
+}
+
+func splitNUL(b []byte) []string {
+	var out []string
+	for _, p := range bytes.Split(b, []byte{0}) {
 		if len(p) > 0 {
-			paths = append(paths, string(p))
+			out = append(out, string(p))
 		}
 	}
-	slices.Sort(paths)
-	paths = slices.Compact(paths)
-	if len(paths) > opts.MaxSyncFiles {
-		return nil, false
+	return out
+}
+
+// listGit asks the place which files differ from HEAD, with the staged
+// ones, which are not yet untracked ones, and which differ between
+// oldHead and HEAD when HEAD moved. It returns ok false when git cannot
+// say (no git, not a repository, a timeout) and over true when the
+// answer names more files than the sync bound.
+//
+// Files git ignores are never listed: ignored generated files stay
+// unseen by the sync.
+func (s *server) listGit(ctx context.Context, oldHead string) (g gitState, over, ok bool) {
+	bctx, cancel := s.m.withBound(ctx, s.m.opts.SyncTimeout)
+	defer cancel()
+	if out, code, ok := s.git(bctx, "rev-parse", "--is-inside-work-tree"); !ok || code != 0 || strings.TrimSpace(string(out)) != "true" {
+		return g, false, false
 	}
-	return paths, true
+	if out, code, ok := s.git(bctx, "rev-parse", "--verify", "-q", "HEAD"); ok && code == 0 {
+		g.head = strings.TrimSpace(string(out))
+	} else if !ok {
+		return g, false, false
+	}
+	var paths []string
+	if g.head != "" {
+		out, code, ok := s.git(bctx, "diff", "--name-only", "--no-renames", "--relative", "-z", "HEAD")
+		if !ok || code != 0 {
+			return g, false, false
+		}
+		paths = splitNUL(out)
+	} else {
+		// No commits: the index is the best base there is.
+		out, code, ok := s.git(bctx, "ls-files", "-m", "-d", "-z")
+		if !ok || code != 0 {
+			return g, false, false
+		}
+		paths = splitNUL(out)
+	}
+	out, code, ok := s.git(bctx, "ls-files", "-o", "--exclude-standard", "-z")
+	if !ok || code != 0 {
+		return g, false, false
+	}
+	paths = append(paths, splitNUL(out)...)
+	slices.Sort(paths)
+	g.changed = slices.Compact(paths)
+	if oldHead != "" && g.head != "" && g.head != oldHead {
+		out, code, ok := s.git(bctx, "diff", "--name-only", "--no-renames", "--relative", "-z", oldHead, g.head)
+		if !ok || code != 0 {
+			return g, false, false
+		}
+		g.moved = splitNUL(out)
+	}
+	if len(g.changed)+len(g.moved) > s.m.opts.MaxSyncFiles {
+		return g, true, true
+	}
+	return g, false, true
 }
 
 // baseline takes the first listing, right after the server started, so
@@ -256,25 +347,36 @@ type watchedChange struct {
 	Type int    `json:"type"`
 }
 
-// syncListing compares the place's list of changed files with the last
-// one and tells the server of what differs. It says whether it had to
-// skip. The caller holds syncMu.
-func (s *server) syncListing(ctx context.Context, sess session) (behind bool) {
-	paths, ok := s.listChanged(ctx)
+// syncListing compares the place's files that differ from HEAD with the
+// last look and tells the server of what differs. It says whether it had
+// to skip, with a note for the caller when that needs explaining. The
+// caller holds syncMu.
+func (s *server) syncListing(ctx context.Context, sess session) (behind bool, note string) {
+	g, over, ok := s.listGit(ctx, s.head)
 	if !ok {
-		return true
+		return true, ""
 	}
-	cur := make(map[string]string, len(paths))
+	if over {
+		// A fresh baseline: the files are known by name, not by content,
+		// so the next listing within the bound sends each of them once.
+		cur := make(map[string]string, len(g.changed))
+		for _, p := range g.changed {
+			cur[path.Join(s.pair.Dir, p)] = ""
+		}
+		s.listing, s.head, s.baselined = cur, g.head, true
+		return true, fmt.Sprintf("the place differs from its last commit in more files than the sync bound of %d, so the language server may be behind; stopping it and starting it again gives it a fresh view", s.m.opts.MaxSyncFiles)
+	}
+	cur := make(map[string]string, len(g.changed))
 	texts := map[string][]byte{}
-	for _, p := range paths {
+	for _, p := range g.changed {
 		rel := path.Join(s.pair.Dir, p)
 		h, t := s.hashFile(rel)
 		cur[rel] = h
 		texts[rel] = t
 	}
 	if !s.baselined {
-		s.listing, s.baselined = cur, true
-		return false
+		s.listing, s.head, s.baselined = cur, g.head, true
+		return false, ""
 	}
 	now := maps.Clone(cur) // the hash of every file that may have changed
 	var changed []string
@@ -294,9 +396,30 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool) {
 			now[rel], texts[rel] = h, t
 		}
 	}
+	// A file that differs between the old HEAD and this one and is in
+	// neither listing was clean before and is clean now, with other
+	// content: a checkout or a branch switch changed it.
+	var movedWatched []watchedChange
+	for _, p := range g.moved {
+		rel := path.Join(s.pair.Dir, p)
+		if _, in := cur[rel]; in {
+			continue
+		}
+		if _, in := s.listing[rel]; in {
+			continue
+		}
+		uri := fileURI(s.absPath(rel))
+		if _, open := s.docs[uri]; open {
+			h, t := s.hashFile(rel)
+			changed = append(changed, rel)
+			now[rel], texts[rel] = h, t
+			continue
+		}
+		movedWatched = append(movedWatched, watchedChange{URI: uri, Type: 2})
+	}
 	slices.Sort(changed)
 
-	var watched []watchedChange
+	watched := movedWatched
 	for _, rel := range changed {
 		uri := fileURI(s.absPath(rel))
 		text := texts[rel]
@@ -313,7 +436,7 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool) {
 			}
 			if text != nil {
 				if err := s.syncText(ctx, sess, rel, text); err != nil {
-					return true
+					return true, ""
 				}
 			}
 			continue
@@ -326,9 +449,9 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool) {
 	}
 	if len(watched) > 0 {
 		if err := sess.conn.Notify(ctx, "workspace/didChangeWatchedFiles", map[string]any{"changes": watched}); err != nil {
-			return true
+			return true, ""
 		}
 	}
-	s.listing = cur
-	return false
+	s.listing, s.head = cur, g.head
+	return false, ""
 }

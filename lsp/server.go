@@ -44,13 +44,17 @@ type server struct {
 	syncMu    sync.Mutex // one sync at a time; guards docs, listing and baselined
 	docs      map[string]*document
 	listing   map[string]string
+	head      string // HEAD's object id at the last look
 	baselined bool
 
 	dmu    sync.Mutex // guards the diagnostics state
 	pubSeq int
-	diags  map[string]*published
-	want   map[string]wanted
-	wake   chan struct{}
+	// filesDropped counts publishes dropped for a new file past the
+	// bound on files kept.
+	filesDropped int
+	diags        map[string]*published
+	want         map[string]wanted
+	wake         chan struct{}
 }
 
 type document struct {
@@ -240,11 +244,13 @@ func (s *server) run(ctx context.Context, gen int) {
 	s.syncMu.Lock()
 	s.docs = map[string]*document{}
 	s.listing = nil
+	s.head = ""
 	s.baselined = false
 	s.syncMu.Unlock()
 	s.dmu.Lock()
 	s.diags = map[string]*published{}
 	s.want = map[string]wanted{}
+	s.filesDropped = 0
 	s.dmu.Unlock()
 
 	fail := func(reason string) {

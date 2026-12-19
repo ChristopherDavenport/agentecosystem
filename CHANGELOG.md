@@ -18,3 +18,8 @@ versions may break the API.
   `Definition`, `References`, `Hover`, `Symbols`, `WorkspaceSymbols`,
   `Rename` and `Diagnostics`; and `Shipped`, the default pairs for Go,
   Rust, TypeScript and Python. Only gopls is tested for real.
+- The sync lists the tree against HEAD (staged changes included), and
+  follows HEAD when it moves (checkouts, branch switches). The
+  connection bounds header reads, requests in flight and
+  `workspace/configuration` items; stored diagnostics are bounded in
+  files and in items per file.

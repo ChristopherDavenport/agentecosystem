@@ -29,6 +29,12 @@ const (
 	DefaultMaxBody = 16 << 20
 	// DefaultMaxHeader is the largest header block the connection reads.
 	DefaultMaxHeader = 8 << 10
+	// MaxInFlight is the most requests from the other side that may be
+	// waiting for their answer at once. One more ends the connection.
+	MaxInFlight = 16
+	// MaxConfigurationItems is the most items a workspace/configuration
+	// request may ask for; more is answered with an error.
+	MaxConfigurationItems = 256
 )
 
 // Standard JSON-RPC error codes the connection uses.
@@ -36,6 +42,7 @@ const (
 	CodeParseError     = -32700
 	CodeInvalidRequest = -32600
 	CodeMethodNotFound = -32601
+	CodeInvalidParams  = -32602
 	CodeInternalError  = -32603
 	// CodeRequestCancelled is the LSP code for a cancelled request.
 	CodeRequestCancelled = -32800
@@ -125,6 +132,9 @@ func LSPClientRequests(_ context.Context, method string, params json.RawMessage)
 			Items []json.RawMessage `json:"items"`
 		}
 		_ = json.Unmarshal(params, &p)
+		if len(p.Items) > MaxConfigurationItems {
+			return nil, &Error{Code: CodeInvalidParams, Message: fmt.Sprintf("workspace/configuration asked for %d items; at most %d are answered", len(p.Items), MaxConfigurationItems)}
+		}
 		return make([]any, len(p.Items)), nil
 	case "client/registerCapability", "client/unregisterCapability", "window/workDoneProgress/create":
 		return nil, nil
@@ -156,8 +166,9 @@ type Conn struct {
 	onRequest RequestHandler
 	onNotify  NotificationHandler
 
-	out  chan []byte
-	done chan struct{}
+	out      chan []byte
+	done     chan struct{}
+	inflight chan struct{} // a slot for each request being answered
 
 	nextID atomic.Int64
 
@@ -172,18 +183,22 @@ type Conn struct {
 // and w when they are io.Closers.
 func NewConn(r io.Reader, w io.Writer, opts ...Option) *Conn {
 	c := &Conn{
-		r:         bufio.NewReaderSize(r, 64<<10),
 		w:         w,
 		maxBody:   DefaultMaxBody,
 		maxHeader: DefaultMaxHeader,
 		onRequest: LSPClientRequests,
 		out:       make(chan []byte, 64),
 		done:      make(chan struct{}),
+		inflight:  make(chan struct{}, MaxInFlight),
 		pending:   map[int64]chan response{},
 	}
 	for _, o := range opts {
 		o(c)
 	}
+	// A header line longer than the reader's buffer is refused as too
+	// large, so the buffer is the header bound: memory stays bounded
+	// however much the other side sends without a newline.
+	c.r = bufio.NewReaderSize(r, max(c.maxHeader, 16))
 	go c.readLoop()
 	go c.writeLoop(r)
 	return c
@@ -370,9 +385,9 @@ func (c *Conn) readMessage() ([]byte, error) {
 	length := -1
 	read := 0
 	for {
-		line, err := c.r.ReadString('\n')
-		read += len(line)
-		if read > c.maxHeader {
+		raw, err := c.r.ReadSlice('\n')
+		read += len(raw)
+		if errors.Is(err, bufio.ErrBufferFull) || read > c.maxHeader {
 			return nil, fmt.Errorf("the header block is over %d bytes: %w", c.maxHeader, ErrTooLarge)
 		}
 		if err != nil {
@@ -381,6 +396,7 @@ func (c *Conn) readMessage() ([]byte, error) {
 			}
 			return nil, err
 		}
+		line := string(raw)
 		line = strings.TrimRight(line, "\r\n")
 		if line == "" {
 			if length < 0 {
@@ -424,7 +440,12 @@ func (c *Conn) dispatch(m message) {
 	hasID := len(m.ID) > 0 && string(m.ID) != "null"
 	switch {
 	case m.Method != "" && hasID:
-		go c.answer(m)
+		select {
+		case c.inflight <- struct{}{}:
+			go c.answer(m)
+		default:
+			c.fail(fmt.Errorf("more than %d requests waiting for an answer: %w", MaxInFlight, ErrTooLarge))
+		}
 	case m.Method != "":
 		if c.onNotify != nil {
 			c.onNotify(m.Method, m.Params)
@@ -445,6 +466,7 @@ func (c *Conn) dispatch(m message) {
 }
 
 func (c *Conn) answer(req message) {
+	defer func() { <-c.inflight }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {

@@ -114,6 +114,13 @@ type Options struct {
 	MaxDiagnosticsPerFile int
 	// MaxDiagnostics bounds the diagnostics listed in all. Default 500.
 	MaxDiagnostics int
+	// MaxFilesKept is the most files whose diagnostics the client keeps
+	// for one server. A publish for a new file past it is dropped and
+	// counted. Default 2000.
+	MaxFilesKept int
+	// MaxItemsKept is the most diagnostics kept for one file, errors
+	// first. The rest are dropped and counted. Default 200.
+	MaxItemsKept int
 	// MaxFailureBytes clips what a failed server printed. Default 2048.
 	MaxFailureBytes int
 	// After is the clock the bounds wait on, replaced in tests. It
@@ -145,6 +152,8 @@ func (o Options) withDefaults() Options {
 	num(&o.MaxDiagnosticsPerFile, 50)
 	num(&o.MaxDiagnostics, 500)
 	num(&o.MaxFailureBytes, 2048)
+	num(&o.MaxFilesKept, 2000)
+	num(&o.MaxItemsKept, 200)
 	if o.MaxFileBytes <= 0 {
 		o.MaxFileBytes = 4 << 20
 	}
@@ -165,7 +174,8 @@ type Meta struct {
 	// Answered is true when a ready server answered the question.
 	Answered bool `json:"answered"`
 	// Message, when the question was not answered, says why and what
-	// would change it.
+	// would change it. On an answered result it is a caution, such as
+	// that the server may be behind.
 	Message string `json:"message,omitempty"`
 	// State is the state of the server that was asked, empty when no
 	// pair covers the question.

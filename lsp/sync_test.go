@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -343,5 +344,148 @@ func TestSettleEndsWhenTheServerDies(t *testing.T) {
 	}
 	if time.Since(start) > 10*time.Second {
 		t.Fatal("the wait did not end with the server")
+	}
+}
+
+// gitEnv is a repository with a second branch, "other", whose b.go
+// differs, and whose working tree is on the main branch.
+func gitEnv(t *testing.T, opts Options) (*fakeWS, *Manager) {
+	t.Helper()
+	files := map[string]string{
+		"a.go":       basicFiles["a.go"],
+		"b.go":       basicFiles["b.go"],
+		"README.md":  "hello\n",
+		".gitignore": "gen.go\n",
+	}
+	ws := newEnv(t, files, true)
+	ws.git(t, "checkout", "-q", "-b", "other")
+	ws.write(t, "b.go", "package a\n\nfunc B() { other() }\n")
+	ws.git(t, "commit", "-q", "-am", "other")
+	ws.git(t, "checkout", "-q", "-")
+	ws.configure = func(f *fakeServer) {
+		f.on("test/ping", func(context.Context, jsonRaw) (any, error) { return nil, nil })
+	}
+	opts.Allow = AllowAll
+	return ws, newManager(t, ws, opts)
+}
+
+func TestSyncSeesWhatGitSeesAgainstHead(t *testing.T) {
+	otherB := "package a\n\nfunc B() { other() }\n"
+	tests := []struct {
+		name string
+		// act changes the place after the server started (the first
+		// query has not run yet unless open says so).
+		act       func(t *testing.T, ws *fakeWS)
+		open      string // a file a first query opens before act
+		wantWatch map[string]int
+		wantOpen  []string // open documents that get a didChange
+		wantNone  bool
+	}{
+		{"an edit that was staged", func(t *testing.T, ws *fakeWS) {
+			ws.write(t, "b.go", "package a\n\nfunc B() { 1 }\n")
+			ws.git(t, "add", "b.go")
+		}, "", map[string]int{"b.go": 2}, nil, false},
+		{"checkout of a file from another branch", func(t *testing.T, ws *fakeWS) {
+			ws.git(t, "checkout", "-q", "other", "--", "b.go")
+		}, "", map[string]int{"b.go": 2}, nil, false},
+		{"a branch switch that leaves the tree clean", func(t *testing.T, ws *fakeWS) {
+			ws.git(t, "checkout", "-q", "other")
+		}, "", map[string]int{"b.go": 2}, nil, false},
+		{"a branch switch under an open document", func(t *testing.T, ws *fakeWS) {
+			ws.git(t, "checkout", "-q", "other")
+		}, "b.go", nil, []string{"b.go"}, false},
+		{"a commit that changes nothing in the tree", func(t *testing.T, ws *fakeWS) {
+			ws.git(t, "commit", "-q", "-am", "same tree")
+		}, "", nil, nil, true},
+		{"an ignored generated file", func(t *testing.T, ws *fakeWS) {
+			ws.write(t, "gen.go", "package a\n")
+		}, "", nil, nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws, m := gitEnv(t, Options{})
+			if tt.name == "a commit that changes nothing in the tree" {
+				ws.write(t, "b.go", "package a\n\nfunc B() { 2 }\n")
+			}
+			if tt.open != "" {
+				mustPing(t, m, tt.open)
+			} else if _, err := m.Start(tctx(t), "go", ""); err != nil {
+				t.Fatal(err)
+			}
+			srv := ws.server(0)
+			tt.act(t, ws)
+			meta := mustPing(t, m, "a.go")
+			if meta.Behind {
+				t.Fatalf("meta = %+v", meta)
+			}
+			got := map[string]int{}
+			for _, w := range watchedCalls(t, srv) {
+				for u, typ := range w {
+					got[strings.TrimPrefix(u, "file://"+ws.dir+"/")] = typ
+				}
+			}
+			if len(got) != len(tt.wantWatch) {
+				t.Fatalf("watched = %v, want %v", got, tt.wantWatch)
+			}
+			for f, typ := range tt.wantWatch {
+				if got[f] != typ {
+					t.Errorf("watched %s = %d, want %d", f, got[f], typ)
+				}
+			}
+			changes := docCalls(t, srv, "textDocument/didChange")
+			if len(changes) != len(tt.wantOpen) {
+				t.Fatalf("didChange = %+v, want %v", changes, tt.wantOpen)
+			}
+			for i, f := range tt.wantOpen {
+				if changes[i].TextDocument.URI != ws.uri(f) {
+					t.Errorf("didChange for %s, want %s", changes[i].TextDocument.URI, f)
+				}
+			}
+			if tt.name == "a branch switch under an open document" && changes[0].ContentChanges[0].Text != otherB {
+				t.Errorf("sent %q", changes[0].ContentChanges[0].Text)
+			}
+			if tt.wantNone && (len(got) != 0 || len(changes) != 0) {
+				t.Fatalf("something was sent: %v %v", got, changes)
+			}
+		})
+	}
+}
+
+func TestSyncListingOverTheBoundIsAFreshBaseline(t *testing.T) {
+	ws, m := gitEnv(t, Options{MaxSyncFiles: 2})
+	mustPing(t, m, "a.go")
+	srv := ws.server(0)
+	for _, f := range []string{"x.go", "y.go", "z.go"} {
+		ws.write(t, f, "package a\n")
+	}
+	meta := mustPing(t, m, "a.go")
+	if !meta.Behind || !strings.Contains(meta.Message, "may be behind") || !strings.Contains(meta.Message, "stopping it and starting it again") {
+		t.Fatalf("meta = %+v", meta)
+	}
+	if len(watchedCalls(t, srv)) != 0 {
+		t.Fatal("a listing over the bound was sent")
+	}
+	// Still over: still behind, as it was said.
+	if meta := mustPing(t, m, "a.go"); !meta.Behind {
+		t.Fatalf("meta = %+v", meta)
+	}
+	// Back within the bound: the files left are sent once, not behind.
+	for _, f := range []string{"y.go", "z.go"} {
+		if err := ws.Remove(context.Background(), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta = mustPing(t, m, "a.go")
+	if meta.Behind || meta.Message != "" {
+		t.Fatalf("meta = %+v", meta)
+	}
+	got := watchedCalls(t, srv)
+	// x.go is sent once; the two that went are told gone.
+	if len(got) != 1 || len(got[0]) != 3 || got[0][ws.uri("x.go")] != 2 || got[0][ws.uri("y.go")] != 3 || got[0][ws.uri("z.go")] != 3 {
+		t.Fatalf("watched = %v", got)
+	}
+	mustPing(t, m, "a.go")
+	if len(watchedCalls(t, srv)) != 1 {
+		t.Fatal("sent again")
 	}
 }

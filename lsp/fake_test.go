@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -166,6 +167,45 @@ type fakeWS struct {
 	configure func(f *fakeServer)
 	servers   []*fakeServer
 	procs     []*fakeProc
+
+	omu   sync.Mutex
+	opens map[string]int // files opened through FS, by name
+}
+
+// FS counts the files opened through it.
+func (w *fakeWS) FS() fs.FS { return countingFS{FS: w.Local.FS(), w: w} }
+
+type countingFS struct {
+	fs.FS
+	w *fakeWS
+}
+
+func (c countingFS) Open(name string) (fs.File, error) {
+	c.w.omu.Lock()
+	if c.w.opens == nil {
+		c.w.opens = map[string]int{}
+	}
+	c.w.opens[name]++
+	c.w.omu.Unlock()
+	return c.FS.Open(name)
+}
+
+func (w *fakeWS) opened(name string) int {
+	w.omu.Lock()
+	defer w.omu.Unlock()
+	return w.opens[name]
+}
+
+// git runs a git command in the place's directory, on the host, as a
+// person would between two queries.
+func (w *fakeWS) git(t *testing.T, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+	cmd.Dir = w.dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
 }
 
 func (w *fakeWS) Start(ctx context.Context, cmd agentworkspace.Command) (agentworkspace.Process, error) {

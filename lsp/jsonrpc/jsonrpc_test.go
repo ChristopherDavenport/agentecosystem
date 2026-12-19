@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -37,7 +39,9 @@ func newPair(t *testing.T, opts ...Option) (*Conn, *peer) {
 
 func (p *peer) writeRaw(s string) {
 	p.t.Helper()
-	if _, err := io.WriteString(p.toConn, s); err != nil {
+	// A connection that ended, as an oversize message ends it, closes
+	// the pipe under the writer; that is not the test's failure.
+	if _, err := io.WriteString(p.toConn, s); err != nil && !errors.Is(err, io.ErrClosedPipe) {
 		p.t.Errorf("peer write: %v", err)
 	}
 }
@@ -337,5 +341,94 @@ func TestNotifyAfterEnd(t *testing.T) {
 	<-c.Done()
 	if err := c.Notify(ctxT(t), "x", nil); !errors.Is(err, ErrEnded) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// floodReader yields 'a' forever, counting what was taken.
+type floodReader struct{ n atomic.Int64 }
+
+func (f *floodReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'a'
+	}
+	f.n.Add(int64(len(p)))
+	return len(p), nil
+}
+
+func TestHeaderFloodWithoutNewlineIsBounded(t *testing.T) {
+	fr := &floodReader{}
+	c := NewConn(fr, io.Discard)
+	defer c.Close()
+	select {
+	case <-c.Done():
+	case <-time.After(wait):
+		t.Fatal("the connection did not end")
+	}
+	if !errors.Is(c.Err(), ErrTooLarge) {
+		t.Fatalf("err = %v", c.Err())
+	}
+	// A flood of 1 MiB or more must not be taken in: the reader holds at
+	// most the header bound plus what it filled ahead.
+	if got := fr.n.Load(); got > 64<<10 {
+		t.Fatalf("consumed %d bytes of an endless header line", got)
+	}
+}
+
+func TestRequestFloodWhileNotReadingIsBounded(t *testing.T) {
+	before := runtime.NumGoroutine()
+	c, p := newPair(t)
+	// The peer never reads what the connection writes, so answers back up.
+	go func() {
+		for i := range 500 {
+			body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"client/registerCapability"}`, i+1)
+			if _, err := io.WriteString(p.toConn, fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body)); err != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case <-c.Done():
+	case <-time.After(wait):
+		t.Fatal("the connection did not end")
+	}
+	if !errors.Is(c.Err(), ErrEnded) || !strings.Contains(c.Err().Error(), "requests waiting") {
+		t.Fatalf("err = %v", c.Err())
+	}
+	eventually := time.After(wait)
+	for runtime.NumGoroutine() > before+20 {
+		select {
+		case <-eventually:
+			t.Fatalf("goroutines: %d before, %d after", before, runtime.NumGoroutine())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func TestConfigurationItemsAreCapped(t *testing.T) {
+	items := strings.TrimSuffix(strings.Repeat("{},", MaxConfigurationItems+1), ",")
+	for _, tt := range []struct {
+		name  string
+		items string
+		code  int
+	}{
+		{"at the cap", strings.TrimSuffix(strings.Repeat("{},", MaxConfigurationItems), ","), 0},
+		{"over the cap", items, CodeInvalidParams},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, p := newPair(t)
+			p.writeRawAsync(`{"jsonrpc":"2.0","id":1,"method":"workspace/configuration","params":{"items":[` + tt.items + `]}}`)
+			m := p.read()
+			if tt.code == 0 {
+				if m["error"] != nil {
+					t.Fatalf("error = %s", m["error"])
+				}
+				return
+			}
+			var e Error
+			_ = json.Unmarshal(m["error"], &e)
+			if e.Code != tt.code {
+				t.Fatalf("message = %v", m)
+			}
+		})
 	}
 }

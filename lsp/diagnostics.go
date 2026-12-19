@@ -21,7 +21,6 @@ type Diagnostic struct {
 	Source   string `json:"source,omitempty"`
 	Code     string `json:"code,omitempty"`
 	Message  string `json:"message"`
-	Outside  bool   `json:"outside,omitempty"`
 }
 
 // An Unsettled file is one the server has not answered for since its
@@ -44,6 +43,13 @@ type DiagnosticsResult struct {
 	Total int `json:"total"`
 	// Omitted counts those a bound cut from the list.
 	Omitted int `json:"omitted,omitempty"`
+	// NotKept counts diagnostics the client dropped on arrival, past
+	// its bound on diagnostics kept for one file (the least severe go
+	// first). They are in neither Total nor the list.
+	NotKept int `json:"notKept,omitempty"`
+	// FilesNotKept counts publishes dropped for files past the bound on
+	// files kept: the server reported more files than are kept.
+	FilesNotKept int `json:"filesNotKept,omitempty"`
 	// Settled is true when the server answered for every file changed;
 	// when false the list is not final and Unsettled says which files.
 	Settled   bool        `json:"settled"`
@@ -76,10 +82,12 @@ func codeText(raw json.RawMessage) string {
 const maxDiagnosticMessageBytes = 2000
 
 type serverDiagnostics struct {
-	list      []Diagnostic
-	ranks     []int
-	total     int
-	unsettled []Unsettled
+	list         []Diagnostic // sorted and cut to the result bounds
+	ranks        []int
+	total        int
+	notKept      int
+	filesDropped int
+	unsettled    []Unsettled
 }
 
 // Diagnostics returns what the servers report. With a file it asks the
@@ -120,6 +128,8 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 		all = append(all, p.list...)
 		ranks = append(ranks, p.ranks...)
 		res.Total += p.total
+		res.NotKept += p.notKept
+		res.FilesNotKept += p.filesDropped
 		res.Unsettled = append(res.Unsettled, p.unsettled...)
 	}
 	res.Settled = meta.Answered && len(res.Unsettled) == 0
@@ -143,14 +153,17 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 	for _, i := range idx {
 		d := all[i]
 		if perFile[d.File] >= m.opts.MaxDiagnosticsPerFile || len(res.Diagnostics) >= m.opts.MaxDiagnostics {
-			res.Omitted++
 			continue
 		}
 		perFile[d.File]++
 		res.Diagnostics = append(res.Diagnostics, d)
 	}
-	if res.Omitted > 0 {
+	res.Omitted = res.Total - len(res.Diagnostics)
+	if res.Omitted > 0 || res.NotKept > 0 || res.FilesNotKept > 0 {
 		res.Truncated = true
+	}
+	if res.FilesNotKept > 0 && res.Message == "" {
+		res.Message = "the server reported more files than are kept"
 	}
 	slices.SortFunc(res.Unsettled, func(a, b Unsettled) int { return strings.Compare(a.File, b.File) })
 	return res, nil
@@ -169,25 +182,37 @@ func (s *server) syncedDocs() []string {
 
 // gather reads the stored diagnostics: those of one file, or of every
 // document the server has published for. open names the uris the server
-// has not answered for.
+// has not answered for. It orders and cuts to the result bounds from
+// what the server sent, by name and position, before it reads any file
+// for line text, so only the files that survive the cut are read.
 func (s *server) gather(only string, open []string) serverDiagnostics {
 	var out serverDiagnostics
-	f := &files{s: s}
-	type held struct {
-		uri   string
-		items []rawDiagnostic
+	root := s.m.ws.Root()
+	type candidate struct {
+		uri, name string
+		rank      int
+		d         rawDiagnostic
 	}
-	var docs []held
+	var cands []candidate
 	var unsettled []Unsettled
 	s.dmu.Lock()
+	add := func(uri string, p *published) {
+		abs, _ := uriPath(uri)
+		name, _ := placeFile(root, abs)
+		out.notKept += p.cut
+		for _, d := range p.items {
+			rank, _ := severityOf(d.Severity)
+			cands = append(cands, candidate{uri, name, rank, d})
+		}
+	}
 	if only != "" {
 		uri := fileURI(s.absPath(only))
 		if p := s.diags[uri]; p != nil {
-			docs = append(docs, held{uri, p.items})
+			add(uri, p)
 		}
 	} else {
 		for uri, p := range s.diags {
-			docs = append(docs, held{uri, p.items})
+			add(uri, p)
 		}
 	}
 	for _, u := range open {
@@ -195,37 +220,58 @@ func (s *server) gather(only string, open []string) serverDiagnostics {
 		if p := s.diags[u]; p != nil {
 			known = len(p.items)
 		}
-		unsettled = append(unsettled, Unsettled{File: u, Version: s.want[u].version, Known: known})
+		abs, _ := uriPath(u)
+		name, _ := placeFile(root, abs)
+		unsettled = append(unsettled, Unsettled{File: name, Version: s.want[u].version, Known: known})
 	}
+	out.filesDropped = s.filesDropped
 	s.dmu.Unlock()
-
-	for i := range unsettled {
-		unsettled[i].File, _, _ = f.resolve(unsettled[i].File)
-	}
 	out.unsettled = unsettled
-	for _, h := range docs {
-		name, outside, lines := f.resolve(h.uri)
-		for _, d := range h.items {
-			out.total++
-			rank, word := severityOf(d.Severity)
-			msg, cut := clipBytes(d.Message, maxDiagnosticMessageBytes)
-			if cut {
-				msg += "..."
-			}
-			out.list = append(out.list, Diagnostic{
-				File:      name,
-				Line:      d.Range.Start.Line + 1,
-				Column:    column(lines, d.Range.Start.Line, d.Range.Start.Character),
-				EndLine:   d.Range.End.Line + 1,
-				EndColumn: column(lines, d.Range.End.Line, d.Range.End.Character),
-				Severity:  word,
-				Source:    d.Source,
-				Code:      codeText(d.Code),
-				Message:   msg,
-				Outside:   outside,
-			})
-			out.ranks = append(out.ranks, rank)
+	out.total = len(cands)
+
+	slices.SortStableFunc(cands, func(a, b candidate) int {
+		if a.rank != b.rank {
+			return a.rank - b.rank
 		}
+		if a.name != b.name {
+			return strings.Compare(a.name, b.name)
+		}
+		if a.d.Range.Start.Line != b.d.Range.Start.Line {
+			return a.d.Range.Start.Line - b.d.Range.Start.Line
+		}
+		return a.d.Range.Start.Character - b.d.Range.Start.Character
+	})
+	perFile := map[string]int{}
+	var kept []candidate
+	for _, c := range cands {
+		if len(kept) >= s.m.opts.MaxDiagnostics || perFile[c.name] >= s.m.opts.MaxDiagnosticsPerFile {
+			continue
+		}
+		perFile[c.name]++
+		kept = append(kept, c)
+	}
+
+	f := &files{s: s}
+	for _, c := range kept {
+		_, _, lines := f.resolve(c.uri)
+		d := c.d
+		_, word := severityOf(d.Severity)
+		msg, cut := clipBytes(d.Message, maxDiagnosticMessageBytes)
+		if cut {
+			msg += "..."
+		}
+		out.list = append(out.list, Diagnostic{
+			File:      c.name,
+			Line:      d.Range.Start.Line + 1,
+			Column:    column(lines, d.Range.Start.Line, d.Range.Start.Character),
+			EndLine:   d.Range.End.Line + 1,
+			EndColumn: column(lines, d.Range.End.Line, d.Range.End.Character),
+			Severity:  word,
+			Source:    d.Source,
+			Code:      codeText(d.Code),
+			Message:   msg,
+		})
+		out.ranks = append(out.ranks, c.rank)
 	}
 	return out
 }

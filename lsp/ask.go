@@ -61,8 +61,9 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, fn func
 	qctx, cancel := m.withBound(ctx, m.opts.QueryTimeout)
 	defer cancel()
 
-	behind, err := s.prepare(qctx, sess, file)
+	behind, note, err := s.prepare(qctx, sess, file)
 	meta.Behind = behind
+	meta.Message = note
 	if err == nil {
 		err = fn(qctx, &asked{s: s, sess: sess, meta: &meta})
 	}

@@ -15,7 +15,9 @@ is planned.
   diagnostics. Only a query or an explicit start starts a server, and
   only when the caller's policy allows it; a server that dies stays
   failed until it is started again; nothing is pushed. Before a query the
-  server is told of the files that changed in the place, and a
+  server is told of the files that differ from the last commit (staged
+  ones included), the untracked ones, and what a checkout or branch
+  switch changed; files git ignores stay unseen. A
   diagnostics answer says which files the server has not answered for.
   `lsp.Shipped()` has the default pairs for Go, Rust, TypeScript and
   Python; only gopls has been run.
