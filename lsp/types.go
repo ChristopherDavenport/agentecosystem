@@ -69,6 +69,10 @@ type PairStatus struct {
 	State     State    `json:"state"`
 	// Starts counts how many times the server was started.
 	Starts int `json:"starts"`
+	// StoppedFor, when the manager stopped this pair to make room under
+	// MaxRunning, names the pair it made room for. It stays until the
+	// pair is started again.
+	StoppedFor string `json:"stoppedFor,omitempty"`
 	// Failure, for a failed pair, says why and what the server printed,
 	// clipped.
 	Failure string `json:"failure,omitempty"`
@@ -102,6 +106,12 @@ type Options struct {
 	// CloseTimeout bounds the shutdown of each server at Close.
 	// Default 5 seconds.
 	CloseTimeout time.Duration
+	// MaxRunning is the most servers that run at once, counting those
+	// starting and ready. Zero takes the default, 4; a negative number
+	// sets no cap. A start that would pass it first stops the ready
+	// server whose last query is oldest, and says so; with none idle to
+	// stop, the start is refused.
+	MaxRunning int
 	// MaxLocations is the most locations, symbols or edits one answer
 	// holds. Default 200.
 	MaxLocations int
@@ -130,6 +140,8 @@ type Options struct {
 	// returns a channel that receives after the duration. The default is
 	// time.After.
 	after func(d time.Duration) <-chan time.Time
+	// now is the clock that orders the servers by their last query.
+	now func() time.Time
 }
 
 func (o Options) withDefaults() Options {
@@ -148,6 +160,9 @@ func (o Options) withDefaults() Options {
 	dur(&o.SettleTimeout, 5*time.Second)
 	dur(&o.SyncTimeout, 5*time.Second)
 	dur(&o.CloseTimeout, 5*time.Second)
+	if o.MaxRunning == 0 {
+		o.MaxRunning = 4
+	}
 	num(&o.MaxSyncFiles, 5000)
 	num(&o.MaxLocations, 200)
 	num(&o.MaxLineBytes, 200)
@@ -161,6 +176,9 @@ func (o Options) withDefaults() Options {
 		o.MaxFileBytes = 4 << 20
 	}
 	num(&o.MaxEditBytes, 4096)
+	if o.now == nil {
+		o.now = time.Now
+	}
 	if o.after == nil {
 		o.after = time.After
 	}
@@ -195,6 +213,9 @@ type Meta struct {
 	// Behind is true when the server may not have seen the latest
 	// changes: the listing of changed files was skipped or cut.
 	Behind bool `json:"behind,omitempty"`
+	// Stopped names the pairs the manager stopped to make room for this
+	// question's server, under Options.MaxRunning; Message says so.
+	Stopped []string `json:"stopped,omitempty"`
 	// Truncated is true when a bound cut the data.
 	Truncated bool `json:"truncated,omitempty"`
 }

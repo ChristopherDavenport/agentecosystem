@@ -36,7 +36,10 @@ does not exist yet.
 - Rules the code keeps: every query method returns a question the
   server did not answer as `Meta{Answered: false}` with a nil error, and
   an error only when the caller's context ended or the manager is closed;
-  the policy runs without a lock held; nothing starts a server but a query or `Start`,
+  the policy runs without a lock held; at most `Options.MaxRunning`
+  servers run (default 4), and making room is reported, never silent:
+  the stopped pair is named in the result's `Stopped` and message, and
+  in its `Status` as `StoppedFor` until it is started again; nothing starts a server but a query or `Start`,
   and only when `Options.Allow` permits (a nil `Allow` refuses); a dead
   server stays failed until `Start`; nothing is pushed: no event, nothing
   attached to a write's result; every wait has a bound and a context;

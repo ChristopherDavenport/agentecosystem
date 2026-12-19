@@ -30,6 +30,8 @@ type Manager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	roomMu sync.Mutex // serialises the cap on running servers
+
 	mu     sync.Mutex
 	closed bool
 	wg     sync.WaitGroup
@@ -111,6 +113,9 @@ func (m *Manager) find(ecosystem, dir string) (*server, error) {
 type StartResult struct {
 	// Started is true when this call began a start.
 	Started bool `json:"started"`
+	// Stopped names the pairs stopped to make room under
+	// Options.MaxRunning.
+	Stopped []string `json:"stopped,omitempty"`
 	// Message says why a start was refused, or what the state is.
 	Message string `json:"message,omitempty"`
 	// Status is the pair's state when the call returns: after a start,
@@ -153,8 +158,15 @@ func (m *Manager) Start(ctx context.Context, ecosystem, dir string) (StartResult
 		unchanged := s.gen == seen
 		s.mu.Unlock()
 		if unchanged {
-			s.beginStart()
+			stopped, refused := s.startWithRoom()
+			if refused != nil {
+				s.startMu.Unlock()
+				res.Message = refused.msg
+				res.Status = s.status()
+				return res, nil
+			}
 			res.Started = true
+			res.Stopped = stopped
 		}
 		s.startMu.Unlock()
 	}
@@ -173,6 +185,9 @@ func (m *Manager) Start(ctx context.Context, ecosystem, dir string) (StartResult
 		res.Message = "the server was stopped or restarted while this call waited"
 	}
 	s.mu.Unlock()
+	if len(res.Stopped) > 0 {
+		res.Message = madeRoom(res.Stopped, s.pair, m.opts.MaxRunning) + trail(res.Message)
+	}
 	return res, nil
 }
 
@@ -319,4 +334,17 @@ func cleanFile(file string) (string, error) {
 		return "", &notAnswered{msg: fmt.Sprintf("%q is not a file inside the workspace; give a path relative to its root", file)}
 	}
 	return name, nil
+}
+
+// madeRoom is the sentence that reports servers stopped for a start.
+func madeRoom(stopped []string, p Pair, limit int) string {
+	return fmt.Sprintf("stopped %s to start %s; at most %d run at once", strings.Join(stopped, ", "), p.name(), limit)
+}
+
+// trail joins a further message after another.
+func trail(msg string) string {
+	if msg == "" {
+		return ""
+	}
+	return ". " + msg
 }

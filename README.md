@@ -14,7 +14,9 @@ is planned.
   hover, symbols, rename (the edit list; nothing is applied) and
   diagnostics. Only a query or an explicit start starts a server, and
   only when the caller's policy allows it; a server that dies stays
-  failed until it is started again; nothing is pushed. Before a query the
+  failed until it is started again; nothing is pushed. At most
+  `MaxRunning` servers run at once (default 4): a start past it stops the
+  idle server whose last query is oldest and says so in the result. Before a query the
   server is told of the files that differ from the last commit (staged
   ones included), the untracked ones, and what a checkout or branch
   switch changed; files git ignores stay unseen. A

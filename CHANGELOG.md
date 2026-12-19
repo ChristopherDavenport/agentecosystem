@@ -15,6 +15,12 @@ versions may break the API.
   `MaxEntries` (`EntriesCut` in the report); a `go.work` larger than
   64 KiB or unreadable is ignored and noted (`Notes`).
 
+- `Options.MaxRunning` caps the servers running at once (default 4,
+  negative for no cap). A start past it stops the ready server with the
+  oldest last query and no query in flight, reported in `Meta.Stopped`
+  and the message (or `StartResult.Stopped`) and in the stopped pair's
+  `Status.StoppedFor`; with none idle to stop, the start is refused.
+
 ## v0.0.1 - 2026-12-18
 
 ### Added

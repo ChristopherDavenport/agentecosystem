@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,10 +37,15 @@ type server struct {
 	gen     int
 	ready   chan struct{} // closed when the current start has settled, or was stopped
 	failure string
-	conn    *jsonrpc.Conn
-	proc    agentworkspace.Process
-	cancel  context.CancelFunc
-	printed []byte // the tail of what the server logged
+	// inflight counts queries running on the current session;
+	// lastUsed is when the last one began (or the server was started).
+	inflight   int
+	lastUsed   time.Time
+	stoppedFor string // the pair this one was stopped for, until it starts again
+	conn       *jsonrpc.Conn
+	proc       agentworkspace.Process
+	cancel     context.CancelFunc
+	printed    []byte // the tail of what the server logged
 
 	syncMu    sync.Mutex // one sync at a time; guards docs, listing and baselined
 	docs      map[string]*document
@@ -89,6 +95,8 @@ func (s *server) status() PairStatus {
 		State:     s.state,
 		Starts:    s.starts,
 		Failure:   s.failure,
+
+		StoppedFor: s.stoppedFor,
 	}
 }
 
@@ -126,6 +134,8 @@ func (s *server) beginStart() {
 	s.gen++
 	s.starts++
 	s.failure = ""
+	s.stoppedFor = ""
+	s.lastUsed = s.m.opts.now()
 	s.printed = nil
 	s.ready = make(chan struct{})
 	gen := s.gen
@@ -136,36 +146,44 @@ func (s *server) beginStart() {
 
 // acquire returns the live session, starting an off server when the
 // policy allows. A *notAnswered error says why there is none.
-func (s *server) acquire(ctx context.Context) (session, error) {
+//
+// A ready session comes with a query counted in flight on it; the caller
+// ends it with release. stopped names the pairs stopped to start this
+// one.
+func (s *server) acquire(ctx context.Context) (sess session, stopped []string, err error) {
 	for {
 		s.mu.Lock()
 		switch s.state {
 		case StateReady:
 			sess := session{conn: s.conn, gen: s.gen}
+			s.inflight++
+			s.lastUsed = s.m.opts.now()
 			s.mu.Unlock()
-			return sess, nil
+			return sess, stopped, nil
 		case StateFailed:
 			f := s.failure
 			s.mu.Unlock()
-			return session{}, &notAnswered{state: StateFailed, msg: fmt.Sprintf("%s failed: %s. Start it again with Start; nothing restarts it.", s.describe(), f)}
+			return session{}, stopped, &notAnswered{state: StateFailed, msg: fmt.Sprintf("%s failed: %s. Start it again with Start; nothing restarts it.", s.describe(), f)}
 		case StateStarting:
 			ready, gen := s.ready, s.gen
 			s.mu.Unlock()
 			select {
 			case <-ready:
 			case <-ctx.Done():
-				return session{}, ctx.Err()
+				return session{}, stopped, ctx.Err()
 			}
 			s.mu.Lock()
 			changed := s.gen != gen
 			s.mu.Unlock()
 			if changed {
-				return session{}, &notAnswered{state: s.status().State, msg: "the language server was stopped or restarted while this query waited"}
+				return session{}, stopped, &notAnswered{state: s.status().State, msg: "the language server was stopped or restarted while this query waited"}
 			}
 		default: // off
 			s.mu.Unlock()
-			if err := s.tryStart(ctx); err != nil {
-				return session{}, err
+			st, err := s.tryStart(ctx)
+			stopped = append(stopped, st...)
+			if err != nil {
+				return session{}, stopped, err
 			}
 		}
 	}
@@ -176,28 +194,105 @@ func (s *server) acquire(ctx context.Context) (session, error) {
 // and other queries are not kept waiting on it. After it answers, the
 // state is looked at again, since another caller may have started or
 // stopped the pair meanwhile; then this call leaves it to them.
-func (s *server) tryStart(ctx context.Context) error {
+func (s *server) tryStart(ctx context.Context) ([]string, error) {
 	s.mu.Lock()
 	state, gen := s.state, s.gen
 	s.mu.Unlock()
 	if state != StateOff {
-		return nil
+		return nil, nil
 	}
 	if err := s.allowed(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
 	if s.m.isClosed() {
-		return ErrClosed
+		return nil, ErrClosed
 	}
 	s.mu.Lock()
 	moved := s.state != StateOff || s.gen != gen
 	s.mu.Unlock()
 	if moved {
-		return nil
+		return nil, nil
+	}
+	stopped, refused := s.startWithRoom()
+	if refused != nil {
+		return nil, refused
+	}
+	return stopped, nil
+}
+
+// pairName names a pair in the words a result uses.
+func (p Pair) name() string {
+	if p.Dir == "" {
+		return p.Ecosystem
+	}
+	return p.Ecosystem + " in " + p.Dir
+}
+
+// startWithRoom begins the start of s under the manager's cap on running
+// servers. When the cap is met it stops the ready server whose last
+// query is oldest and has none in flight, and names it in stopped; with
+// none to stop it refuses and starts nothing. The caller holds s.startMu
+// and has checked the policy.
+func (s *server) startWithRoom() (stopped []string, refused *notAnswered) {
+	m := s.m
+	m.roomMu.Lock()
+	defer m.roomMu.Unlock()
+	if limit := m.opts.MaxRunning; limit > 0 {
+		for m.running(s) >= limit {
+			victim := m.makeRoom(s)
+			if victim == nil {
+				return stopped, &notAnswered{state: StateOff, msg: fmt.Sprintf("%d language servers are running, the cap; stop one with language_server stop", limit)}
+			}
+			stopped = append(stopped, victim.pair.name())
+		}
 	}
 	s.beginStart()
+	return stopped, nil
+}
+
+// running counts the servers starting or ready, other than except.
+func (m *Manager) running(except *server) int {
+	n := 0
+	for _, o := range m.servers {
+		if o == except {
+			continue
+		}
+		o.mu.Lock()
+		if o.state == StateStarting || o.state == StateReady {
+			n++
+		}
+		o.mu.Unlock()
+	}
+	return n
+}
+
+// makeRoom stops the idle ready server whose last query is oldest, for
+// the sake of for, and returns it; nil when none can be stopped. The
+// caller holds roomMu.
+func (m *Manager) makeRoom(forServer *server) *server {
+	type cand struct {
+		s    *server
+		used time.Time
+	}
+	var cands []cand
+	for _, o := range m.servers {
+		if o == forServer {
+			continue
+		}
+		o.mu.Lock()
+		if o.state == StateReady && o.inflight == 0 {
+			cands = append(cands, cand{o, o.lastUsed})
+		}
+		o.mu.Unlock()
+	}
+	slices.SortStableFunc(cands, func(a, b cand) int { return a.used.Compare(b.used) })
+	for _, c := range cands {
+		if c.s.stopIdle(forServer.pair.name()) {
+			return c.s
+		}
+	}
 	return nil
 }
 
@@ -361,12 +456,21 @@ func (s *server) ended(sess session) {
 
 // stop moves a starting, ready or failed server to off. The caller holds
 // startMu.
-func (s *server) stop() {
+func (s *server) stop() { s.stopWith(false, "") }
+
+// stopIdle stops a ready server with no query in flight, to make room
+// for another pair, and records which. It says whether it did.
+func (s *server) stopIdle(forPair string) bool {
+	return s.stopWith(true, forPair)
+}
+
+func (s *server) stopWith(onlyIdle bool, forPair string) bool {
 	s.mu.Lock()
-	if s.state == StateOff {
+	if s.state == StateOff || onlyIdle && (s.state != StateReady || s.inflight > 0) {
 		s.mu.Unlock()
-		return
+		return false
 	}
+	s.stoppedFor = forPair
 	if s.state == StateStarting {
 		close(s.ready)
 	}
@@ -385,6 +489,15 @@ func (s *server) stop() {
 	if proc != nil {
 		s.m.spawn(func() { proc.Close() })
 	}
+	return true
+}
+
+// release ends a query counted in flight by acquire.
+func (s *server) release() {
+	s.mu.Lock()
+	s.inflight--
+	s.lastUsed = s.m.opts.now()
+	s.mu.Unlock()
 }
 
 // shutdown ends the server for Close: shutdown and exit within the
