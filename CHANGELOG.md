@@ -5,6 +5,34 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- `project`: a project's `workspace.md` as plain data (`File`, `Check`,
+  `LanguageServer`), `File.Validate`, `Check.Plan`, `Check.Definitive`,
+  `Merge` (naming of nested files' checks, refusal of a shipped name),
+  `Find` and `BodyBlock`.
+- `workspacemd`, a nested module: `Read` reads a `workspace.md`'s front
+  matter by a closed list of keys. The Makefile, CI and `make release`
+  handle a nested module (`SUBMODULES`, `scripts/`); a release writes a
+  second tag, `workspacemd/vX.Y.Z`.
+- `internal/naming` holds the slug and pattern-moving rules `checks` and
+  `project` share; `internal/walk.Files` finds a file by name with the
+  walk's skips and bounds.
+
+### Changed
+
+- Requires agentworkspace v0.0.24.
+- `workspace.md` messages print a key or path component that is not plain as
+  `<key>` or `<dir>`; `Merge` settles the root file's names first; a nested
+  file's remove pattern that cannot be held under its directory, a
+  description with control or format characters or over 200 bytes, and
+  toolchain env names (`GOFLAGS`, `GOPROXY`, `NPM_CONFIG_*`, ...) are
+  refused; a leading byte-order mark is skipped and a front matter opening
+  line with trailing space is an error; an env value must be a string,
+  number or boolean.
+
 ## v0.0.3 - 2026-12-19
 
 ### Added

@@ -13,6 +13,8 @@ import (
 
 	"github.com/ChristopherDavenport/agentworkspace"
 
+	"github.com/ChristopherDavenport/agentecosystem/internal/naming"
+
 	"github.com/ChristopherDavenport/agentecosystem/lsp"
 	"github.com/ChristopherDavenport/agentecosystem/reader"
 )
@@ -152,9 +154,9 @@ func TestMovePattern(t *testing.T) {
 		{"not a pattern ***", "x", "not a pattern ***", true},
 	}
 	for _, tt := range tests {
-		got, wide := movePattern(tt.pat, tt.dir)
+		got, wide := naming.MovePattern(tt.pat, tt.dir)
 		if got != tt.want || wide != tt.wide {
-			t.Errorf("movePattern(%q, %q) = %q, %v; want %q, %v", tt.pat, tt.dir, got, wide, tt.want, tt.wide)
+			t.Errorf("MovePattern(%q, %q) = %q, %v; want %q, %v", tt.pat, tt.dir, got, wide, tt.want, tt.wide)
 		}
 	}
 	// And for a real default: rust's tests/** moves, **/tests/** stays.
