@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/url"
 	"path"
 	"slices"
@@ -57,10 +58,19 @@ const (
 	jsKeyBytes = 64
 	jsMarkMax  = len(jsReportStart) + len("RuntimeErrorTestSuites\"") + jsKeyBytes + 1
 
-	maxJSSilent  = 5      // files that reported no test, named in a failure
-	maxJSTests   = 100000 // tests remembered, to keep one of each name
-	maxJSFiles   = 10000  // files of node whose printed text is kept
-	maxJSNesting = 64     // node's nesting, and the depth of skipped JSON
+	// What is kept is bounded in bytes, not only in number, since a name
+	// can be as long as the input: at most about 8 MiB of the names of one
+	// report's tests, and as much of those that wait.
+	jsNameMax    = 4096    // bytes of a path, a title or a joined name
+	jsHeld       = 8 << 20 // bytes of names held in one place
+	maxJSSilent  = 5       // files that reported no test, named in a failure
+	maxJSWaiting = 100000  // node's tests that wait for what holds them
+	maxJSFiles   = 1000    // files of node whose printed text is kept
+	maxJSSeen    = 10000   // failures of files and suites told apart
+	maxJSNesting = 64      // node's nesting, and the depth of skipped JSON
+	maxJSDepth   = 10000   // the depth of what a test of a report carries
+	maxJSRun     = 1000    // bytes of a number or word of a report
+	jsEntry      = 64      // what a name held costs besides its bytes
 )
 
 // The outcomes of a test, the worse the greater. Of the tests of one name
@@ -113,6 +123,12 @@ const (
 // failure of the file. In a file of vitest that failed outside its tests,
 // "skipped" tests are not told from ones a failed hook left out, and are
 // taken as not run. jest says "pending" for a skipped test.
+//
+// What is held does not grow with the input. A path, a title and a joined
+// name are cut at 4 KiB, Ran holds at most MaxRan tests or 8 MiB of their
+// names, and past a bound on node's waiting tests they are named without
+// what holds them. Truncated says that something was cut; nothing cut
+// makes a run that failed read as passed.
 //
 // What is left: a report or lines that project code prints are believed
 // where the runner prints none after them, as when a test kills the runner
@@ -207,7 +223,8 @@ func jsHead(s string, max int) string {
 	for n > 0 && !utf8.RuneStart(s[n]) {
 		n--
 	}
-	return s[:n]
+	// A copy, so that the whole of s is not held for its first bytes.
+	return strings.Clone(s[:n])
 }
 
 // jsRel is the path of a report relative to root where it is under it, and
@@ -423,38 +440,125 @@ func (g *jsSegment) Read(p []byte) (int, error) {
 	}
 }
 
-type jsAssertion struct {
-	AncestorTitles  []string `json:"ancestorTitles"`
-	Title           string   `json:"title"`
-	Status          string   `json:"status"`
-	FailureMessages []string `json:"failureMessages"`
+// jsTrim passes a report on to the decoder without what would make the
+// decoder hold much: it cuts each string after max bytes, collapses space
+// and refuses a number or word without end. What makes a report damaged,
+// such as a line end inside a string, is passed on for the decoder to
+// refuse.
+type jsTrim struct {
+	r        io.Reader
+	max      int
+	off      int64 // bytes of r read
+	end      int64 // just past what closed the report
+	depth    int
+	str      bool // inside a string
+	esc      bool // after a backslash
+	hex      int  // hex digits still to come of a \u
+	dropping bool // the character or escape being read is cut
+	kept     int  // bytes of the string passed on
+	run      int  // bytes of the number or word
+	space    bool // the last byte outside a string was space
 }
 
-type jsTest struct {
-	name, status, out string
+func (t *jsTrim) Read(p []byte) (int, error) {
+	for {
+		n, err := t.r.Read(p)
+		w := 0
+		for _, c := range p[:n] {
+			t.off++
+			keep := true
+			if t.str {
+				// What is cut and cannot stand in a string becomes a
+				// byte that cannot either.
+				const bad = 1
+				switch {
+				case t.esc:
+					t.esc = false
+					if c == 'u' {
+						t.hex = 4
+					} else if strings.IndexByte(`"\/bfnrt`, c) < 0 && t.dropping {
+						c = bad
+						break
+					}
+					keep = !t.dropping
+				case t.hex > 0:
+					t.hex--
+					keep = !t.dropping
+					if t.dropping && strings.IndexByte("0123456789abcdefABCDEF", c) < 0 {
+						c, keep, t.hex = bad, true, 0
+					}
+				case c == '"':
+					t.str = false
+				case c >= ' ':
+					t.dropping = t.kept >= t.max
+					t.esc = c == '\\'
+					keep = !t.dropping
+				}
+				if keep {
+					t.kept++
+				}
+			} else {
+				space := c == ' ' || c == '\t' || c == '\n' || c == '\r'
+				switch {
+				case space:
+					keep, t.run = !t.space, 0
+				case c == '"':
+					t.str, t.kept, t.dropping, t.run = true, 0, false, 0
+				case c == '{' || c == '[':
+					t.depth, t.run = t.depth+1, 0
+				case c == '}' || c == ']':
+					t.depth, t.run = t.depth-1, 0
+					if t.depth == 0 && t.end == 0 {
+						t.end = t.off
+					}
+				case c == ',' || c == ':':
+					t.run = 0
+				default:
+					if t.run++; t.run > maxJSRun {
+						return w, errors.New("reader: not a report")
+					}
+				}
+				t.space = space
+			}
+			if keep {
+				p[w] = c
+				w++
+			}
+		}
+		if w > 0 || err != nil {
+			return w, err
+		}
+	}
 }
 
 // jsReport reads one report, and says how many bytes it took.
 func jsReport(r io.Reader, o Options) (*jsResults, int64, error) {
-	d := json.NewDecoder(r)
+	// An escape takes at most six bytes for one, so that a string cut here
+	// is longer than what is kept of any.
+	trim := &jsTrim{r: r, max: 6*max(jsNameMax, min(o.MaxFailureBytes, 1<<30)) + 16}
+	d := json.NewDecoder(trim)
 	res := newJSResults(o)
 	jest, interrupted, results := false, false, false
 	var success *bool
 	err := jsObject(d, func(key string) error {
 		switch key {
 		case "success":
-			return d.Decode(&success)
+			b, err := jsScalar[bool](d)
+			success = b
+			return err
 		case "wasInterrupted":
-			return d.Decode(&interrupted)
+			b, err := jsScalar[bool](d)
+			interrupted = b != nil && *b
+			return err
 		case "numRuntimeErrorTestSuites":
 			// jest's alone, and before testResults in its order.
 			jest = true
-			return jsSkipValue(d)
+			return jsSkipValue(d, maxJSNesting)
 		case "testResults":
 			results = true
 			return jsArray(d, func() error { return jsFile(d, res, jest) })
 		}
-		return jsSkipValue(d)
+		return jsSkipValue(d, maxJSNesting)
 	})
 	if err != nil {
 		return nil, 0, err
@@ -466,51 +570,54 @@ func jsReport(r io.Reader, o Options) (*jsResults, int64, error) {
 	if interrupted {
 		res.fail(testKey{}, "[the run was interrupted]")
 	}
-	return res, d.InputOffset(), nil
+	return res, trim.end, nil
 }
 
-// jsFile reads one of testResults. Its name and status may come after its
-// tests, so the tests are held until it ends.
+// The statuses of a test of a report.
+const (
+	jsPassed = iota
+	jsFailed
+	jsSkipped
+	jsTodo
+	jsPending
+	jsDisabled
+	jsUnknown
+	jsStatuses
+)
+
+var jsStatus = map[string]int{
+	"passed": jsPassed, "failed": jsFailed, "skipped": jsSkipped,
+	"todo": jsTodo, "pending": jsPending, "disabled": jsDisabled,
+}
+
+// jsHeldFile is what is held of one of testResults until it ends, since its
+// name and status may come after its tests.
+type jsHeldFile struct {
+	count [jsStatuses]int
+	seen  map[string]uint8 // the statuses of a name, one bit each
+	names []string         // of seen, in order
+	bytes int
+	fails []Failure // the first that failed, without the file
+}
+
+// jsFile reads one of testResults.
 func jsFile(d *json.Decoder, res *jsResults, jest bool) error {
 	var name, status, message string
-	var tests []jsTest
+	f := jsHeldFile{seen: map[string]uint8{}}
 	listed := false // the entry has assertionResults
-	count, failed, kept := 0, 0, 0
-	extra := map[string]int{} // statuses of the tests past the bound
 	err := jsObject(d, func(key string) error {
 		switch key {
 		case "name":
-			return d.Decode(&name)
+			return jsString(d, &name)
 		case "status":
-			return d.Decode(&status)
+			return jsString(d, &status)
 		case "message":
-			return d.Decode(&message)
+			return jsString(d, &message)
 		case "assertionResults":
 			listed = true
-			return jsArray(d, func() error {
-				var a jsAssertion
-				if err := d.Decode(&a); err != nil {
-					return err
-				}
-				count++
-				t := jsTest{status: a.Status}
-				if a.Status == "failed" {
-					failed++
-					if kept < res.o.MaxFailures {
-						kept++
-						t.out = jsHead(strings.Join(a.FailureMessages, "\n"), res.o.MaxFailureBytes)
-					}
-				}
-				if len(tests) >= maxJSTests {
-					extra[a.Status]++
-					return nil
-				}
-				t.name = clean(strings.Join(append(a.AncestorTitles, a.Title), " > "))
-				tests = append(tests, t)
-				return nil
-			})
+			return jsArray(d, func() error { return jsAssertion(d, res, &f) })
 		}
-		return jsSkipValue(d)
+		return jsSkipValue(d, maxJSNesting)
 	})
 	if err != nil {
 		return err
@@ -518,51 +625,52 @@ func jsFile(d *json.Decoder, res *jsResults, jest bool) error {
 	if !listed {
 		return errors.New("reader: a file of the report has no tests listed")
 	}
-	pkg := jsRel(res.o.Root, name)
+	pkg := res.name(jsRel(res.o.Root, name))
+	failed := f.count[jsFailed]
 	// The file failed and no test of it says so.
 	outside := status == "failed" && failed == 0
-	outcome := func(s string) int {
-		switch s {
-		case "passed":
-			return jsPass
-		case "failed":
-			return jsFail
-		case "todo":
-			return jsSkip
-		case "skipped":
-			if jest || !outside {
-				return jsSkip
-			}
-		case "pending", "disabled":
-			if jest {
-				return jsSkip
-			}
-		}
-		return jsNotRun
+	var outcomes [jsStatuses]int
+	for s := range outcomes {
+		outcomes[s] = jsNotRun
 	}
-	notRun := 0
-	for _, t := range tests {
-		oc := outcome(t.status)
-		if oc == jsNotRun {
-			notRun++
-		}
-		res.test(testKey{pkg, t.name}, oc, true, t.out)
+	outcomes[jsPassed], outcomes[jsFailed], outcomes[jsTodo] = jsPass, jsFail, jsSkip
+	if jest || !outside {
+		outcomes[jsSkipped] = jsSkip
 	}
-	for s, n := range extra {
-		res.truncated = true
-		switch outcome(s) {
+	if jest {
+		outcomes[jsPending], outcomes[jsDisabled] = jsSkip, jsSkip
+	}
+	total, notRun := 0, 0
+	for s, n := range f.count {
+		total += n
+		switch outcomes[s] {
 		case jsPass:
 			res.passed += n
 		case jsSkip:
 			res.skipped += n
-		case jsFail:
-			res.failed += n
-		default:
+		case jsNotRun:
 			notRun += n
 		}
 	}
+	for _, t := range f.fails {
+		res.list(testKey{pkg, t.Test}, t.Output)
+	}
+	if failed > 0 {
+		res.failed += failed - len(f.fails)
+		res.truncated = res.truncated || failed > len(f.fails)
+		res.failIn(pkg)
+	}
+	for _, t := range f.names {
+		worst := 0
+		for s, o := range outcomes {
+			if f.seen[t]&(1<<s) != 0 {
+				worst = max(worst, o)
+			}
+		}
+		res.note(testKey{pkg, t}, worst)
+	}
 	known := slices.Contains([]string{"passed", "failed", "focused", "skipped", "pending", "todo", "disabled"}, status)
-	if outside || !known || (count == 0 && message != "") || (notRun > 0 && failed == 0) {
+	if outside || !known || (total == 0 && message != "") || (notRun > 0 && failed == 0) {
 		out := jsHead(message, res.o.MaxFailureBytes)
 		if out == "" {
 			out = "[the file failed outside a test; the report gives no reason]"
@@ -573,6 +681,124 @@ func jsFile(d *json.Decoder, res *jsResults, jest bool) error {
 		res.fail(testKey{pkg: pkg}, out)
 	}
 	return nil
+}
+
+// jsAssertion reads one test of a file, value by value, so that a list
+// without end in it is not held.
+func jsAssertion(d *json.Decoder, res *jsResults, f *jsHeldFile) error {
+	var above, title, status string
+	out := jsJoin{max: res.o.MaxFailureBytes}
+	err := jsObject(d, func(key string) error {
+		switch key {
+		case "title":
+			return jsString(d, &title)
+		case "status":
+			return jsString(d, &status)
+		case "ancestorTitles":
+			titles := jsJoin{max: jsNameMax + 1, sep: " > "}
+			err := titles.read(d)
+			above = titles.String()
+			if titles.n > 0 {
+				above += " > "
+			}
+			return err
+		case "failureMessages":
+			out = jsJoin{max: res.o.MaxFailureBytes, sep: "\n"}
+			return out.read(d)
+		}
+		return jsSkipValue(d, maxJSDepth)
+	})
+	if err != nil {
+		return err
+	}
+	s, ok := jsStatus[status]
+	if !ok {
+		s = jsUnknown
+	}
+	f.count[s]++
+	name := res.name(clean(above + title))
+	if s == jsFailed && len(f.fails) < res.o.MaxFailures {
+		f.fails = append(f.fails, Failure{Test: name, Output: jsHead(out.String(), res.o.MaxFailureBytes)})
+	}
+	if _, ok := f.seen[name]; !ok {
+		if len(f.names) >= res.o.MaxRan || f.bytes+len(name)+jsEntry > jsHeld {
+			res.truncated = true
+			return nil
+		}
+		f.names = append(f.names, name)
+		f.bytes += len(name) + jsEntry
+	}
+	f.seen[name] |= 1 << s
+	return nil
+}
+
+// jsJoin joins the strings of an array, keeping the first max bytes.
+type jsJoin struct {
+	sep string
+	max int
+	n   int // strings read
+	b   strings.Builder
+}
+
+func (j *jsJoin) String() string { return j.b.String() }
+
+func (j *jsJoin) read(d *json.Decoder) error {
+	add := func(s string) {
+		if room := j.max - j.b.Len(); room > 0 {
+			j.b.WriteString(s[:min(room, len(s))])
+		}
+	}
+	return jsNullable(d, '[', func() error {
+		var s string
+		if err := jsString(d, &s); err != nil {
+			return err
+		}
+		if j.n > 0 {
+			add(j.sep)
+		}
+		j.n++
+		add(s)
+		return nil
+	})
+}
+
+// jsScalar reads a value of one kind, or null, without reading whole
+// anything else that may stand there.
+func jsScalar[T any](d *json.Decoder) (*T, error) {
+	t, err := d.Token()
+	if err != nil || t == nil {
+		return nil, err
+	}
+	v, ok := t.(T)
+	if !ok {
+		return nil, errors.New("reader: not a report")
+	}
+	return &v, nil
+}
+
+func jsString(d *json.Decoder, to *string) error {
+	s, err := jsScalar[string](d)
+	if s != nil {
+		*to = *s
+	}
+	return err
+}
+
+// jsNullable reads an array that opens with open, or null.
+func jsNullable(d *json.Decoder, open json.Delim, value func() error) error {
+	t, err := d.Token()
+	if err != nil || t == nil {
+		return err
+	}
+	if t != open {
+		return errors.New("reader: not a report")
+	}
+	for d.More() {
+		if err := value(); err != nil {
+			return err
+		}
+	}
+	return jsDelim(d, ']')
 }
 
 // jsObject reads an object, giving each key to value, which reads it.
@@ -620,7 +846,7 @@ func jsDelim(d *json.Decoder, want json.Delim) error {
 }
 
 // jsSkipValue reads past a value without keeping it.
-func jsSkipValue(d *json.Decoder) error {
+func jsSkipValue(d *json.Decoder, deepest int) error {
 	depth := 0
 	for {
 		t, err := d.Token()
@@ -630,7 +856,7 @@ func jsSkipValue(d *json.Decoder) error {
 		switch t {
 		case json.Delim('{'), json.Delim('['):
 			depth++
-			if depth > maxJSNesting {
+			if depth > deepest {
 				return errors.New("reader: the report is nested deeper than the bound")
 			}
 		case json.Delim('}'), json.Delim(']'):
@@ -660,9 +886,14 @@ type jsResults struct {
 	failures                []Failure
 	ran                     []jsRan
 	index                   map[testKey]int // into ran
+	ranBytes                int
 	// noTest are the failures of files and suites counted, one of each.
-	noTest    map[jsKey]bool
-	failing   map[string]bool // the files with a failure
+	noTest  map[jsKey]bool
+	failing map[string]bool // the files with a failure
+	// heldBytes is of noTest and failing; unsure is set when a file may
+	// have failed and is not in failing.
+	heldBytes int
+	unsure    bool
 	success   bool
 	truncated bool
 	unparsed  int
@@ -670,6 +901,15 @@ type jsResults struct {
 
 func newJSResults(o Options) *jsResults {
 	return &jsResults{o: o}
+}
+
+// name bounds a path or a name of a test.
+func (r *jsResults) name(s string) string {
+	if len(s) <= jsNameMax {
+		return s
+	}
+	r.truncated = true
+	return jsHead(s, jsNameMax)
 }
 
 // test counts a test and notes how its name ended. own says that a failed
@@ -686,11 +926,17 @@ func (r *jsResults) test(k testKey, outcome int, own bool, out string) {
 			r.list(k, out)
 		}
 	}
+	r.note(k, outcome)
+}
+
+// note keeps the worst outcome of a name, for Ran.
+func (r *jsResults) note(k testKey, outcome int) {
 	if i, ok := r.index[k]; ok {
 		r.ran[i].outcome = max(r.ran[i].outcome, outcome)
 		return
 	}
-	if len(r.ran) >= r.o.MaxRan {
+	size := len(k.pkg) + len(k.test) + jsEntry
+	if len(r.ran) >= r.o.MaxRan || r.ranBytes+size > jsHeld {
 		r.truncated = true
 		return
 	}
@@ -699,6 +945,7 @@ func (r *jsResults) test(k testKey, outcome int, own bool, out string) {
 	}
 	r.index[k] = len(r.ran)
 	r.ran = append(r.ran, jsRan{k, outcome})
+	r.ranBytes += size
 }
 
 // fail adds a failure that is of no test: of a suite, of a file, or with an
@@ -708,19 +955,37 @@ func (r *jsResults) fail(k testKey, out string) {
 	if r.noTest[key] {
 		return
 	}
-	if r.noTest == nil {
-		r.noTest = map[jsKey]bool{}
+	// The run's own is kept past the bound: there is one.
+	if n := len(k.pkg) + len(k.test); k == (testKey{}) || r.holds(len(r.noTest), n) {
+		if r.noTest == nil {
+			r.noTest = map[jsKey]bool{}
+		}
+		r.noTest[key] = true
+		r.heldBytes += n
+	} else {
+		r.truncated = true // one of a name may be counted again
 	}
-	r.noTest[key] = true
 	r.failIn(k.pkg)
 	r.list(k, out)
 }
 
+// holds reports whether one more name of n bytes is kept beside count.
+func (r *jsResults) holds(count, n int) bool {
+	return count < maxJSSeen && r.heldBytes+n <= jsHeld
+}
+
 func (r *jsResults) failIn(pkg string) {
-	if r.failing == nil {
-		r.failing = map[string]bool{}
+	switch {
+	case r.failing[pkg]:
+	case r.holds(len(r.failing), len(pkg)):
+		if r.failing == nil {
+			r.failing = map[string]bool{}
+		}
+		r.failing[pkg] = true
+		r.heldBytes += len(pkg)
+	default:
+		r.unsure = true
 	}
-	r.failing[pkg] = true
 }
 
 func (r *jsResults) list(k testKey, out string) {
@@ -853,15 +1118,16 @@ type jsTree struct {
 // jsNode collects node's events. They come with the tests in a test before
 // it, so each waits by its file and nesting for what holds it.
 type jsNode struct {
-	o       Options
-	res     *jsResults
-	lines   int
-	at      int64 // where the last line started
-	ended   bool
-	open    map[string][][]*jsTree
-	files   []string // of open, in the order they came
-	waiting int
-	printed map[string]*tail
+	o     Options
+	res   *jsResults
+	lines int
+	at    int64 // where the last line started
+	ended bool
+	// open are the files with tests that wait, and no others.
+	open                  map[string]*jsOpen
+	opened                int // files that were put in open
+	waiting, waitingBytes int
+	printed               map[string]*tail
 	// bad are the files whose summary says they did not succeed.
 	bad  []string
 	lost int
@@ -873,8 +1139,14 @@ type jsNode struct {
 	finalSaidFail     bool
 }
 
+// jsOpen are the tests of a file that wait, by nesting.
+type jsOpen struct {
+	order  int // among the files, so that a run reads the same twice
+	levels [][]*jsTree
+}
+
 func newJSNode(o Options) *jsNode {
-	return &jsNode{o: o, res: newJSResults(o), open: map[string][][]*jsTree{}, printed: map[string]*tail{}}
+	return &jsNode{o: o, res: newJSResults(o), open: map[string]*jsOpen{}, printed: map[string]*tail{}}
 }
 
 func (n *jsNode) read(line []byte, at int64, cut bool) {
@@ -899,7 +1171,7 @@ func (n *jsNode) read(line []byte, at int64, cut bool) {
 			n.ran.Suites += ev.Counts.Suites
 		}
 	case "test:stdout", "test:stderr", "test:diagnostic":
-		file := jsRel(n.o.Root, ev.File)
+		file := n.res.name(jsRel(n.o.Root, ev.File))
 		t := n.printed[file]
 		if t == nil {
 			if len(n.printed) >= maxJSFiles {
@@ -909,13 +1181,18 @@ func (n *jsNode) read(line []byte, at int64, cut bool) {
 			t = &tail{max: n.o.MaxFailureBytes}
 			n.printed[file] = t
 		}
-		t.write(clean(ev.Message))
+		// Only its end is kept, and no room is made for more.
+		m := ev.Message
+		if len(m) > t.max {
+			m, t.cut = m[len(m)-t.max:], true
+		}
+		t.write(clean(m))
 	case "test:summary":
 		failed := ev.Success != nil && !*ev.Success
 		switch {
 		case ev.File != "":
 			if failed && len(n.bad) < maxJSFiles {
-				n.bad = append(n.bad, jsRel(n.o.Root, ev.File))
+				n.bad = append(n.bad, n.res.name(jsRel(n.o.Root, ev.File)))
 			}
 		case ev.Counts != nil:
 			n.summed.Tests += ev.Counts.Tests
@@ -936,7 +1213,7 @@ func (n *jsNode) test(ev jsEvent) {
 	} else {
 		n.seen.Tests++
 	}
-	file := jsRel(n.o.Root, ev.File)
+	file := n.res.name(jsRel(n.o.Root, ev.File))
 	failed := ev.Type == "test:fail"
 	if ev.Self {
 		// The file's own event.
@@ -963,50 +1240,70 @@ func (n *jsNode) test(ev jsEvent) {
 		level = max(0, min(level, maxJSNesting-1))
 	}
 	t := &jsTree{
-		name: clean(ev.Name), suite: suite, failed: failed,
+		name: n.res.name(clean(ev.Name)), suite: suite, failed: failed,
 		skipped:     ev.Skip || ev.Todo,
 		throughSubs: ev.Failure == "subtestsFailed",
 	}
 	if failed {
 		t.out = jsHead(ev.Error, n.o.MaxFailureBytes)
 	}
-	levels, ok := n.open[file]
-	if !ok {
-		n.files = append(n.files, file)
+	f := n.open[file]
+	if f == nil {
+		f = &jsOpen{order: n.opened}
+		n.opened++
+		n.open[file] = f
+		n.waitingBytes += len(file)
 	}
-	for len(levels) <= level+1 {
-		levels = append(levels, nil)
+	for len(f.levels) <= level+1 {
+		f.levels = append(f.levels, nil)
 	}
-	t.children, levels[level+1] = levels[level+1], nil
-	levels[level] = append(levels[level], t)
-	n.open[file] = levels
+	t.children, f.levels[level+1] = f.levels[level+1], nil
+	f.levels[level] = append(f.levels[level], t)
 	n.waiting++
-	// A test of the outermost level holds all that waited, and one past
-	// the bound is not held back.
-	if level == 0 || n.waiting > maxJSTests {
+	n.waitingBytes += len(t.name) + len(t.out)
+	switch {
+	// A test of the outermost level holds all that waited.
+	case level == 0:
 		n.flush(file)
+	// Past the bound none is held back, and their names lack what would
+	// have held them.
+	case n.waiting > maxJSWaiting || n.waitingBytes > jsHeld || len(n.open) > maxJSFiles:
+		n.res.truncated = true
+		n.flushAll()
 	}
 }
 
 // flush names and records the tests of a file that wait.
 func (n *jsNode) flush(file string) {
-	for _, level := range n.open[file] {
+	f := n.open[file]
+	delete(n.open, file)
+	n.waitingBytes -= len(file)
+	for _, level := range f.levels {
 		for _, t := range level {
 			n.walk(file, "", t)
 		}
 	}
-	n.open[file] = n.open[file][:0]
+}
+
+func (n *jsNode) flushAll() {
+	files := slices.Collect(maps.Keys(n.open))
+	slices.SortFunc(files, func(a, b string) int { return n.open[a].order - n.open[b].order })
+	for _, file := range files {
+		n.flush(file)
+	}
 }
 
 // walk records a test and those in it, and reports whether any failed.
 func (n *jsNode) walk(file, prefix string, t *jsTree) bool {
 	n.waiting--
-	name := prefix + t.name
-	// Names are bounded, so that deep nesting does not multiply them.
-	below := jsHead(name, 4096) + " > "
+	n.waitingBytes -= len(t.name) + len(t.out)
+	name := n.res.name(prefix + t.name)
 	under := false
-	for _, c := range t.children {
-		under = n.walk(file, below, c) || under
+	if len(t.children) > 0 {
+		below := name + " > "
+		for _, c := range t.children {
+			under = n.walk(file, below, c) || under
+		}
 	}
 	own := t.failed && !(t.throughSubs && under)
 	k := testKey{file, name}
@@ -1033,9 +1330,7 @@ func (n *jsNode) walk(file, prefix string, t *jsTree) bool {
 
 // finish records what still waits and what the run as a whole says.
 func (n *jsNode) finish(why func(string) string) *jsResults {
-	for _, file := range n.files {
-		n.flush(file)
-	}
+	n.flushAll()
 	res := n.res
 	if n.lost > 0 {
 		res.fail(testKey{}, why(strconv.Itoa(n.lost)+" lines of the reporter could not be read"))
@@ -1047,7 +1342,7 @@ func (n *jsNode) finish(why func(string) string) *jsResults {
 		res.fail(testKey{}, why("more tests ran than were read"))
 	}
 	for _, file := range n.bad {
-		if !res.failing[file] {
+		if !res.failing[file] || res.unsure {
 			res.fail(testKey{pkg: file}, why("the file did not succeed and names no failure"))
 		}
 	}

@@ -2,11 +2,13 @@ package reader
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -570,11 +572,12 @@ func TestJSTestBounds(t *testing.T) {
 	}
 	// A report of one line far longer than MaxLineBytes, with more tests
 	// than are kept.
+	const tests = 100500
 	var b strings.Builder
 	b.WriteString(`{"numTotalTestSuites":1,"success":false,"testResults":[{"assertionResults":[`)
-	for i := range maxJSTests + 500 {
+	for i := range tests {
 		status := "passed"
-		if i%2000 == 0 || i == maxJSTests+1 {
+		if i%2000 == 0 || i == tests-499 {
 			status = "failed"
 		}
 		if i > 0 {
@@ -584,7 +587,7 @@ func TestJSTestBounds(t *testing.T) {
 	}
 	b.WriteString(`],"status":"failed","name":"/w/a.js"}]}`)
 	s = read(strings.NewReader(b.String()), Options{Root: "/w", MaxLineBytes: 100, MaxRan: 10, MaxFailures: 3, MaxFailureBytes: 33})
-	if s.Failed != 52 || s.Passed != maxJSTests+500-52 || len(s.Ran) != 10 || len(s.Failures) != 3 || !s.Truncated {
+	if s.Failed != 52 || s.Passed != tests-52 || len(s.Ran) != 10 || len(s.Failures) != 3 || !s.Truncated {
 		t.Fatalf("passed %d, failed %d, ran %d, failures %d, truncated %v", s.Passed, s.Failed, len(s.Ran), len(s.Failures), s.Truncated)
 	}
 	if out := s.Failures[0].Output; len(out) != 32 || out != strings.Repeat("é", 16) {
@@ -607,6 +610,170 @@ func TestJSTestReadError(t *testing.T) {
 			t.Fatalf("%s: %+v, %v", runner, s, err)
 		}
 	}
+}
+
+// made reads a head, then unit after unit until size is near, then a tail,
+// holding none of it. It notes the most the heap held while it was read.
+type made struct {
+	head, tail string
+	unit       func(i int) string // "" ends the units
+	size       int
+
+	buf        string
+	i, n       int
+	done       bool
+	heap, next uint64
+}
+
+func (m *made) sample() {
+	var st runtime.MemStats
+	runtime.ReadMemStats(&st)
+	m.heap = max(m.heap, st.HeapAlloc)
+}
+
+func (m *made) Read(p []byte) (int, error) {
+	for m.buf == "" {
+		switch {
+		case m.done:
+			return 0, io.EOF
+		case m.head != "":
+			m.buf, m.head = m.head, ""
+		default:
+			u := m.unit(m.i)
+			if u == "" || m.n+len(u)+len(m.tail) > m.size {
+				m.buf, m.done = m.tail, true
+			} else {
+				m.buf, m.i = u, m.i+1
+			}
+		}
+	}
+	n := copy(p, m.buf)
+	m.buf = m.buf[n:]
+	m.n += n
+	if uint64(m.n) > m.next {
+		m.next += 256 << 10
+		m.sample()
+	}
+	return n, nil
+}
+
+// What the reader holds does not grow with what it reads.
+func TestJSTestMemory(t *testing.T) {
+	const top = `{"numTotalTestSuites":1,"success":false,"testResults":[`
+	const file = top + `{"assertionResults":[`
+	const end = `],"status":"failed","message":"","name":"/w/a"}]}`
+	node := func(format string, a ...any) string { return jsNodePrefix + fmt.Sprintf(format, a...) + "\n" }
+	last := node(`{"type":"end"}`)
+	same := func(s string) func(int) string { return func(int) string { return s } }
+	long := strings.Repeat("x", 4096)
+	kib := strings.Repeat("a", 1024)
+	cases := []struct {
+		name string
+		in   made
+		// What the summary must say: nothing bounded away reads as a pass.
+		failed    bool
+		truncated bool
+	}{
+		{"titles above one test", made{head: file + `{"ancestorTitles":[`, unit: same(`"",`), tail: `""],"title":"a","status":"passed"}` + end}, true, true},
+		{"messages of one test", made{head: file + `{"title":"a","status":"failed","failureMessages":[`, unit: same(`"",`), tail: `""]}` + end}, true, false},
+		{"children of a long name", made{unit: func(i int) string {
+			switch {
+			case i < 99999:
+				return node(`{"type":"test:pass","file":"/w/t","name":"%d","nesting":1}`, i)
+			case i == 99999:
+				return node(`{"type":"test:pass","file":"/w/t","name":"%s","nesting":0}`, long)
+			}
+			return ""
+		}, tail: last}, false, true},
+		{"failed files", made{head: top, unit: func(i int) string {
+			return fmt.Sprintf(`{"assertionResults":[],"status":"failed","name":"%d"},`, i)
+		}, tail: `{"assertionResults":[],"status":"failed","name":"x"}]}`}, true, true},
+		{"files of node", made{unit: func(i int) string { return node(`{"type":"test:pass","file":"%d","nesting":1}`, i) }, tail: last}, false, true},
+		{"one title", made{head: file + `{"title":"`, unit: same(kib), tail: `","status":"passed"}` + end}, true, true},
+		{"long titles", made{head: file, unit: func(i int) string {
+			return fmt.Sprintf(`{"title":"%d%s","status":"passed"},`, i, long)
+		}, tail: `{"title":"z","status":"passed"}` + end}, true, true},
+		{"printed by many files", made{unit: func(i int) string {
+			return node(`{"type":"test:stderr","file":"%d","message":"%s"}`, i, long+long)
+		}, tail: last}, true, true},
+		{"printed once by each", made{unit: func(i int) string {
+			return node(`{"type":"test:stderr","file":"%d","message":"%s"}`, i, strings.Repeat(long, 200))
+		}, tail: last}, true, false},
+		{"tests that wait", made{unit: func(i int) string {
+			return node(`{"type":"test:pass","file":"/w/t","name":"%d%s","nesting":1}`, i, long[:600])
+		}, tail: last}, false, true},
+		{"space", made{head: top, unit: same(strings.Repeat(" ", 1024)), tail: `]}`}, false, false},
+		{"one message", made{head: top + `{"assertionResults":[],"status":"failed","name":"a","message":"`, unit: same(kib), tail: `"}]}`}, true, false},
+		{"one number", made{head: `{"numTotalTestSuites":`, unit: same(strings.Repeat("1", 1024)), tail: `,"success":true,"testResults":[]}`}, true, false},
+		{"success without end", made{head: `{"numTotalTestSuites":1,"success":[`, unit: same(`"",`), tail: `""],"testResults":[]}`}, true, false},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			in := tt.in
+			in.size = 8 << 20
+			if strings.Contains(tt.name, "one test") {
+				in.size = 4 << 20 // a token each two bytes: slow to read
+			}
+			runtime.GC()
+			var before runtime.MemStats
+			runtime.ReadMemStats(&before)
+			s, err := Read("js-test", &in, Options{Root: "/w"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in.sample()
+			grew := int64(in.heap) - int64(before.HeapAlloc)
+			t.Logf("the heap grew by %d KiB over %d KiB of input", grew>>10, in.n>>10)
+			if grew > 32<<20 {
+				t.Errorf("over the bound")
+			}
+			// space alone is a report of no tests that did not succeed.
+			if (s.Failed > 0) != (tt.failed || tt.name == "space") || s.Truncated != tt.truncated {
+				t.Errorf("passed %d, failed %d, truncated %v", s.Passed, s.Failed, s.Truncated)
+			}
+		})
+	}
+}
+
+// What jsTrim cuts is still refused where it is damaged, and what jsReport
+// takes is JSON.
+func TestJSTestCutStrings(t *testing.T) {
+	long := strings.Repeat("a", 100000)
+	report := func(title string) string {
+		return `{"numTotalTestSuites":1,"success":true,"testResults":[{"assertionResults":[{"title":"` + title + `","status":"passed"}],"status":"passed","name":"a"}]}`
+	}
+	for _, title := range []string{long, long + `\n\"\\` + long, strings.Repeat(`\u00e9`, 20000), strings.Repeat(`\"`, 20000), strings.Repeat("é", 20000)} {
+		in := report(title)
+		res, n, err := jsReport(strings.NewReader(in+"text"), Options{}.withDefaults())
+		if err != nil || n != int64(len(in)) || res.passed != 1 || !res.truncated {
+			t.Fatalf("%.20s: %d of %d bytes, %v", title, n, len(in), err)
+		}
+	}
+	for _, bad := range []string{"\n", "\x00", `\q`, `\u12`, `\u12xy`} {
+		for _, title := range []string{bad, long + bad + "z" + long} {
+			if _, _, err := jsReport(strings.NewReader(report(title)), Options{}.withDefaults()); err == nil {
+				t.Fatalf("%q was taken in a string of %d bytes", bad, len(title))
+			}
+		}
+	}
+}
+
+func FuzzJSReport(f *testing.F) {
+	_, report := jsReportAt(f, jsRecorded(f, "vitest2", "mixed"))
+	f.Add(report, 8)
+	f.Add([]byte(`{"a":"\u00e9\n","b":[1.5e3,true,null,"x  y"],"success":true,"testResults":[]}`), 1)
+	f.Fuzz(func(t *testing.T, data []byte, keep int) {
+		keep = max(0, min(keep, 1000))
+		// What is valid stays valid when cut, and what is not stays so.
+		trimmed, err := io.ReadAll(&jsTrim{r: bytes.NewReader(data), max: keep})
+		if err == nil && json.Valid(data) && !json.Valid(trimmed) {
+			t.Fatalf("cut to %d: %q is not valid, of %q", keep, trimmed, data)
+		}
+		_, n, err := jsReport(bytes.NewReader(data), Options{}.withDefaults())
+		if err == nil && !json.Valid(data[:n]) {
+			t.Fatalf("taken, and not JSON: %q", data[:n])
+		}
+	})
 }
 
 func FuzzJSTest(f *testing.F) {

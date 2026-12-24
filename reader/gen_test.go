@@ -302,8 +302,8 @@ type jsCase struct {
 }
 
 const (
-	jsGood   = "test('good',()=>{})\n"
-	jsFailed = `describe('math > ops',()=>{
+	jsGood      = "test('good',()=>{})\n"
+	jsMixedBody = `describe('math > ops',()=>{
   it('adds',()=>{console.log('ok 99 - printed');process.stdout.write('raw no newline')})
   it('fails, "q" <x>',()=>{console.error('to stderr');throw new Error('one is not two')})
   it.skip('sk',()=>{})
@@ -317,8 +317,8 @@ test('dup',()=>{}); test('dup',()=>{throw new Error('second dup')})
 )
 
 var jsCases = map[string]jsCase{
-	"mixed": {files: map[string]string{"a.test.js": jsFailed},
-		node: map[string]string{"a.test.js": jsFailed + `test('subtests',async t=>{await t.test('sub',()=>{}); await t.test('sub2',async t2=>{await t2.test('leaf',()=>{})})})
+	"mixed": {files: map[string]string{"a.test.js": jsMixedBody},
+		node: map[string]string{"a.test.js": jsMixedBody + `test('subtests',async t=>{await t.test('sub',()=>{}); await t.test('sub2',async t2=>{await t2.test('leaf',()=>{})})})
 test('parent fails',async t=>{await t.test('bad sub',()=>{throw new Error('bad')})})
 `}},
 	"good":      {files: map[string]string{"good.test.js": jsGood}},
