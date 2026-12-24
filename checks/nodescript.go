@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -43,6 +44,7 @@ const (
 	optionKept
 	optionDroppedValue
 	optionDropped
+	optionDroppedNumber // a switch that may be followed by a number
 )
 
 var toolOptions = map[string]scriptOption{
@@ -67,6 +69,24 @@ var droppedOptions = map[string]scriptOption{
 	"--test-reporter": optionDroppedValue, "--test-reporter-destination": optionDroppedValue,
 	"--run": optionDropped, "--silent": optionDropped, "--verbose": optionDropped, "--color": optionDropped,
 	"--coverage": optionDropped,
+}
+
+// What each runner takes beside what they share: switches that change how a
+// run goes or prints, and not which tests there are. Those that write
+// snapshots, watch, or stop at a failure are left out of the command, so that
+// a changed snapshot fails and every test runs.
+var runnerOptions = map[string]map[string]scriptOption{
+	runnerVitest: {
+		"--no-file-parallelism": optionKept, "--fileParallelism": optionKept,
+		"--no-watch": optionDropped, "--no-coverage": optionDropped, "--hideSkippedTests": optionDropped,
+		"-u": optionDropped, "--update": optionDropped, "--bail": optionDroppedNumber,
+	},
+	runnerJest: {
+		"--forceExit": optionKept, "--detectOpenHandles": optionKept, "--no-cache": optionKept,
+		"--ci": optionDropped, "--watch": optionDropped, "--watchAll": optionDropped, "--colors": optionDropped,
+		"--logHeapUsage": optionDropped, "-u": optionDropped, "--updateSnapshot": optionDropped,
+		"--bail": optionDroppedNumber, "-b": optionDroppedNumber,
+	},
 }
 
 // vitestSubcommands run something else than the tests once, and are not
@@ -154,19 +174,10 @@ func readScript(script string) (nodeScript, error) {
 	if err != nil {
 		return s, err
 	}
-	for len(words) > 0 {
-		name, value, ok := assignment(words[0].text)
-		if !ok {
-			break
-		}
-		if s.env == nil {
-			s.env = map[string]string{}
-		}
-		s.env[name] = value
-		words = words[1:]
-	}
-	if len(words) > 0 && words[0].text == "npx" {
-		words = words[1:]
+	words = withoutNpx(s.assignments(words))
+	// cross-env only sets what stands before the command.
+	if len(words) > 0 && words[0].text == "cross-env" {
+		words = withoutNpx(s.assignments(words[1:]))
 	}
 	if len(words) == 0 {
 		return s, errors.New("it calls no runner")
@@ -184,6 +195,30 @@ func readScript(script string) (nodeScript, error) {
 		return s, s.nodeTest()
 	}
 	return s, nil
+}
+
+// assignments takes the NAME=value words a command begins with, and gives
+// the rest.
+func (s *nodeScript) assignments(words []shellWord) []shellWord {
+	for len(words) > 0 {
+		name, value, ok := assignment(words[0].text)
+		if !ok {
+			break
+		}
+		if s.env == nil {
+			s.env = map[string]string{}
+		}
+		s.env[name] = value
+		words = words[1:]
+	}
+	return words
+}
+
+func withoutNpx(words []shellWord) []shellWord {
+	if len(words) > 0 && words[0].text == "npx" {
+		return words[1:]
+	}
+	return words
 }
 
 // nodeTest holds a node script to being a run of node's test runner whose
@@ -240,6 +275,13 @@ func (s *nodeScript) arguments(words []shellWord) error {
 		if kind == optionUnknown {
 			kind = droppedOptions[name]
 		}
+		if kind == optionUnknown {
+			kind = runnerOptions[s.runner][name]
+		}
+		// vitest run does not watch; only a script that says so is read.
+		if s.runner == runnerVitest && name == "--watch" && (value == "false" || !joined && i+1 < len(words) && words[i+1].text == "false") {
+			kind = optionDropped
+		}
 		if strings.HasPrefix(name, "--coverage.") {
 			kind = optionDroppedValue
 			// Some are switches: what starts an option is no value.
@@ -268,13 +310,13 @@ func (s *nodeScript) arguments(words []shellWord) error {
 			if s.runner == runnerJest && name == "--reporters" && i+1 < len(words) && !strings.HasPrefix(words[i+1].text, "-") {
 				return errors.New("it gives --reporters more than one word")
 			}
-		case optionKept, optionDropped:
-			if !joined && i+1 < len(words) && (words[i+1].text == "true" || words[i+1].text == "false") {
+		case optionKept, optionDropped, optionDroppedNumber:
+			if !joined && i+1 < len(words) && (words[i+1].text == "true" || words[i+1].text == "false" || kind == optionDroppedNumber && isNumber(words[i+1].text)) {
 				i++
 				taken = append(taken, words[i].text)
 			}
 		}
-		if kind == optionDropped || kind == optionDroppedValue {
+		if kind == optionDropped || kind == optionDroppedValue || kind == optionDroppedNumber {
 			continue
 		}
 		s.args = append(s.args, taken...)
@@ -324,4 +366,9 @@ func callsMembers(script string) bool {
 		}
 	}
 	return false
+}
+
+func isNumber(w string) bool {
+	_, err := strconv.Atoi(w)
+	return err == nil
 }

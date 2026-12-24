@@ -63,8 +63,9 @@ Supported: vitest 2 and later, jest 29 and later, and `node --test`. Where the
 lockfile gives an older version of vitest or jest, the script is not
 understood; a newer one than 5 or 30 is taken to be as those. A script is read
 as text, never run. It is understood when it is one command: optional
-`NAME=value` words, which become the command's `Env`, optional `npx`, then
-`vitest`, `jest` or `node … --test` with arguments on this list:
+`NAME=value` words, which become the command's `Env`, optional `npx`,
+optional `cross-env` with more of those words, then `vitest`, `jest` or
+`node … --test` with arguments on this list:
 
 - **kept**, with their value: vitest and jest `--config`/`-c`, `--project`,
   `--root`, `--dir`, `--passWithNoTests`, `--environment`, `--runInBand`/`-i`,
@@ -73,11 +74,21 @@ as text, never run. It is understood when it is one command: optional
   `--experimental-transform-types`, `--experimental-vm-modules`,
   `--experimental-test-module-mocks`, `--no-warnings`, `--conditions`/`-C`,
   `--env-file`, `--test-concurrency`, `--test-timeout`,
-  `--test-force-exit`; and paths.
+  `--test-force-exit`; jest's own `--forceExit`, `--detectOpenHandles`,
+  `--no-cache`; vitest's own `--no-file-parallelism`, `--fileParallelism`;
+  and paths.
 - **dropped**: `run`, `--run`, `watch`, `--reporter`, `--reporters`,
   `--outputFile`, `--silent`, `--verbose`, `--color`, `--coverage` and what
   begins with `--coverage.`, `--test-reporter`,
-  `--test-reporter-destination`.
+  `--test-reporter-destination`; jest's own `--ci`, `--watch`, `--watchAll`,
+  `--colors`, `--logHeapUsage`, `-u`/`--updateSnapshot`, `--bail`/`-b`;
+  vitest's own `--watch=false`, `--no-watch`, `--no-coverage`, `--bail`,
+  `--hideSkippedTests`, `-u`/`--update`. So a changed snapshot fails and is
+  not written, and a failure does not stop the tests after it.
+
+A snapshot that is missing, in a file or inline, is another matter: with its
+report on a pipe and no `CI` set, vitest and jest write it and the test
+passes. Neither `--ci` nor `CI` is added by the check.
 
 Anything else is not understood: another argument (`--test-isolation=none`
 among them, which lets a test print a line the reader takes for node's), a

@@ -2,6 +2,8 @@ package checks
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -458,5 +460,37 @@ func TestLongJestReportIsReadForReal(t *testing.T) {
 	setUp(t, root, d)
 	if r := runNode(t, root, d); r.exit || r.failed != 0 || r.passed != 3001 {
 		t.Fatalf("exit failed %v, %d passed, %d failed", r.exit, r.passed, r.failed)
+	}
+}
+
+// The command of a script that updates snapshots, stops at a failure and the
+// like does neither: a changed snapshot fails and stays as it was, and the
+// test after it runs. The kept switches are ones the runners take.
+func TestChangedSnapshotFailsForReal(t *testing.T) {
+	for _, tt := range []struct{ runner, script, imports, snapshot string }{
+		{
+			runner: "vitest", script: "vitest --watch=false --bail=1 --no-coverage --hideSkippedTests -u --no-file-parallelism",
+			imports:  "import { expect, test } from 'vitest';\n",
+			snapshot: "// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\nexports[`shape 1`] = `\n{\n  \"a\": 1,\n}\n`;\n",
+		},
+		{
+			runner: "jest", script: "cross-env TZ=UTC jest --ci --bail -u --forceExit --detectOpenHandles --no-cache --colors",
+			snapshot: "// Jest Snapshot v1, https://goo.gl/fbAQLP\n\nexports[`shape 1`] = `\n{\n  \"a\": 1,\n}\n`;\n",
+		},
+	} {
+		t.Run(tt.runner, func(t *testing.T) {
+			const file = "test/__snapshots__/shape.test.js.snap"
+			root := installTree(t, tt.runner, map[string]string{
+				"package.json":       manifest(t, tt.runner, tt.script),
+				"test/shape.test.js": tt.imports + "test('shape', () => expect({ a: 2 }).toMatchSnapshot());\ntest('after', () => {});\n",
+				file:                 tt.snapshot,
+			})
+			d := derivedNode(t, root)
+			setUp(t, root, d)
+			runNode(t, root, d).want(t, true, "test/shape.test.js: after: pass", "test/shape.test.js: shape: fail")
+			if left, err := os.ReadFile(filepath.Join(root, file)); err != nil || string(left) != tt.snapshot {
+				t.Errorf("the snapshot is %q, %v", left, err)
+			}
+		})
 	}
 }
