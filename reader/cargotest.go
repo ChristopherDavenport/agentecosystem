@@ -231,6 +231,11 @@ func (c *cargoReader) line(line string, cut bool) {
 	if !cut && (c.cutMessage(line) || c.takeApart(line)) {
 		return
 	}
+	// A binary's first line is whole, and never the rest of another: joined,
+	// its block would be lost and its result taken for the block before it.
+	if !cut && runningRE.MatchString(line) {
+		c.release()
+	}
 	// The rest of a line that was cut: cargo's own lines in between are
 	// not it.
 	if len(c.held) > 0 && (cut || !isStderrLine(line)) {

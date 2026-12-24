@@ -45,13 +45,15 @@ func isDocTestName(name string) bool {
 	return digits != "" && strings.Trim(digits, "0123456789") == "" && strings.Contains(name[:i], " - ")
 }
 
+// blockKind is what the names in a block say it is. Names of both kinds say
+// nothing: a test can start a program that prints the other's.
 func blockKind(b *cargoBlock) int {
-	kind := blockUnknown
+	var unit, doc bool
 	see := func(name string) {
 		if isDocTestName(name) {
-			kind = blockDoc
-		} else if kind == blockUnknown {
-			kind = blockUnit
+			doc = true
+		} else {
+			unit = true
 		}
 	}
 	for _, r := range b.results {
@@ -60,7 +62,13 @@ func blockKind(b *cargoBlock) int {
 	if b.isOpen {
 		see(b.open)
 	}
-	return kind
+	switch {
+	case unit == doc:
+		return blockUnknown
+	case doc:
+		return blockDoc
+	}
+	return blockUnit
 }
 
 func (c *cargoReader) sawHeader(h *cargoHeader) {

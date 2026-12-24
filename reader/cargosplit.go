@@ -15,7 +15,7 @@ import (
 //
 // Cargo's line is taken out and the two halves joined, where it can be told
 // from what a test printed: a header names a binary or a library that a
-// message of cargo's named, and the lines of late.go have their whole form
+// message of cargo's named, and the lines of cargolate.go have their whole form
 // and their place.
 
 const (
