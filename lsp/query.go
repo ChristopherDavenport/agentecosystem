@@ -267,6 +267,13 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 		for k, v := range extra {
 			params[k] = v
 		}
+		if method == "textDocument/references" {
+			done, err := q.wholeProject(ctx)
+			defer done()
+			if err != nil {
+				return err
+			}
+		}
 		var raw json.RawMessage
 		if err := q.sess.conn.Call(ctx, method, params, &raw); err != nil {
 			return err
@@ -492,7 +499,12 @@ func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsRe
 	meta, err := m.acrossReady(ctx, func(i int, s *server, noWait bool) (Meta, error) {
 		part, err := m.askServer(ctx, s, "", noWait, func(ctx context.Context, q *asked) error {
 			var raw []rawSymbol
-			if err := q.sess.conn.Call(ctx, "workspace/symbol", map[string]any{"query": query}, &raw); err != nil {
+			if q.sess.ts != nil {
+				var err error
+				if raw, err = q.tsSymbols(ctx, query); err != nil {
+					return err
+				}
+			} else if err := q.sess.conn.Call(ctx, "workspace/symbol", map[string]any{"query": query}, &raw); err != nil {
 				return err
 			}
 			f := &files{s: q.s}
@@ -613,6 +625,11 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 	res := RenameResult{Files: []FileEdits{}}
 	meta, err := m.ask(ctx, p.File, func(ctx context.Context, q *asked) error {
 		pos, err := q.position(p)
+		if err != nil {
+			return err
+		}
+		done, err := q.wholeProject(ctx)
+		defer done()
 		if err != nil {
 			return err
 		}
