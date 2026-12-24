@@ -109,10 +109,12 @@ func (s *server) tsUnaliased(info tsProjectInfo, file string) string {
 		if err != nil {
 			continue
 		}
+		read := 0
 		for _, e := range entries {
-			if e.IsDir() || !tsConfigName(e.Name()) {
+			if e.IsDir() || !tsConfigName(e.Name()) || read >= maxTSExtends {
 				continue
 			}
+			read++
 			if c := s.readConfig(path.Join(dir, e.Name())); len(c.paths) > 0 || c.baseURL != nil {
 				return fmt.Sprintf("%s is in no project TypeScript loads for it, so outside a search it is read without the path aliases of %s: imports through them are not resolved, and are reported as not found", file, c.rel)
 			}

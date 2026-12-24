@@ -563,13 +563,22 @@ func (s *server) tsLoad(ctx context.Context, sess session, l tsListing, plan tsP
 			wanted = append(wanted, c.rel)
 		}
 	}
+	letGo := func(rel string) error {
+		if !slices.Contains(t.held, rel) {
+			return nil
+		}
+		if err := s.tsCloseProject(ctx, sess, s.absPath(rel)+tsHeldSuffix); err != nil && !refused(err) {
+			return err
+		}
+		t.held = slices.DeleteFunc(t.held, func(h string) bool { return h == rel })
+		delete(t.info, rel)
+		return nil
+	}
 	for _, rel := range slices.Clone(t.held) {
 		if !slices.Contains(wanted, rel) {
-			if err := s.tsCloseProject(ctx, sess, s.absPath(rel)+tsHeldSuffix); err != nil && !refused(err) {
+			if err := letGo(rel); err != nil {
 				return out, err
 			}
-			t.held = slices.DeleteFunc(t.held, func(h string) bool { return h == rel })
-			delete(t.info, rel)
 		}
 	}
 	// Half the query's time is for loading, the rest for the search.
@@ -602,6 +611,10 @@ func (s *server) tsLoad(ctx context.Context, sess session, l tsListing, plan tsP
 		if tsStandard(c.rel) {
 			isHeld := slices.Contains(t.held, c.rel)
 			if full(isHeld) {
+				// One held from before must not stay beyond the bound.
+				if err := letGo(c.rel); err != nil {
+					return out, err
+				}
 				skipped++
 				skippedDirs[path.Dir(c.rel)] = true
 				continue

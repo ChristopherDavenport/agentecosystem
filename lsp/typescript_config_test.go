@@ -1,6 +1,9 @@
 package lsp
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestStripJSON(t *testing.T) {
 	for _, tt := range []struct{ name, in, want string }{
@@ -37,6 +40,30 @@ func TestTSConfigHolds(t *testing.T) {
 	} {
 		if got := tt.config.holds(tt.file); got != tt.want {
 			t.Errorf("%s: holds(%q) = %v", tt.name, tt.file, got)
+		}
+	}
+}
+
+// The names a config lists are project text: no more are matched than the
+// bounds allow.
+func TestTSConfigBoundsItsPatterns(t *testing.T) {
+	many := strings.Repeat(`"a",`, maxTSPatterns+1)
+	deep := strings.Repeat("**/a/", maxTSStars+1) + "b"
+	ws := newEnv(t, map[string]string{
+		"many.json": `{"include":[` + many + `]}`,
+		"deep.json": `{"include":["` + deep + `","src"]}`,
+	}, false)
+	m := newManager(t, ws, Options{}, goPair)
+	for file, want := range map[string]struct {
+		kept    int
+		problem string
+	}{
+		"many.json": {maxTSPatterns, "names in a list"},
+		"deep.json": {1, "a pattern with more than"},
+	} {
+		c := m.servers[0].readConfig(file)
+		if len(c.include) != want.kept || !strings.Contains(c.problem, want.problem) {
+			t.Errorf("%s: %d patterns, %q", file, len(c.include), c.problem)
 		}
 	}
 }

@@ -15,8 +15,15 @@ import (
 // Every name is relative to the workspace root; the files are untrusted
 // project text.
 
-// maxTSExtends bounds the chain of configs one extends.
-const maxTSExtends = 16
+const (
+	// maxTSExtends bounds the chain of configs one extends.
+	maxTSExtends = 16
+	// maxTSPatterns bounds the names of each of include, exclude and files
+	// that are matched, and maxTSStars the "**" of one pattern, since
+	// matching takes time that grows with each.
+	maxTSPatterns = 100
+	maxTSStars    = 4
+)
 
 // A tsConfigFile is what one config file says, with what it extends.
 type tsConfigFile struct {
@@ -277,7 +284,15 @@ func (s *server) readConfig(rel string) *tsConfigFile {
 		var out []string
 		if list != nil {
 			for _, p := range *list {
-				out = append(out, name(dir, p))
+				switch {
+				case len(out) >= maxTSPatterns:
+					problem("has more than %d names in a list", maxTSPatterns)
+					return out
+				case strings.Count(p, "**") > maxTSStars:
+					problem("has a pattern with more than %d \"**\"", maxTSStars)
+				default:
+					out = append(out, name(dir, p))
+				}
 			}
 		}
 		return out
