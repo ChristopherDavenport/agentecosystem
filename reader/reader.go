@@ -37,6 +37,10 @@ type Options struct {
 	// MaxInputBytes is how much of the input is read; the rest is left
 	// and Truncated is set. Default 64 MiB.
 	MaxInputBytes int64
+	// Root is the directory of the project as the run saw it: a path of a
+	// report under it is named relative to it, with forward slashes, and
+	// others stay as they are. Only the js-test reader uses it.
+	Root string
 }
 
 func (o Options) withDefaults() Options {
@@ -75,8 +79,8 @@ const (
 	OutcomeSkip = "skip"
 )
 
-// A Result is how one top-level test ended. Both fields are untrusted
-// text.
+// A Result is how one test ended: a top-level one, except for js-test.
+// Both fields are untrusted text.
 type Result struct {
 	Package string `json:"package"`
 	Test    string `json:"test"`
@@ -95,7 +99,8 @@ type Summary struct {
 	Failures []Failure `json:"failures,omitempty"`
 	// Ran lists how each top-level test (no subtests) ended, for a
 	// caller that holds a run to a list of expected tests. Only the
-	// go-test-json and cargo-test readers fill it. A test the run never
+	// go-test-json, cargo-test and js-test readers fill it; js-test lists
+	// every test, not suites, by its joined name. A test the run never
 	// reported is not in it, which is what such a caller looks for. At
 	// most MaxRan; when more were reported Truncated is set.
 	Ran []Result `json:"ran,omitempty"`
@@ -113,6 +118,7 @@ var readers = map[string]readFunc{
 	"cargo-test":   readCargoTest,
 	"exit":         readExit,
 	"go-test-json": readGoTestJSON,
+	"js-test":      readJSTest,
 	"tap":          readTAP,
 	"junit":        readJUnit,
 }
