@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
 
 var (
@@ -71,7 +73,7 @@ func TestAcrossDoesNotWaitWithAnAnswer(t *testing.T) {
 		t.Fatalf("message = %q", res.Message)
 	}
 	diags, err := e.m.Diagnostics(tctx(t), "")
-	if err != nil || !diags.Answered || strings.Count(diags.Message, "has not said that it loaded") != 2 {
+	if err != nil || !diags.Answered || diags.Settled || strings.Count(diags.Message, "has not said that it loaded") != 2 {
 		t.Fatalf("diagnostics = %+v, %v", diags, err)
 	}
 	for _, i := range []int{0, 2} {
@@ -141,5 +143,52 @@ func TestAcrossSymbolsBound(t *testing.T) {
 	res := <-e.symbols(tctx(t))
 	if names(res) != "plain" || !res.Truncated || res.More != 1 {
 		t.Fatalf("res = %+v", res)
+	}
+}
+
+// A list that lacks a ready server's diagnostics is not a settled one.
+func TestAcrossSettled(t *testing.T) {
+	tests := []struct {
+		name    string
+		loaded  bool // whether the loading server has said it is done
+		givesUp bool // whether it gives up the file it is asked about
+		off     bool // whether it was never started
+		settled bool
+		message string
+	}{
+		{name: "every server answers", loaded: true, settled: true},
+		{name: "one is loading", message: "has not said that it loaded"},
+		{name: "one gives no answer", loaded: true, givesUp: true, message: "gave the question up twice"},
+		{name: "one that is off is not counted", off: true, settled: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newLoadingEnv(t, Options{}, pulling(func(*fakeServer, int) (any, error) {
+				if tt.givesUp {
+					return nil, &jsonrpc.Error{Code: codeContentModified, Message: "content modified"}
+				}
+				return full(), nil
+			}), plainPair, firstLoader)
+			if _, err := e.m.Start(tctx(t), "plain", ""); err != nil {
+				t.Fatal(err)
+			}
+			if !tt.off {
+				if _, err := e.m.Start(tctx(t), "first", ""); err != nil {
+					t.Fatal(err)
+				}
+				if tt.loaded {
+					e.ws.server(1).status(true, "ok", "")
+					eventually(t, "the status", func() bool { return !e.m.servers[1].isLoading() })
+				}
+			}
+			e.ws.write(t, "x.a", "x\n")
+			res, err := e.m.Diagnostics(tctx(t), "")
+			if err != nil || !res.Answered || res.Settled != tt.settled || len(res.Unsettled) != 0 {
+				t.Fatalf("res = %+v, %v", res, err)
+			}
+			if tt.message == "" && res.Message != "" || !strings.Contains(res.Message, tt.message) {
+				t.Fatalf("message = %q", res.Message)
+			}
+		})
 	}
 }

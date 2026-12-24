@@ -59,6 +59,9 @@ type DiagnosticsResult struct {
 	FilesNotKept int `json:"filesNotKept,omitempty"`
 	// Settled is true when the server answered for every file changed;
 	// when false the list is not final and Unsettled says which files.
+	// With no file named it is false too when any ready server gave no
+	// answer, as one still loading does: its diagnostics are not in the
+	// list, and Message says why.
 	// A server that publishes without versions cannot say which content
 	// a publish is for, so for it any publish after the send counts as
 	// the answer, and it may be for the old content. For a pair with
@@ -69,6 +72,9 @@ type DiagnosticsResult struct {
 	// settled list, an empty one too, proves.
 	Settled   bool        `json:"settled"`
 	Unsettled []Unsettled `json:"unsettled,omitempty"`
+	// UnsettledOmitted counts the unsettled files a bound cut from
+	// Unsettled.
+	UnsettledOmitted int `json:"unsettledOmitted,omitempty"`
 }
 
 var severityWords = [...]string{1: "error", 2: "warning", 3: "information", 4: "hint"}
@@ -122,6 +128,7 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 	// What each server gave, by its place: servers may be asked at the
 	// same time.
 	parts := make([]*serverDiagnostics, len(m.servers))
+	missed := make([]bool, len(m.servers)) // asked, and gave no answer
 	// collect writes to part when it succeeds. A query's body may run
 	// twice, so what is there counts only if the query was answered.
 	collect := func(ctx context.Context, q *asked, only string, part *serverDiagnostics) error {
@@ -156,6 +163,8 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 		meta, err := ask(func(ctx context.Context, q *asked) error { return collect(ctx, q, only, &part) })
 		if meta.Answered {
 			parts[i] = &part
+		} else if i < len(missed) {
+			missed[i] = true
 		}
 		return meta, err
 	}
@@ -189,7 +198,7 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 		res.FilesNotKept += p.filesDropped
 		res.Unsettled = append(res.Unsettled, p.unsettled...)
 	}
-	res.Settled = meta.Answered && len(res.Unsettled) == 0
+	res.Settled = meta.Answered && len(res.Unsettled) == 0 && !slices.Contains(missed, true)
 	idx := make([]int, len(all))
 	for i := range idx {
 		idx[i] = i
@@ -224,6 +233,11 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 		res.Message = "the server reported more files than are kept"
 	}
 	slices.SortFunc(res.Unsettled, func(a, b Unsettled) int { return strings.Compare(a.File, b.File) })
+	if over := len(res.Unsettled) - m.opts.MaxUnsettled; over > 0 {
+		res.Unsettled = res.Unsettled[:m.opts.MaxUnsettled]
+		res.UnsettledOmitted = over
+		res.Truncated = true
+	}
 	return res, nil
 }
 
@@ -245,10 +259,15 @@ func (s *server) syncedDocs() []string {
 // and then the other documents it holds, each in the order of their names.
 // known is false when the sync cannot tell what changed, as without git.
 func (s *server) toPull() (uris []string, known bool) {
+	// What the sync knows is copied, so that no other query's sync waits
+	// while files are looked at.
 	s.syncMu.Lock()
-	defer s.syncMu.Unlock()
+	listing := maps.Clone(s.listing)
+	docs := slices.Sorted(maps.Keys(s.docs))
+	known = s.baselined
+	s.syncMu.Unlock()
 	listed := map[string]bool{}
-	for rel, hash := range s.listing {
+	for rel, hash := range listing {
 		if hash == "absent" || !s.covers(rel) {
 			continue
 		}
@@ -262,17 +281,17 @@ func (s *server) toPull() (uris []string, known bool) {
 		uris = append(uris, uri)
 	}
 	slices.Sort(uris)
-	for _, uri := range slices.Sorted(maps.Keys(s.docs)) {
+	for _, uri := range docs {
 		if !listed[uri] {
 			uris = append(uris, uri)
 		}
 	}
-	return uris, s.baselined
+	return uris, known
 }
 
 // lookAt is toPull within the bound on files kept for one server, which is
-// as many as one answer can be about. past are the files left out, listed
-// as unsettled, as many again at most. It says on the answer what a reader
+// as many as one answer can be about. past are the files left out, which
+// are unsettled. It says on the answer what a reader
 // could not tell from the list: that nothing or not all was looked at.
 func (q *asked) lookAt() (uris, past []string) {
 	uris, known := q.s.toPull()
@@ -293,8 +312,8 @@ func (q *asked) lookAt() (uris, past []string) {
 	}
 	uris, past = uris[:bound], uris[bound:]
 	q.meta.Truncated = true
-	note("looks at no more than %d files at once and left %d, the first of them listed as unsettled", bound, len(past))
-	return uris, past[:min(len(past), bound)]
+	note("looks at no more than %d files at once and left %d unsettled", bound, len(past))
+	return uris, past
 }
 
 // pull asks the server for the diagnostics of each document, within the

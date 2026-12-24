@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -967,8 +968,8 @@ func TestPullDiagnosticsChangedFiles(t *testing.T) {
 		{name: "one given up both times leaves the others", answer: failing("d.go", gone),
 			asked: "b.go,d.go,b.go,d.go", reported: "b.go", unsettled: "d.go"},
 		{name: "past the bound on files", opts: Options{MaxFilesKept: 1}, open: true, answer: bad,
-			asked: "b.go", reported: "b.go", unsettled: "d.go", truncated: true,
-			message: "looks at no more than 1 files at once and left 2, the first of them listed as unsettled"},
+			asked: "b.go", reported: "b.go", unsettled: "a.go,d.go", truncated: true,
+			message: "looks at no more than 1 files at once and left 2 unsettled"},
 		{name: "without git, what was named", noGit: true, open: true, answer: bad, asked: "a.go", reported: "a.go",
 			message: "could not tell which files changed (no git here, or git did not answer), so it looked only at the files earlier queries named"},
 		{name: "without git, nothing named", noGit: true, answer: bad,
@@ -1027,5 +1028,41 @@ func TestDiagnosticsChangedFilesNotPulled(t *testing.T) {
 	res, err := e.m.Diagnostics(tctx(t), "")
 	if err != nil || !res.Answered || !res.Settled || res.Message != "" || len(f.calls("textDocument/didOpen"))+len(f.calls("textDocument/diagnostic")) != 0 {
 		t.Fatalf("res = %+v, %v", res, err)
+	}
+}
+
+// However many files are left unsettled, the list of them is bounded and
+// says how many it does not hold.
+func TestDiagnosticsUnsettledBound(t *testing.T) {
+	tests := []struct {
+		name          string
+		max           int
+		listed        int
+		omitted       int
+		first, second string
+	}{
+		// b.go is asked about; d.go and the 60 new files are left.
+		{name: "default", listed: 50, omitted: 11, first: "d.go", second: "n00.go"},
+		{name: "set", max: 2, listed: 2, omitted: 59, first: "d.go", second: "n00.go"},
+		{name: "not reached", max: 61, listed: 61, first: "d.go", second: "n00.go"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, _, _ := changedPlace(t, Options{MaxFilesKept: 1, MaxUnsettled: tt.max}, true, func(string) (any, error) { return full(), nil })
+			for i := range 60 {
+				e.ws.write(t, fmt.Sprintf("n%02d.go", i), "package a\n")
+			}
+			res, err := e.m.Diagnostics(tctx(t), "")
+			if err != nil || !res.Answered || res.Settled || !res.Truncated {
+				t.Fatalf("res = %+v, %v", res, err)
+			}
+			if len(res.Unsettled) != tt.listed || res.UnsettledOmitted != tt.omitted || res.Unsettled[0].File != tt.first || res.Unsettled[1].File != tt.second {
+				t.Fatalf("listed %d, omitted %d: %+v", len(res.Unsettled), res.UnsettledOmitted, res.Unsettled)
+			}
+			b, err := json.Marshal(res)
+			if err != nil || strings.Contains(string(b), `"unsettledOmitted":`) != (tt.omitted > 0) {
+				t.Fatalf("json = %s, %v", b, err)
+			}
+		})
 	}
 }

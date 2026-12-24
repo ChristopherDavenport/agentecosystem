@@ -155,6 +155,8 @@ type Options struct {
 	MaxDiagnosticsPerFile int
 	// MaxDiagnostics bounds the diagnostics listed in all. Default 500.
 	MaxDiagnostics int
+	// MaxUnsettled bounds the files listed as unsettled. Default 50.
+	MaxUnsettled int
 	// MaxFilesKept is the most files whose diagnostics the client keeps
 	// for one server. A publish for a new file past it is dropped and
 	// counted. It is also the most files one call of Diagnostics with no
@@ -207,6 +209,7 @@ func (o Options) withDefaults() Options {
 	num(&o.MaxHoverBytes, 4096)
 	num(&o.MaxDiagnosticsPerFile, 50)
 	num(&o.MaxDiagnostics, 500)
+	num(&o.MaxUnsettled, 50)
 	num(&o.MaxFailureBytes, 2048)
 	num(&o.MaxFilesKept, 2000)
 	num(&o.MaxItemsKept, 200)
