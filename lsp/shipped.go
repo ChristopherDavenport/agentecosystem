@@ -7,8 +7,9 @@ import "encoding/json"
 // serves the workspace root; a caller sets Dir for a project that keeps
 // its code in a directory.
 //
-// Only gopls and rust-analyzer have been run against this package. The
-// other commands are the servers' usual command lines, untested here.
+// Only gopls, rust-analyzer and typescript-language-server have been run
+// against this package. The other commands are the servers' usual command
+// lines, untested here.
 //
 // rust-analyzer loads the project after it has started, so its pair has
 // AwaitQuiescent. Its pair also turns off checkOnSave: the cargo check
@@ -35,6 +36,23 @@ import "encoding/json"
 // manifest. With Rust 1.95 it is about 100 MB on disk; adding
 // --target "$(rustc --print host-tuple)" fetches the host's alone, about
 // 20 MB.
+//
+// typescript-language-server needs Node.js and a TypeScript with a
+// tsserver: the project's own node_modules/typescript, or else one installed
+// beside the server, which then answers and says so in Message. With
+// neither it fails to start. TypeScript 7 has no tsserver, so for such a
+// project the server's own answers, with the same note. The project's
+// dependencies must be installed (npm install, pnpm install): without them
+// imports of them do not resolve, and an answer says so.
+//
+// Its pair has TSServer, and turns off the second tsserver that answers
+// while a project loads, which knows only the open files, and the download
+// of types for untyped dependencies, which would use the network.
+//
+// Diagnostics are TypeScript's own, errors and unused-code hints, of one
+// file at a time: a .js file is type-checked only where the project turns
+// on checkJs, and an error that only the whole build finds, or a linter's,
+// comes from the ecosystem's check.
 func Shipped() map[string]Pair {
 	return map[string]Pair{
 		"go": {
@@ -66,6 +84,11 @@ func Shipped() map[string]Pair {
 				".cjs": "javascript",
 				".jsx": "javascriptreact",
 			},
+
+			TSServer: true,
+			// No download of types, and no second server that answers
+			// from the open files alone while the project loads.
+			InitializationOptions: json.RawMessage(`{"disableAutomaticTypingAcquisition":true,"tsserver":{"useSyntaxServer":"never"}}`),
 		},
 		"python": {
 			Ecosystem:  "python",

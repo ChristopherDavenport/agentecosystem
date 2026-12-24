@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
@@ -138,13 +139,24 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 		}
 		var pulled map[string]*published
 		var open []string
-		if l := q.sess.load; l != nil && l.pullsDiagnostics() {
+		if l := q.sess.load; q.sess.ts != nil || l != nil && l.pullsDiagnostics() {
 			var past []string
 			if only == "" {
 				uris, past = q.lookAt()
 			}
+			// A server pushes within the settle bound what it was pulled
+			// for. tsserver is asked, and answers when it has looked, so
+			// it has the query's bound.
+			report, bound := q.s.documentReport(q.sess), q.s.m.opts.SettleTimeout
+			if q.sess.ts != nil {
+				report, bound = q.s.tsReport(q.sess, func(note string) {
+					if !strings.Contains(q.meta.Message, note) {
+						q.meta.Message = beside(q.meta.Message, note)
+					}
+				}), q.s.m.opts.QueryTimeout
+			}
 			var err error
-			if pulled, open, err = q.s.pull(ctx, q.sess, uris, q.again); err != nil {
+			if pulled, open, err = q.s.pull(ctx, q.sess, uris, q.again, bound, report); err != nil {
 				return err
 			}
 			open = append(open, past...)
@@ -316,30 +328,42 @@ func (q *asked) lookAt() (uris, past []string) {
 	return uris, past
 }
 
-// pull asks the server for the diagnostics of each document, within the
-// settle bound. Such an answer is about the content last sent, which a
+// A reportFunc asks a server for the diagnostics of one document. full is
+// false when the answer gives nothing to hold on to.
+type reportFunc func(ctx context.Context, uri string) (items []rawDiagnostic, full bool, err error)
+
+// documentReport asks through textDocument/diagnostic.
+func (s *server) documentReport(sess session) reportFunc {
+	return func(ctx context.Context, uri string) ([]rawDiagnostic, bool, error) {
+		var report struct {
+			Kind  string          `json:"kind"`
+			Items []rawDiagnostic `json:"items"`
+		}
+		err := sess.conn.Call(ctx, "textDocument/diagnostic", map[string]any{
+			"textDocument": map[string]any{"uri": uri},
+		}, &report)
+		return report.Items, report.Kind == "full", err
+	}
+}
+
+// pull asks the server for the diagnostics of each document with report,
+// within bound. Such an answer is about the content last sent, which a
 // publish need not be: a server that publishes only what changed sends
 // nothing after an edit that leaves the diagnostics as they were. open
-// names the documents the server failed for, and those the settle bound or
+// names the documents the server failed for, and those bound or
 // the query's own left unasked or unanswered. An error is one that is
 // about more than the document: the server gave the question up, so it is
 // asked again, or it ended, or the caller stopped waiting. On the second
 // try, again, a document given up once more is only that one left open,
 // unless no document was answered: what is known of the others is not
 // thrown away for it.
-func (s *server) pull(ctx context.Context, sess session, uris []string, again bool) (got map[string]*published, open []string, err error) {
-	bctx, cancel := s.m.withBound(ctx, s.m.opts.SettleTimeout)
+func (s *server) pull(ctx context.Context, sess session, uris []string, again bool, bound time.Duration, report reportFunc) (got map[string]*published, open []string, err error) {
+	bctx, cancel := s.m.withBound(ctx, bound)
 	defer cancel()
 	got = map[string]*published{}
 	var gaveUp error
 	for i, u := range uris {
-		var report struct {
-			Kind  string          `json:"kind"`
-			Items []rawDiagnostic `json:"items"`
-		}
-		err := sess.conn.Call(bctx, "textDocument/diagnostic", map[string]any{
-			"textDocument": map[string]any{"uri": u},
-		}, &report)
+		found, full, err := report(bctx, u)
 		switch {
 		case superseded(err) && again:
 			gaveUp = err
@@ -356,10 +380,10 @@ func (s *server) pull(ctx context.Context, sess session, uris []string, again bo
 			return nil, nil, err
 		case err != nil: // this document's alone
 			open = append(open, u)
-		case report.Kind != "full": // nothing was given to hold on to
+		case !full: // nothing was given to hold on to
 			open = append(open, u)
 		default:
-			items, cut := s.bounded(report.Items)
+			items, cut := s.bounded(found)
 			got[u] = &published{items: items, cut: cut}
 		}
 	}

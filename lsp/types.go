@@ -75,6 +75,17 @@ type Pair struct {
 	// pull diagnostics, Diagnostics asks for them: such a server publishes
 	// only what changed, so no publish need follow an edit.
 	AwaitQuiescent bool `json:"awaitQuiescent,omitempty"`
+	// TSServer says that the server is typescript-language-server, and
+	// takes effect when it offers its typescript.tsserverRequest command.
+	// Through it Diagnostics asks TypeScript for the diagnostics of each
+	// file, since the published ones are not final; before references, a
+	// rename or a search of the workspace's symbols every tsconfig.json
+	// and jsconfig.json project under Dir is loaded, with the files none
+	// lists; after files change TypeScript reads them again; and an
+	// answer says in Message when it may be short, as with dependencies
+	// that are not installed. One query at a time is asked of such a
+	// server.
+	TSServer bool `json:"tsserver,omitempty"`
 	// InitializationOptions, when not empty, is sent as initialize's
 	// initializationOptions. It must be JSON.
 	InitializationOptions json.RawMessage `json:"initializationOptions,omitempty"`
