@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,6 +48,8 @@ func TestScanRustTests(t *testing.T) {
 		{"test imported from elsewhere", "use wasm_bindgen_test::wasm_bindgen_test as test;\n#[test] fn a() {}\n#[tokio::test] async fn b() {}\n", []string{"b"}, 1},
 		{"test imported in a list", "use helpers::{check, test};\n#[test] fn a() {}\n", nil, 1},
 		{"test imported from tokio", "use tokio::test;\n#[test] async fn a() {}\n", []string{"a"}, 0},
+		{"something else of tokio's called test", "use tokio::time::sleep as test;\n#[test] fn a() {}\n", nil, 1},
+		{"more attributes than are kept", "#[test]\n" + strings.Repeat("#[allow(x)]\n", maxRustAttrs) + "#[cfg(any())]\nfn a() {}\n#[test] fn b() {}\n", []string{"b"}, 1},
 		{"a module called test on a path", "use helpers::test::check;\n#[test] fn a() {}\n", []string{"a"}, 0},
 		{"modules in other files", "mod common;\n#[cfg(x)] mod other;\n#[test] fn a() {}\n", []string{"a"}, 0},
 	}
@@ -158,6 +161,12 @@ func TestParseCargoManifest(t *testing.T) {
 	}
 }
 
+// listRust lists a project's tests as Discover has it done.
+func listRust(fsys fs.FS, dir string) ([]Expected, []string, []string) {
+	found, _ := cargoDirs(fsys, dir)
+	return rustExpectedTests(fsys, dir, found)
+}
+
 func rustPackage(name, more string) string {
 	return "[package]\nname = \"" + name + "\"\n" + more
 }
@@ -193,17 +202,18 @@ func TestRustExpectedTests(t *testing.T) {
 		{
 			name: "a workspace",
 			files: map[string]string{
-				"Cargo.toml":  rustPackage("root", "[workspace]\nmembers = [\".\", \"./a\", \"crates/*\", \"x/y\", \"gone\"]\nexclude = [\"crates/out\"]\n"),
+				"Cargo.toml":  rustPackage("root", "[workspace]\nmembers = [\".\", \"./a\", \"crates/*\", \"x/y\", \"gone\", \"build/z\"]\nexclude = [\"crates/out\"]\n"),
 				"tests/it.rs": one, "a/Cargo.toml": rustPackage("a", ""), "a/tests/it.rs": one,
 				"crates/b/Cargo.toml": rustPackage("b", "workspace = \"../..\"\n"), "crates/b/tests/it.rs": one,
 				"crates/out/Cargo.toml": rustPackage("out", ""), "crates/out/tests/it.rs": one,
 				"crates/empty/README": "", "crates/.dot/Cargo.toml": rustPackage("dot", ""), "crates/target/Cargo.toml": rustPackage("target", ""),
+				"crates/.dot/tests/it.rs": one, "crates/target/tests/it.rs": one, "build/z/Cargo.toml": rustPackage("z", ""), "build/z/tests/it.rs": one,
 				"x/y/Cargo.toml": rustPackage("y", ""), "x/y/tests/it.rs": one,
 				"dep/Cargo.toml": rustPackage("dep", ""), "dep/tests/it.rs": one,
 			},
 			expect:    works("a::it", "b::it", "root::it", "y::it"),
 			manifests: []string{"a/Cargo.toml", "crates/b/Cargo.toml", "x/y/Cargo.toml"},
-			notes:     []string{`"gone" was not found`, "2 directories hold a Cargo.toml", "crates/out"},
+			notes:     []string{`"gone" was not found`, `"build/z" was not found`, "tests of 2 directories", "such as dep:"},
 		},
 		{
 			name: "a virtual workspace in a directory",
@@ -291,7 +301,12 @@ func TestRustExpectedTests(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			expect, manifests, notes := rustExpectedTests(mapTree(tt.files), tt.dir)
+			expect, manifests, notes := listRust(mapTree(tt.files), tt.dir)
+			// The build script beside each is TestRustManifestsAreShown's.
+			manifests = slices.DeleteFunc(manifests, func(m string) bool { return !strings.HasSuffix(m, "Cargo.toml") })
+			if len(manifests) == 0 {
+				manifests = nil
+			}
 			if fmt.Sprintf("%q", expect) != fmt.Sprintf("%q", tt.expect) {
 				t.Errorf("expect = %q\nwant %q", expect, tt.expect)
 			}
@@ -319,7 +334,7 @@ func TestRustExpectedTestsBounds(t *testing.T) {
 		fmt.Fprintf(&b, "#[test] fn t%d() {}\n", i)
 	}
 	files := map[string]string{"Cargo.toml": rustPackage("m", ""), "tests/big.rs": b.String()}
-	expect, _, notes := rustExpectedTests(mapTree(files), "")
+	expect, _, notes := listRust(mapTree(files), "")
 	if expect != nil || !strings.Contains(notes[0], "too many tests") {
 		t.Fatalf("expect = %v, notes = %q", len(expect), notes)
 	}
@@ -328,7 +343,7 @@ func TestRustExpectedTestsBounds(t *testing.T) {
 	for i := range maxTestFiles + 1 {
 		files[fmt.Sprintf("tests/f%d.rs", i)] = ""
 	}
-	expect, _, notes = rustExpectedTests(mapTree(files), "")
+	expect, _, notes = listRust(mapTree(files), "")
 	if expect != nil || !strings.Contains(notes[0], "too many test files") {
 		t.Fatalf("expect = %v, notes = %q", expect, notes)
 	}
@@ -337,7 +352,7 @@ func TestRustExpectedTestsBounds(t *testing.T) {
 	for i := range 3 * maxExpectNotes {
 		files[fmt.Sprintf("tests/bad%d.rs", i)] = "("
 	}
-	expect, _, notes = rustExpectedTests(mapTree(files), "")
+	expect, _, notes = listRust(mapTree(files), "")
 	if expect != nil || len(notes) > maxExpectNotes+2 {
 		t.Fatalf("expect = %v, %d notes", expect, len(notes))
 	}
@@ -348,6 +363,8 @@ func TestRustExpectedTestsFollowsNoLink(t *testing.T) {
 	for name, content := range map[string]string{
 		"Cargo.toml": rustPackage("m", "[workspace]\nmembers = [\"link\", \"*\"]\n"), "tests/a.rs": "#[test] fn a() {}\n",
 		"real/Cargo.toml": rustPackage("real", ""), "elsewhere.rs": "#[test] fn b() {}\n",
+		// Neither a manifest nor a main.rs that is a link is one.
+		"linked/src.rs": "", "tests/c/helper.rs": "",
 	} {
 		p := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -357,13 +374,16 @@ func TestRustExpectedTestsFollowsNoLink(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for link, target := range map[string]string{"link": "real", "tests/b.rs": "../elsewhere.rs"} {
+	for link, target := range map[string]string{
+		"link": "real", "tests/b.rs": "../elsewhere.rs",
+		"linked/Cargo.toml": "../real/Cargo.toml", "tests/c/main.rs": "../../elsewhere.rs",
+	} {
 		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	expect, manifests, notes := rustExpectedTests(os.DirFS(dir), "")
-	if len(expect) != 1 || expect[0].Package != "m::a" || !slices.Equal(manifests, []string{"real/Cargo.toml"}) {
+	expect, manifests, notes := listRust(os.DirFS(dir), "")
+	if len(expect) != 1 || expect[0].Package != "m::a" || !slices.Equal(manifests, []string{"real/Cargo.toml", "real/build.rs"}) {
 		t.Fatalf("expect = %v, manifests = %v, notes = %q", expect, manifests, notes)
 	}
 }
@@ -555,7 +575,7 @@ func FuzzParseCargoManifest(f *testing.F) {
 		}
 		// The lister takes any manifest without failing.
 		if err == nil {
-			rustExpectedTests(fstest.MapFS{"Cargo.toml": &fstest.MapFile{Data: data}}, "")
+			listRust(fstest.MapFS{"Cargo.toml": &fstest.MapFile{Data: data}}, "")
 		}
 	})
 }

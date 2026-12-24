@@ -28,6 +28,7 @@ type cargoManifest struct {
 	name         string
 	autotestsOff bool // autotests is given, and is not true
 
+	build            string // package.build, when it is a string
 	edition          string // package.edition, when it is a string
 	editionInherited bool   // edition.workspace = true
 	editionUnread    bool
@@ -169,6 +170,8 @@ func (m *cargoManifest) set(key []string, v tomlValue) {
 		if v.isString {
 			m.name = v.str
 		}
+	case "package.build":
+		m.build = v.str
 	case "package.autotests":
 		m.autotestsOff = !v.isTrue
 	case "package.edition":

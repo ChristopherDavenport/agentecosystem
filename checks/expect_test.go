@@ -266,10 +266,10 @@ func TestGoExtrasRemoveManifestsAndEnv(t *testing.T) {
 		dir    string
 		remove []string
 	}{
-		{"all absent", []string{"go.mod"}, "", []string{"go.work", "go.work.sum", "vendor/**"}},
-		{"go.work present", []string{"go.mod", "go.work"}, "", []string{"go.work.sum", "vendor/**"}},
+		{"all absent", []string{"go.mod"}, "", []string{"go.work", "go.work.sum", "vendor", "vendor/**"}},
+		{"go.work present", []string{"go.mod", "go.work"}, "", []string{"go.work.sum", "vendor", "vendor/**"}},
 		{"vendor present", []string{"go.mod", "vendor/modules.txt"}, "", []string{"go.work", "go.work.sum"}},
-		{"in a directory", []string{"svc/go.mod"}, "svc", []string{"go.work", "go.work.sum", "svc/vendor/**"}},
+		{"in a directory", []string{"svc/go.mod"}, "svc", []string{"go.work", "go.work.sum", "svc/vendor", "svc/vendor/**"}},
 		{"all present", []string{"go.mod", "go.work", "go.work.sum", "vendor/x"}, "", nil},
 	}
 	for _, tt := range tests {

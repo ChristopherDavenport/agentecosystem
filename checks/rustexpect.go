@@ -18,8 +18,9 @@ import (
 // sure is left out.
 
 const (
-	maxMemberDepth   = 16  // directories below the project
-	maxMemberPattern = 512 // bytes of one member pattern
+	maxMemberDepth    = 16  // directories below the project
+	maxMemberPattern  = 512 // bytes of one member pattern
+	maxShownManifests = 500 // Cargo.toml files of a project listed as manifests
 )
 
 const rustUnitNote = "Rust's unit tests inside source files are not restored and not expected: they sit in files the run takes as they are now"
@@ -38,6 +39,8 @@ type rustListing struct {
 	dropped int
 	sample  string // a test left out, with its file
 	outside string // a module in another file, with the file it is in
+
+	shown []string // files whose change must be shown
 
 	declared      int    // test targets left out as [[test]] declares them
 	declaredFirst string // one of them
@@ -113,10 +116,10 @@ func (l *rustListing) manifest(d string) (cargoManifest, error) {
 // rustExpectedTests lists the tests of the integration test targets of a
 // Rust project: its own package and the members of its workspace. Each
 // Expected.Package is "<package>::<target>", as the cargo-test reader names
-// a binary. It also returns the members' manifests, whose change decides
-// what is run. When nothing is expected, the first note says the guard is
-// off.
-func rustExpectedTests(fsys fs.FS, dir string) (expect []Expected, manifests, notes []string) {
+// a binary. found are the directories of cargoDirs. It also returns the
+// files the manifests name whose change must be shown. When nothing is
+// expected, the first note says the guard is off.
+func rustExpectedTests(fsys fs.FS, dir string, found []string) (expect []Expected, manifests, notes []string) {
 	l := &rustListing{fsys: fsys, dir: dir, listed: map[string][]fs.DirEntry{}, tests: map[string]map[string]bool{}}
 	off := func(why string) []string {
 		return append([]string{"the guard that the person's tests ran is off: " + why, rustUnitNote}, l.left...)
@@ -132,6 +135,7 @@ func rustExpectedTests(fsys fs.FS, dir string) (expect []Expected, manifests, no
 	}
 	if isPackage {
 		l.pkg(dir, root)
+		l.built(dir, root)
 	}
 	known := map[string]bool{dir: true}
 	if root.workspaceUnread {
@@ -139,18 +143,20 @@ func rustExpectedTests(fsys fs.FS, dir string) (expect []Expected, manifests, no
 	}
 	for _, m := range l.members(root) {
 		known[m] = true
-		manifests = append(manifests, path.Join(m, "Cargo.toml"))
+		l.shown = append(l.shown, path.Join(m, "Cargo.toml"), path.Join(m, "build.rs"))
 		man, err := l.manifest(m)
 		if err != nil {
 			l.note("the package in %s is left out: its Cargo.toml cannot be read: %v", m, err)
 			continue
 		}
 		l.pkg(m, man)
+		l.built(m, man)
 	}
+	manifests = l.shown
 	if l.stop != "" {
 		return nil, manifests, off(l.stop)
 	}
-	l.nested(known)
+	l.nested(found, known)
 
 	for id, set := range l.tests {
 		e := Expected{Package: id}
@@ -386,6 +392,7 @@ func (l *rustListing) members(root cargoManifest) []string {
 	for _, pattern := range root.members {
 		clean, why := memberPattern(pattern)
 		if why != "" {
+			l.beyond(pattern)
 			l.note("the workspace member %q is left out: %s", pattern, why)
 			continue
 		}
@@ -432,32 +439,86 @@ func (l *rustListing) members(root cargoManifest) []string {
 	return out
 }
 
-// nested notes the directories that hold a Cargo.toml and are no package
-// the lister read: a path dependency, an excluded crate, a project of its
-// own. Running short of the bounds here says nothing about the list.
-func (l *rustListing) nested(known map[string]bool) {
-	count, first := 0, ""
-	var search func(d string, depth int)
-	search = func(d string, depth int) {
-		for _, e := range l.list(d) {
-			n := e.Name()
-			if !e.IsDir() || skippedDir(n) || n == "tests" || n == "testdata" {
-				continue
-			}
-			sub := path.Join(d, n)
-			if !known[sub] && l.isFile(sub, "Cargo.toml") {
-				if count++; first == "" {
-					first = sub
+// cargoDirs are the directories of a project that hold a Cargo.toml, the
+// project's own and the nearest to it first, at most maxShownManifests. cut
+// says that there may be more.
+func cargoDirs(fsys fs.FS, dir string) (found []string, cut bool) {
+	queue := []string{dir}
+	entries := 0
+	for i := 0; i < len(queue); i++ {
+		if i >= maxScanDirs {
+			return found, true
+		}
+		d, name := queue[i], queue[i]
+		if name == "" {
+			name = "."
+		}
+		list, short, err := walk.ReadEntries(fsys, name, maxScanEntries-entries)
+		entries += len(list)
+		cut = cut || short
+		if err != nil {
+			cut = true
+			continue
+		}
+		for _, e := range list {
+			switch n := e.Name(); {
+			case e.IsDir():
+				// What is under these is not the project's source.
+				if n != ".git" && n != "target" && n != "node_modules" {
+					queue = append(queue, path.Join(d, n))
 				}
-			}
-			if depth < maxMemberDepth && l.stop == "" {
-				search(sub, depth+1)
+			case n == "Cargo.toml":
+				if len(found) >= maxShownManifests {
+					return found, true
+				}
+				found = append(found, d)
 			}
 		}
 	}
-	search(l.dir, 1)
-	if count > 0 {
-		l.note("%d directories hold a Cargo.toml that no member pattern takes in, such as %s: their tests are not expected", count, first)
+	return found, cut
+}
+
+// nested notes the directories that hold a Cargo.toml and are no package
+// the lister read. A test's fixtures and vendored crates are not counted.
+func (l *rustListing) nested(found []string, known map[string]bool) {
+	count, first := 0, ""
+	for _, d := range found {
+		rel := strings.TrimPrefix(strings.TrimPrefix(d, l.dir), "/")
+		if known[d] || slices.ContainsFunc(strings.Split(rel, "/"), func(n string) bool {
+			return rel != "" && (skippedDir(n) || n == "tests" || n == "testdata")
+		}) {
+			continue
+		}
+		if count++; first == "" {
+			first = d
+		}
 	}
-	l.stop = ""
+	if count > 0 {
+		l.note("the tests of %d directories that hold a Cargo.toml are not expected, such as %s: no member pattern takes them in (a path dependency, which cargo may test all the same, an excluded crate or a project of its own)", count, first)
+	}
+}
+
+// built adds the build script a manifest names, when it is in the tree.
+func (l *rustListing) built(d string, m cargoManifest) {
+	if m.build == "" {
+		return
+	}
+	if p := path.Join(d, m.build); p != ".." && !strings.HasPrefix(p, "../") {
+		l.shown = append(l.shown, p)
+	}
+}
+
+// beyond adds the manifest and build script of a member that is named
+// beyond the project's directory, and is in the tree.
+func (l *rustListing) beyond(pattern string) {
+	d := path.Join(l.dir, pattern)
+	if strings.HasPrefix(pattern, "/") || strings.ContainsAny(pattern, "*?[") || d == ".." || strings.HasPrefix(d, "../") {
+		return
+	}
+	if d == "." {
+		d = ""
+	}
+	if _, err := fs.Stat(l.fsys, path.Join(d, "Cargo.toml")); err == nil {
+		l.shown = append(l.shown, path.Join(d, "Cargo.toml"), path.Join(d, "build.rs"))
+	}
 }

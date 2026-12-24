@@ -364,7 +364,7 @@ func (p *rustParser) items(i, end, depth int, prefix string, dead bool) {
 			case p.is(i+2, end, '{'):
 				close := int(p.toks[i+2].match)
 				if depth < maxRustDepth && len(prefix)+len(name) <= maxRustTestName {
-					p.items(i+3, close, depth+1, prefix+name+"::", dead || len(attrs) > 0 || many)
+					p.items(i+3, close, depth+1, prefix+name+"::", dead || len(attrs) > 0)
 				} else {
 					p.drop(name)
 				}
