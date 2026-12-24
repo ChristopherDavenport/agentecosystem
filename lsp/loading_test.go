@@ -57,6 +57,16 @@ func newLoadingEnv(t *testing.T, opts Options, configure func(ws *fakeWS, f *fak
 	return e
 }
 
+// pass makes the bound of a running query pass.
+func (e *loadingEnv) pass() {
+	e.t.Helper()
+	select {
+	case e.expire <- time.Time{}:
+	case <-time.After(testWait):
+		e.t.Fatal("no query has a bound that can pass")
+	}
+}
+
 // start starts the server and returns it, having said nothing yet.
 func (e *loadingEnv) start() *fakeServer {
 	e.t.Helper()
@@ -165,7 +175,7 @@ func TestLoadingBoundPasses(t *testing.T) {
 			if st := e.m.Status()[0]; st.State != StateReady {
 				t.Fatalf("status = %+v", st)
 			}
-			e.expire <- time.Time{}
+			e.pass()
 			res := got(t, ch)
 			wantUnanswered(t, res, tt.words)
 			if res.State != StateReady || res.Server.State != StateReady || res.Server.Starts != 1 {
@@ -264,6 +274,8 @@ func TestLoadingHealth(t *testing.T) {
 		{name: "a warning is not said beside an answer that holds something", health: "warning", message: "proc macros are off"},
 		{name: "error", health: "error", message: "cargo metadata failed", want: "reports an error, so the answer may be incomplete: cargo metadata failed"},
 		{name: "a long error is clipped", health: "error", message: strings.Repeat("x", 100), want: ": " + strings.Repeat("x", 40) + "..."},
+		{name: "an error is said on one line", health: "error", message: "no:\n\n  metadata", want: ": no: metadata"},
+		{name: "an error with no text", health: "error", want: "so the answer may be incomplete"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -284,7 +296,7 @@ func TestLoadingHealth(t *testing.T) {
 func TestLoadingWarning(t *testing.T) {
 	const warned = "loaded the project with a warning, so problems may be missed and symbols may not be found: "
 	long := "no crate\nsearched:\n\n  " + strings.Repeat("x", 500)
-	clipped := ("no crate searched: " + strings.Repeat("x", 500))[:maxWarningBytes] + "..."
+	clipped := ("no crate searched: " + strings.Repeat("x", 500))[:maxNoteBytes] + "..."
 	where := map[string]any{"start": map[string]any{"line": 2, "character": 5}, "end": map[string]any{"line": 2, "character": 6}}
 	symbol := func(uri string) []any {
 		return []any{map[string]any{"name": "A", "kind": 12, "range": where, "location": map[string]any{"uri": uri, "range": where}}}
@@ -576,6 +588,7 @@ func TestPullDiagnostics(t *testing.T) {
 		settled   bool
 		messages  []string
 		unsettled int
+		second    bool // whether a second document is open
 	}{
 		{name: "one file", file: "a.go", answered: true, settled: true, messages: []string{"bad"},
 			answer: func(*fakeServer, int) (any, error) { return full("bad"), nil }},
@@ -601,6 +614,17 @@ func TestPullDiagnostics(t *testing.T) {
 			}},
 		{name: "cancelled twice", file: "a.go",
 			answer: func(*fakeServer, int) (any, error) { return nil, gone }},
+		{name: "an error is the document's alone", file: "a.go", answered: true, unsettled: 1,
+			answer: func(*fakeServer, int) (any, error) {
+				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "boom"}
+			}},
+		{name: "one document fails and the next is asked", answered: true, unsettled: 1, messages: []string{"bad"}, second: true,
+			answer: func(_ *fakeServer, call int) (any, error) {
+				if call == 0 {
+					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "boom"}
+				}
+				return full("bad"), nil
+			}},
 		{name: "an answer with nothing in it", file: "a.go", answered: true, unsettled: 1,
 			answer: func(*fakeServer, int) (any, error) { return map[string]any{"kind": "unchanged"}, nil }},
 	}
@@ -611,6 +635,11 @@ func TestPullDiagnostics(t *testing.T) {
 			e.say(true, "ok", "")
 			// One document is open for the query with no file.
 			wantAnswer(t, got(t, e.define(tctx(t))))
+			if tt.second {
+				if r, err := e.m.Hover(tctx(t), Position{File: "b.go", Line: 3, Column: 6}); err != nil {
+					t.Fatalf("hover = %+v, %v", r, err)
+				}
+			}
 			res, err := e.m.Diagnostics(tctx(t), tt.file)
 			if err != nil || res.Answered != tt.answered || res.Settled != tt.settled || len(res.Unsettled) != tt.unsettled {
 				t.Fatalf("res = %+v, %v", res, err)
@@ -638,7 +667,7 @@ func TestPullDiagnosticsUnanswered(t *testing.T) {
 			ch <- res
 		}()
 		eventually(t, "didOpen", func() bool { return len(f.calls("textDocument/didOpen")) == 1 })
-		e.expire <- time.Time{}
+		e.pass()
 		res := <-ch
 		if res.Answered || res.Settled || !strings.Contains(res.Message, "still loading") || len(f.calls("textDocument/diagnostic")) != 0 {
 			t.Fatalf("res = %+v", res)
@@ -703,5 +732,141 @@ func TestPairCarriesLoadingFields(t *testing.T) {
 	p.InitializationOptions = json.RawMessage("{")
 	if _, err := NewManager(ws, []Pair{p}, Options{}); err == nil {
 		t.Fatal("options that are not JSON were accepted")
+	}
+}
+
+// The query's own bound running out while documents are asked about leaves
+// them unsettled, as the settle bound does.
+func TestPullDiagnosticsQueryBoundPasses(t *testing.T) {
+	release := make(chan struct{})
+	e := newLoadingEnv(t, Options{SettleTimeout: time.Minute}, pulling(func(*fakeServer, int) (any, error) {
+		<-release
+		return full(), nil
+	}))
+	t.Cleanup(func() { close(release) })
+	f := e.start()
+	e.say(true, "ok", "")
+	ch := make(chan DiagnosticsResult, 1)
+	ctx := tctx(t)
+	go func() {
+		res, _ := e.m.Diagnostics(ctx, "a.go")
+		ch <- res
+	}()
+	eventually(t, "the pull", func() bool { return len(f.calls("textDocument/diagnostic")) == 1 })
+	e.pass()
+	if res := <-ch; !res.Answered || res.Settled || len(res.Unsettled) != 1 || res.Unsettled[0].File != "a.go" {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func TestPullDiagnosticsNothingOpen(t *testing.T) {
+	e := newLoadingEnv(t, Options{}, pulling(func(*fakeServer, int) (any, error) { return full(), nil }))
+	e.start()
+	e.say(true, "ok", "")
+	res, err := e.m.Diagnostics(tctx(t), "")
+	if err != nil || !res.Answered || !strings.Contains(res.Message, "looked at no file") {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	// With one open there is nothing to say.
+	wantAnswer(t, got(t, e.define(tctx(t))))
+	res, err = e.m.Diagnostics(tctx(t), "")
+	if err != nil || !res.Answered || res.Message != "" {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+}
+
+func TestStillLoadingSaysWhy(t *testing.T) {
+	const loading = "is still loading the project; ask again"
+	tests := []struct{ name, health, message, want string }{
+		{"ok", "ok", "indexing", loading},
+		{"warning", "warning", "a crate\nis missing", loading + ". It says: a crate is missing"},
+		{"error", "error", strings.Repeat("x", 500), loading + ". It says: " + strings.Repeat("x", maxNoteBytes) + "..."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newLoadingEnv(t, Options{}, nil)
+			e.start()
+			e.say(false, tt.health, tt.message)
+			ch := e.define(tctx(t))
+			e.waiting(ch)
+			e.pass()
+			if res := got(t, ch); res.Answered || !strings.HasSuffix(res.Message, tt.want) {
+				t.Fatalf("message = %q", res.Message)
+			}
+		})
+	}
+}
+
+// The second try waits for the loading that spoiled the first to end.
+func TestLoadingSecondTryWaits(t *testing.T) {
+	var n atomic.Int32
+	release := make(chan struct{})
+	e := newLoadingEnv(t, Options{}, func(ws *fakeWS, f *fakeServer) {
+		f.on("textDocument/definition", func(context.Context, jsonRaw) (any, error) {
+			if n.Add(1) == 1 {
+				f.status(false, "ok", "")
+				go func() {
+					<-release
+					f.status(true, "ok", "")
+				}()
+			}
+			return loc(ws.uri("b.go"), 2, 5, 6), nil
+		})
+	})
+	e.start()
+	e.say(true, "ok", "")
+	ch := e.define(tctx(t))
+	eventually(t, "the first try", func() bool { return n.Load() == 1 })
+	select {
+	case a := <-ch:
+		t.Fatalf("the query did not wait: %+v", a.res)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if n.Load() != 1 {
+		t.Fatalf("asked %d times while loading", n.Load())
+	}
+	close(release)
+	wantAnswer(t, got(t, ch))
+}
+
+// What the first try noted on the answer is not left on the second's.
+func TestLoadingSecondTryStartsAfresh(t *testing.T) {
+	var n atomic.Int32
+	e := newLoadingEnv(t, Options{MaxLocations: 1}, func(ws *fakeWS, f *fakeServer) {
+		f.on("textDocument/definition", func(context.Context, jsonRaw) (any, error) {
+			one := loc(ws.uri("b.go"), 2, 5, 6)
+			if n.Add(1) > 1 {
+				return one, nil
+			}
+			f.status(false, "ok", "")
+			f.status(true, "ok", "")
+			return []any{one, one, one}, nil
+		})
+	})
+	e.start()
+	e.say(true, "ok", "")
+	res := got(t, e.define(tctx(t)))
+	wantAnswer(t, res)
+	if res.Truncated || res.More != 0 || n.Load() != 2 {
+		t.Fatalf("res = %+v after %d calls", res, n.Load())
+	}
+}
+
+// Diagnostics of a try that did not stand are not given when the next try
+// fails.
+func TestPullDiagnosticsUnansweredPartDropped(t *testing.T) {
+	e := newLoadingEnv(t, Options{}, pulling(func(f *fakeServer, call int) (any, error) {
+		if call == 0 {
+			f.status(false, "ok", "")
+			f.status(true, "ok", "")
+			return full("stale"), nil
+		}
+		return nil, &jsonrpc.Error{Code: codeContentModified, Message: "content modified"}
+	}))
+	e.start()
+	e.say(true, "ok", "")
+	res, err := e.m.Diagnostics(tctx(t), "a.go")
+	if err != nil || res.Answered || res.Settled || len(res.Diagnostics) != 0 || res.Total != 0 {
+		t.Fatalf("res = %+v, %v", res, err)
 	}
 }

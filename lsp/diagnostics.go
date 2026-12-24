@@ -3,8 +3,11 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
+
+	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
 
 // A Diagnostic is one problem a server reports in a file.
@@ -109,11 +112,12 @@ type serverDiagnostics struct {
 // and a nil error; see Meta.
 func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResult, error) {
 	res := DiagnosticsResult{Diagnostics: []Diagnostic{}}
-	var parts []serverDiagnostics
-	// collect leaves what it gathered in part, since a query's body may
-	// run twice and only an answered run's part counts.
-	var part serverDiagnostics
-	collect := func(ctx context.Context, q *asked, only string) error {
+	// What each server gave, by its place: servers may be asked at the
+	// same time.
+	parts := make([]*serverDiagnostics, len(m.servers))
+	// collect writes to part when it succeeds. A query's body may run
+	// twice, so what is there counts only if the query was answered.
+	collect := func(ctx context.Context, q *asked, only string, part *serverDiagnostics) error {
 		uris := q.s.syncedDocs()
 		if only != "" {
 			uris = []string{fileURI(q.s.absPath(only))}
@@ -125,29 +129,35 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 			if pulled, open, err = q.s.pull(ctx, q.sess, uris); err != nil {
 				return err
 			}
+			if len(uris) == 0 {
+				q.meta.Message = beside(q.meta.Message, q.s.describe()+" looked at no file: with no file named, only files that earlier queries named are looked at")
+			}
 		} else {
 			open = q.s.waitSettled(ctx, q.sess, uris)
 		}
-		part = q.s.gather(only, open, pulled)
+		*part = q.s.gather(only, open, pulled)
 		q.doubtful = true // whatever it holds, problems may be missing
 		return nil
 	}
-	one := func(only string) func(ctx context.Context, q *asked) error {
-		return func(ctx context.Context, q *asked) error { return collect(ctx, q, only) }
-	}
-	keep := func(meta Meta, err error) (Meta, error) {
+	run := func(i int, only string, ask func(fn func(context.Context, *asked) error) (Meta, error)) (Meta, error) {
+		var part serverDiagnostics
+		meta, err := ask(func(ctx context.Context, q *asked) error { return collect(ctx, q, only, &part) })
 		if meta.Answered {
-			parts = append(parts, part)
+			parts[i] = &part
 		}
 		return meta, err
 	}
 	var meta Meta
 	var err error
 	if file != "" {
-		meta, err = keep(m.ask(ctx, file, one(file)))
+		meta, err = run(0, file, func(fn func(context.Context, *asked) error) (Meta, error) {
+			return m.ask(ctx, file, fn)
+		})
 	} else {
-		meta, err = m.acrossReady(ctx, func(s *server) (Meta, error) {
-			return keep(m.askServer(ctx, s, "", one("")))
+		meta, err = m.acrossReady(ctx, func(i int, s *server, noWait bool) (Meta, error) {
+			return run(i, "", func(fn func(context.Context, *asked) error) (Meta, error) {
+				return m.askServer(ctx, s, "", noWait, fn)
+			})
 		})
 	}
 	res.Meta = meta
@@ -157,6 +167,9 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 	var all []Diagnostic
 	var ranks []int
 	for _, p := range parts {
+		if p == nil {
+			continue
+		}
 		all = append(all, p.list...)
 		ranks = append(ranks, p.ranks...)
 		res.Total += p.total
@@ -217,7 +230,10 @@ func (s *server) syncedDocs() []string {
 // settle bound. Such an answer is about the content last sent, which a
 // publish need not be: a server that publishes only what changed sends
 // nothing after an edit that leaves the diagnostics as they were. open
-// names the documents the bound left unasked or unanswered.
+// names the documents the server failed for, and those the settle bound or
+// the query's own left unasked or unanswered. An error is one that is
+// about more than the document: the server gave the question up, so it is
+// asked again, or it ended, or the caller stopped waiting.
 func (s *server) pull(ctx context.Context, sess session, uris []string) (got map[string]*published, open []string, err error) {
 	bctx, cancel := s.m.withBound(ctx, s.m.opts.SettleTimeout)
 	defer cancel()
@@ -231,10 +247,14 @@ func (s *server) pull(ctx context.Context, sess session, uris []string) (got map
 			"textDocument": map[string]any{"uri": u},
 		}, &report)
 		switch {
-		case err != nil && ctx.Err() == nil && timedOut(bctx):
-			return got, append(open, uris[i:]...), nil
-		case err != nil:
+		case superseded(err) || errors.Is(err, jsonrpc.ErrEnded):
 			return nil, nil, err
+		case err != nil && timedOut(bctx): // its cause is the caller's when the caller ended it
+			return got, append(open, uris[i:]...), nil
+		case err != nil && ctx.Err() != nil:
+			return nil, nil, err
+		case err != nil: // this document's alone
+			open = append(open, u)
 		case report.Kind != "full": // nothing was given to hold on to
 			open = append(open, u)
 		default:

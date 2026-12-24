@@ -41,11 +41,12 @@ func (m *Manager) ask(ctx context.Context, file string, fn func(ctx context.Cont
 			Pairs:   m.Status(),
 		}, nil
 	}
-	return m.askServer(ctx, s, name, fn)
+	return m.askServer(ctx, s, name, false, fn)
 }
 
-// askServer runs a query against one server. file may be empty.
-func (m *Manager) askServer(ctx context.Context, s *server, file string, fn func(ctx context.Context, q *asked) error) (Meta, error) {
+// askServer runs a query against one server. file may be empty. With
+// noWait a server that is loading is not waited for.
+func (m *Manager) askServer(ctx context.Context, s *server, file string, noWait bool, fn func(ctx context.Context, q *asked) error) (Meta, error) {
 	meta := Meta{}
 	finish := func() Meta {
 		st := s.status()
@@ -81,7 +82,7 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, fn func
 	}
 	caution := ""
 	if err == nil {
-		caution, err = s.consult(qctx, sess, &meta, fn)
+		caution, err = s.consult(qctx, sess, &meta, noWait, fn)
 	}
 	if err == nil {
 		meta.Answered = true

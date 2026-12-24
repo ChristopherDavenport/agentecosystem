@@ -24,9 +24,18 @@ const (
 	codeServerCancelled = -32802
 )
 
-// maxWarningBytes clips the server's warning where it is said beside an
+// maxNoteBytes clips the server's message where it is said beside an
 // answer: it is said again on each, so it is kept to its gist.
-const maxWarningBytes = 400
+const maxNoteBytes = 400
+
+// gist puts a server's message on one line and clips it.
+func gist(msg string) string {
+	msg = strings.Join(strings.Fields(msg), " ")
+	if short, cut := clipBytes(msg, maxNoteBytes); cut {
+		return short + "..."
+	}
+	return msg
+}
 
 // errStopped ends a wait when the manager ends the server.
 var errStopped = errors.New("lsp: the server was stopped")
@@ -106,22 +115,33 @@ func (l *loading) pullsDiagnostics() bool {
 // The server's text is passed on and not read.
 func (s *server) caution(l *loading, doubtful bool) string {
 	l.mu.Lock()
-	health, msg := l.health, l.message
+	health, msg := l.health, gist(l.message)
 	l.mu.Unlock()
 	switch {
 	case health == "error":
-		return fmt.Sprintf("%s reports an error, so the answer may be incomplete: %s", s.describe(), msg)
-	case health == "warning" && doubtful:
-		msg = strings.Join(strings.Fields(msg), " ")
-		if msg == "" {
-			return ""
+		note := s.describe() + " reports an error, so the answer may be incomplete"
+		if msg != "" {
+			note += ": " + msg
 		}
-		if short, cut := clipBytes(msg, maxWarningBytes); cut {
-			msg = short + "..."
-		}
+		return note
+	case health == "warning" && doubtful && msg != "":
 		return fmt.Sprintf("%s loaded the project with a warning, so problems may be missed and symbols may not be found: %s", s.describe(), msg)
 	}
 	return ""
+}
+
+// isLoading says whether the server is one that loads after it starts and
+// has not said that it is done.
+func (s *server) isLoading() bool {
+	s.mu.Lock()
+	l := s.load
+	s.mu.Unlock()
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.quiescent
 }
 
 // refused says whether err is the server declining the question, rather
@@ -134,10 +154,10 @@ func refused(err error) bool {
 
 // await waits until the server says it is not loading, and returns how
 // often it had said it was, as of that moment: a later count means it
-// began again. It returns a *notAnswered when ctx's bound passes first, the context's error when the
-// caller ended it, and another error when the server ended. It holds no
-// lock while it waits.
-func (s *server) await(ctx context.Context, sess session) (reloads int, err error) {
+// began again. It returns a *notAnswered when ctx's bound passes first, or
+// at once with noWait, the context's error when the caller ended it, and
+// another error when the server ended. It holds no lock while it waits.
+func (s *server) await(ctx context.Context, sess session, noWait bool) (reloads int, err error) {
 	l := sess.load
 	for {
 		l.mu.Lock()
@@ -146,6 +166,9 @@ func (s *server) await(ctx context.Context, sess session) (reloads int, err erro
 		l.mu.Unlock()
 		if quiescent {
 			return reloads, nil
+		}
+		if noWait {
+			return 0, s.stillLoading(l)
 		}
 		select {
 		case <-changed:
@@ -162,18 +185,22 @@ func (s *server) await(ctx context.Context, sess session) (reloads int, err erro
 	}
 }
 
-// stillLoading says why a query was not asked: the server is loading, or
-// has never said anything about it, as a command that does not know the
-// notification never will.
+// stillLoading says why a query was not asked: the server is loading, with
+// what it says is wrong if its health is not "ok", so that one stuck there
+// says why; or it has never said anything about it, as a command that does
+// not know the notification never will.
 func (s *server) stillLoading(l *loading) error {
 	l.mu.Lock()
-	heard := l.heard
+	heard, health, said := l.heard, l.health, gist(l.message)
 	l.mu.Unlock()
-	msg := "%s is still loading the project; ask again"
-	if !heard {
-		msg = "%s has not said that it loaded the project (it sent no experimental/serverStatus); ask again, and if it never sends that, its pair must not have AwaitQuiescent"
+	msg := s.describe() + " is still loading the project; ask again"
+	switch {
+	case !heard:
+		msg = s.describe() + " has not said that it loaded the project (it sent no experimental/serverStatus); ask again, and if it never sends that, its pair must not have AwaitQuiescent"
+	case health != "ok" && said != "":
+		msg += ". It says: " + said
 	}
-	return &notAnswered{state: StateReady, msg: fmt.Sprintf(msg, s.describe())}
+	return &notAnswered{state: StateReady, msg: msg}
 }
 
 func superseded(err error) bool {
@@ -191,8 +218,9 @@ func superseded(err error) bool {
 // run twice and must start its result afresh each time.
 //
 // caution is what is to be said beside the answer, or the refusal, about
-// the server's health.
-func (s *server) consult(ctx context.Context, sess session, meta *Meta, fn func(ctx context.Context, q *asked) error) (caution string, err error) {
+// the server's health. With noWait a server that is loading is not waited
+// for.
+func (s *server) consult(ctx context.Context, sess session, meta *Meta, noWait bool, fn func(ctx context.Context, q *asked) error) (caution string, err error) {
 	q := &asked{s: s, sess: sess, meta: meta}
 	l := sess.load
 	if l == nil {
@@ -200,7 +228,7 @@ func (s *server) consult(ctx context.Context, sess session, meta *Meta, fn func(
 	}
 	before := *meta
 	for again := false; ; again = true {
-		reloads, err := s.await(ctx, sess)
+		reloads, err := s.await(ctx, sess, noWait)
 		if err != nil {
 			return "", err
 		}

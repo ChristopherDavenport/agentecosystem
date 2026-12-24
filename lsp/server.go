@@ -512,16 +512,13 @@ func (s *server) stopWith(onlyIdle bool, forPair string) bool {
 	if s.state == StateStarting {
 		close(s.ready)
 	}
-	conn, proc, cancel, load := s.conn, s.proc, s.cancel, s.load
+	conn, proc, cancel := s.conn, s.proc, s.cancel
 	s.state = StateOff
 	s.gen++
 	s.failure = ""
 	s.conn, s.proc, s.cancel, s.load = nil, nil, nil, nil
 	s.mu.Unlock()
-	if load != nil {
-		load.end()
-	}
-	if conn != nil {
+	if conn != nil { // which also ends the waits for it to load
 		conn.Close()
 	}
 	if cancel != nil {
