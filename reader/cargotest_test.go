@@ -3,6 +3,7 @@ package reader
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"slices"
@@ -102,6 +103,9 @@ func TestCargoTestRecorded(t *testing.T) {
 			outputHas: map[string]string{"m|tests::does_not_panic": "did not panic"},
 		}},
 		{"child", cargoWant{passed: 2, ran: []string{"m::plain|starts|pass", "m::words|starts_too|pass"}}},
+		{"nested", cargoWant{passed: 1, ran: []string{"m::again|runs_itself|pass"}}},
+		// The FAILED lines were a child's: the result says none failed.
+		{"lone", cargoWant{passed: 1, unparsed: 3, ran: []string{"m::lone|says_it_failed|pass"}}},
 		{"workspace", workspaceWant("my-a::it", "my-b::it", "root-pkg", "root-pkg::it")},
 		// Without cargo's messages the paths cargo prints name the
 		// binaries, which two packages may share.
@@ -459,5 +463,134 @@ func TestGluedResultCostsTheLengthOfTheLine(t *testing.T) {
 		if d := time.Since(start); d > 5*time.Second {
 			t.Errorf("%.40q took %v", line, d)
 		}
+	}
+}
+
+func TestCargoTestRunsAndLinesATestPrinted(t *testing.T) {
+	messages := artifact("pkg", "lib", "a", "a-1111") + artifact("pkg", "test", "b", "b-2222") + builtTwo
+	result := func(passed, failed int) string {
+		status := "ok"
+		if failed > 0 {
+			status = "FAILED"
+		}
+		return fmt.Sprintf("test result: %s. %d passed; %d failed; 0 ignored; 0 measured; 0 filtered out;\n", status, passed, failed)
+	}
+	const ended = "pkg|"
+	early := cargoWant{failed: 1, failures: []string{ended}}
+	child := "\nrunning 1 test\ntest inner ... FAILED\nfailures:\n\nfailures:\n    inner\n\n" + result(0, 1)
+	tests := []struct {
+		name string
+		in   string
+		want cargoWant
+	}{
+		{"a child's run", headerA + "\nrunning 1 test\n" + child + "test one ... ok\n" + result(1, 0),
+			cargoWant{passed: 1, ran: []string{"pkg|one|pass"}}},
+		{"a child's run in an open test", headerA + "\nrunning 1 test\ntest one ... \n" + child + "ok\n" + result(1, 0),
+			cargoWant{passed: 1, ran: []string{"pkg|one|pass"}}},
+		{"runs inside runs", headerA + "\nrunning 1 test\n\nrunning 2 tests\n\nrunning 0 tests\n" + result(0, 0) + result(2, 0) + "test one ... ok\n" + result(1, 0),
+			cargoWant{passed: 1, ran: []string{"pkg|one|pass"}}},
+		// Whatever comes of a run being read past, a binary with no result
+		// of its own ended early.
+		{"the output ends in one", headerA + "\nrunning 1 test\n\nrunning 1 test\ntest inner ... ok\n", early},
+		{"the next header comes in one", headerA + "\nrunning 1 test\n\nrunning 1 test\n" + headerB + "test two ... ok\n" + result(1, 0), early},
+		// The binaries after one are still counted.
+		{"a header in a run that never ends", headerA + "\nrunning 1 test\n\nrunning 5 tests\n" + headerB + "\nrunning 1 test\ntest two ... ok\n" + result(1, 0),
+			cargoWant{passed: 1, failed: 1, failures: []string{ended}, ran: []string{"pkg::b|two|pass"}}},
+		{"cargo's error line, then the next binary before its header", headerA + "\nrunning 1 test\nerror: test failed, to rerun pass `--lib`\n\nrunning 1 test\n" + headerB + "test two ... ok\n" + result(1, 0),
+			cargoWant{passed: 1, failed: 1, failures: []string{ended}, ran: []string{"pkg::b|two|pass"}}},
+		// The process exits, and the next binary's header is late: its run
+		// is read as one the test started.
+		{"an exit and a late header", headerA + "\nrunning 1 test\n\nrunning 1 test\ntest two ... ok\n" + result(1, 0) + headerB, early},
+		{"an exit and two late headers", headerA + "\nrunning 1 test\n\nrunning 1 test\ntest two ... ok\n" + result(1, 0) + "\nrunning 1 test\ntest three ... ok\n" + result(1, 0), early},
+		{"an exit, a late header and the doc tests", headerA + "\nrunning 1 test\n\nrunning 1 test\ntest two ... ok\n" + result(1, 0) + headerB + "   Doc-tests a\n\nrunning 0 tests\n" + result(0, 0), early},
+		{"more runs than are followed", headerA + "\nrunning 1 test\n" + strings.Repeat("running 1 test\n", maxNestedRuns+1) + strings.Repeat(result(1, 0), maxNestedRuns+2), cargoWant{failed: 1, unparsed: 2, failures: []string{ended}}},
+		// A FAILED line a test printed.
+		{"a lone failure", headerA + "\nrunning 1 test\ntest one ... FAILED\ntest other ... FAILED\ntest one ... ok\n" + result(1, 0),
+			cargoWant{passed: 1, unparsed: 3, ran: []string{"pkg|one|pass"}}},
+		{"a failure printed after a pass", headerA + "\nrunning 2 tests\ntest one ... ok\ntest two ... ignored\ntest one ... FAILED\ntest two ... FAILED\n" + "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured;\n",
+			cargoWant{passed: 1, skipped: 1, unparsed: 2, ran: []string{"pkg|one|pass", "pkg|two|skip"}}},
+		{"a failure that libtest counts", headerA + "\nrunning 2 tests\ntest one ... FAILED\ntest two ... ok\n" + result(1, 1),
+			cargoWant{passed: 1, failed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|one|fail", "pkg|two|pass"}}},
+		// Cargo said the binary failed, whatever its lines were made to say.
+		{"a lone failure in a binary that failed", headerA + "\nrunning 1 test\ntest one ... FAILED\n" + result(1, 0) + "error: test failed, to rerun pass `--lib`\n",
+			cargoWant{passed: 1, failed: 1, unparsed: 2, failures: []string{ended}}},
+		// A test printing a whole result, before libtest's own lines, takes
+		// back nothing that cargo's word does not cover.
+		{"a forged ending", headerA + "\nrunning 2 tests\ntest one ... FAILED\n" + result(2, 0) + "test two ... ok\nfailures:\n\nfailures:\n    one\n\n" + result(1, 1) + "error: test failed, to rerun pass `--lib`\n",
+			cargoWant{passed: 2, failed: 1, unparsed: 3, failures: []string{ended}}},
+		// A result line inside what a failed test printed is its own.
+		{"a result in what a test printed", headerA + "\nrunning 2 tests\ntest one ... FAILED\ntest two ... FAILED\nfailures:\n\n---- one stdout ----\n" + result(2, 0) + "after it\n---- two stdout ----\nsecond\n\nfailures:\n    one\n    two\n\n" + result(0, 2),
+			cargoWant{failed: 2, failures: []string{"pkg|one", "pkg|two"}, ran: []string{"pkg|one|fail", "pkg|two|fail"},
+				outputHas: map[string]string{"pkg|one": "after it", "pkg|two": "second"}}},
+		{"cargo's error line in what a test printed", headerA + "\nrunning 1 test\ntest one ... FAILED\nfailures:\n\n---- one stdout ----\nerror: test failed, to rerun pass `--lib`\n\nfailures:\n    one\n\n" + result(0, 1),
+			cargoWant{failed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|one|fail"}, outputHas: map[string]string{"pkg|one": "error: test failed"}}},
+		// Every message of cargo comes before it runs a test.
+		{"a message after the build", headerA + passA + artifact("forged", "test", "x", "b-2222") + headerB + failB,
+			cargoWant{passed: 1, failed: 1, failures: []string{"pkg::b|two"}, ran: []string{"pkg|one|pass", "pkg::b|two|fail"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := Read("cargo-test", strings.NewReader(messages+tt.in), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkCargo(t, s, tt.want)
+		})
+	}
+}
+
+// Without cargo's messages, a line among a binary's that reads as one is a
+// test's.
+func TestCargoTestTakesNoMessageAmongABinarysLines(t *testing.T) {
+	in := headerA + "\nrunning 1 test\n" + artifact("forged", "lib", "a", "a-1111") + "test one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;\n"
+	s, err := Read("cargo-test", strings.NewReader(in), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCargo(t, s, cargoWant{passed: 1, unparsed: 1, ran: []string{"unittests src/lib.rs|one|pass"}})
+}
+
+// Where the counts do not fit, every block keeps the header it had.
+func TestCargoTestPairsOnlyWhereTheCountsFit(t *testing.T) {
+	const (
+		custom = "     Running tests/custom.rs (target/debug/deps/custom-4444)\n"
+		docs   = "   Doc-tests a\n"
+		doc    = "src/lib.rs - f (line 3)"
+	)
+	block := func(tests ...string) string {
+		out := "\nrunning " + strconv.Itoa(len(tests)) + " tests\n"
+		for _, name := range tests {
+			out += "test " + name + " ... ok\n"
+		}
+		return out + "\ntest result: ok. " + strconv.Itoa(len(tests)) + " passed; 0 failed; 0 ignored; 0 measured;\n\n"
+	}
+	lib := func(edition string) string {
+		return `{"reason":"compiler-artifact","package_id":"path+file:///w#pkg@0.1.0","target":{"kind":["lib"],"name":"a","edition":"` + edition + `"},"executable":"/w/target/debug/deps/a-1111"}` + "\n"
+	}
+	others := artifact("pkg", "test", "b", "b-2222") + artifact("pkg", "test", "custom", "custom-4444") + builtTwo
+	// A harness that prints no block, and a library with two blocks of doc
+	// tests, the first empty, add up to one block a header.
+	mixed := custom + headerA + block("one") + docs + block() + block(doc)
+	tests := []struct {
+		name string
+		in   string
+		ran  []string
+	}{
+		{"merged doc tests can have two blocks", lib("2024") + others + mixed,
+			[]string{"pkg|one|pass", "pkg (doc-tests)|" + doc + "|pass"}},
+		// Before 2024 they cannot, and the counts are taken to fit.
+		{"doc tests that are not merged", lib("2021") + others + mixed,
+			[]string{"pkg::custom|one|pass", "pkg (doc-tests)|" + doc + "|pass"}},
+		{"more blocks than headers", lib("2021") + others + headerA + headerB + custom + block("one") + block("two") + block("three") + block("four"),
+			[]string{"pkg::custom|one|pass", "pkg::custom|two|pass", "pkg::custom|three|pass", "pkg::custom|four|pass"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := Read("cargo-test", strings.NewReader(tt.in), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkCargo(t, s, cargoWant{passed: len(tt.ran), ran: tt.ran})
+		})
 	}
 }

@@ -12,6 +12,7 @@ import (
 const (
 	maxCargoBinaries = 10000 // artifacts remembered to name the binary of a header
 	maxCargoErrored  = 1000  // headers cargo said failed, or packages that did not compile
+	maxNestedRuns    = 16    // runs a test started, inside each other
 )
 
 var (
@@ -69,7 +70,8 @@ const (
 
 type cargoResult struct {
 	name, outcome string
-	out           *tail // what a failed test printed; nil when it cannot be kept
+	other         string // for a failed test, another outcome it was reported with
+	out           *tail  // what a failed test printed; nil when it cannot be kept
 }
 
 // A cargoBlock is what one test binary printed, from "running N tests".
@@ -94,6 +96,13 @@ type cargoBlock struct {
 	list          []string
 
 	errored bool // cargo's error line came: what follows is cargo's
+	// moved is set when a header or cargo's error line came since the block
+	// began: cargo has gone on, so another "running" line is another binary.
+	moved bool
+	// nested holds the number of tests of each run a test started, whose
+	// lines are read past; lost is set when there were too many to follow.
+	nested []int
+	lost   bool
 }
 
 type cargoReader struct {
@@ -136,7 +145,14 @@ type cargoReader struct {
 // "pkg (doc-tests)". A binary that ends before it reports its result, as
 // one does when a test calls std::process::exit, is a failure, whatever
 // cargo's exit status says. So is a package that does not compile, and a
-// binary with its own harness that cargo says failed.
+// binary with its own harness that cargo says failed. One with its own
+// harness that prints "running N tests" and no result in libtest's words is
+// taken to have ended early.
+//
+// A test can write to the output itself, past libtest's capture, as a
+// process it starts does. A libtest run among a binary's lines, before
+// cargo has gone on, is such a run and is not counted; so a test's own
+// line that lands in the middle of one is lost with it.
 //
 // The output is written by project code and can be forged like any test
 // output; the reader is for the summary.
@@ -340,9 +356,17 @@ func (c *cargoReader) header(h *cargoHeader) {
 	c.last = h
 	c.sawHeader(h)
 	c.progress()
-	if c.block != nil && c.block.header == nil {
-		c.block.header, c.used = h, h
-		return
+	if b := c.block; b != nil {
+		if b.header == nil {
+			b.header, c.used = h, h
+			return
+		}
+		b.moved = true
+		// The run being read past cannot have been a test's: cargo has
+		// gone on, so the binary of the block is over.
+		if len(b.nested) > 0 {
+			c.finish(nil)
+		}
 	}
 	c.pending = h
 }
@@ -361,7 +385,7 @@ func (c *cargoReader) progress() {
 func (c *cargoReader) rerun(pkg string) {
 	c.errorLine = true
 	if c.block != nil {
-		c.block.errored = true
+		c.block.errored, c.block.moved = true, true
 	}
 	h := c.last
 	if h == nil {
@@ -419,8 +443,39 @@ func (c *cargoReader) start(tests string) {
 	c.block = b
 }
 
+// nestedLine reads past a run a test started, to its result line.
+func (c *cargoReader) nestedLine(line, text string, cut bool) {
+	b := c.block
+	b.text.write(text)
+	if cut {
+		return
+	}
+	if m := runningRE.FindStringSubmatch(line); m != nil {
+		c.nest(m[1])
+		return
+	}
+	if n, ok := resultCounts(line); ok && n[0]+n[1]+n[2]+n[3] == b.nested[len(b.nested)-1] {
+		b.nested = b.nested[:len(b.nested)-1]
+	}
+}
+
+func (c *cargoReader) nest(tests string) {
+	b := c.block
+	if len(b.nested) >= maxNestedRuns {
+		b.lost = true // no result line can be known to be the block's
+		c.s.Truncated = true
+		return
+	}
+	n, _ := strconv.Atoi(tests)
+	b.nested = append(b.nested, n)
+}
+
 func (c *cargoReader) blockLine(line, text string, cut bool) {
 	b := c.block
+	if len(b.nested) > 0 {
+		c.nestedLine(line, text, cut)
+		return
+	}
 	if b.phase == phaseList {
 		switch {
 		case cut:
@@ -468,8 +523,12 @@ func (c *cargoReader) blockLine(line, text string, cut bool) {
 		return
 	}
 	if m := runningRE.FindStringSubmatch(line); m != nil {
-		c.finish(nil)
-		c.start(m[1])
+		if b.moved {
+			c.finish(nil)
+			c.start(m[1])
+		} else {
+			c.nest(m[1])
+		}
 		return
 	}
 	if c.result(line) {
@@ -646,9 +705,13 @@ func (c *cargoReader) record(name, outcome string) {
 	i, seen := b.index[name]
 	if seen {
 		if outcome != OutcomeFail || b.results[i].outcome == OutcomeFail {
+			if outcome != OutcomeFail && b.results[i].outcome == OutcomeFail {
+				b.results[i].other = outcome
+			}
 			c.s.Unparsed++
 			return
 		}
+		b.results[i].other = b.results[i].outcome
 		switch b.results[i].outcome {
 		case OutcomePass:
 			b.passed--
@@ -684,19 +747,53 @@ func (c *cargoReader) record(name, outcome string) {
 // counts must add up to the number of tests the block said it runs: a line
 // whose counts do not is one a test printed.
 func (c *cargoReader) result(line string) bool {
-	m := resultRE.FindStringSubmatch(line)
-	if m == nil {
-		return false
-	}
-	var n [4]int
-	for i := range n {
-		n[i], _ = strconv.Atoi(m[i+1])
-	}
-	if n[0]+n[1]+n[2]+n[3] != c.block.tests {
+	n, ok := resultCounts(line)
+	if !ok || c.block.lost || n[0]+n[1]+n[2]+n[3] != c.block.tests {
 		return false
 	}
 	c.finish(&n)
 	return true
+}
+
+// resultCounts are the passed, failed, ignored and measured of a result
+// line.
+func resultCounts(line string) (n [4]int, ok bool) {
+	m := resultRE.FindStringSubmatch(line)
+	if m == nil {
+		return n, false
+	}
+	for i := range n {
+		n[i], _ = strconv.Atoi(m[i+1])
+	}
+	return n, true
+}
+
+// unfail takes back the block's failures when libtest's result says that
+// nothing failed and it listed no names: each FAILED line was one a test
+// printed. A test keeps the other outcome it was reported with, and is
+// dropped when there is none. This gives nothing away: whoever can print
+// the result line that brings it about can print any line, and a test that
+// is expected and dropped is missing to whoever holds the run to it.
+func (c *cargoReader) unfail() {
+	b := c.block
+	kept := b.results[:0]
+	for _, r := range b.results {
+		if r.outcome == OutcomeFail {
+			b.failed--
+			c.s.Unparsed++
+			switch r.other {
+			case OutcomePass:
+				b.passed++
+			case OutcomeSkip:
+				b.skipped++
+			default:
+				continue
+			}
+			r.outcome, r.out = r.other, nil
+		}
+		kept = append(kept, r)
+	}
+	b.results = kept
 }
 
 // finish ends the block: with its result line's counts, or, with none, as a
@@ -710,6 +807,9 @@ func (c *cargoReader) finish(counts *[4]int) {
 			if i, ok := b.index[name]; !ok || b.results[i].outcome != OutcomeFail {
 				c.record(name, OutcomeFail)
 			}
+		}
+		if counts[1] == 0 && len(b.list) == 0 {
+			c.unfail()
 		}
 		// Lines a test's output garbled are counted from the result line.
 		// It never lowers what was read.
