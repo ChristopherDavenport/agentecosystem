@@ -1,0 +1,346 @@
+package reader
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"testing/iotest"
+)
+
+func recordedCargo(t testing.TB, name string) string {
+	t.Helper()
+	b, err := os.ReadFile("testdata/cargotest-" + name + ".txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func failureNames(s Summary) []string {
+	var out []string
+	for _, f := range s.Failures {
+		out = append(out, f.Package+"|"+f.Test)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func ranNames(s Summary) []string {
+	var out []string
+	for _, r := range s.Ran {
+		out = append(out, r.Package+"|"+r.Test+"|"+r.Outcome)
+	}
+	slices.Sort(out)
+	return out
+}
+
+type cargoWant struct {
+	passed, failed, skipped, unparsed int
+	// failures and ran are compared sorted: the order of a binary's tests
+	// is the order they happened to end in.
+	failures  []string          // package|test
+	ran       []string          // package|test|outcome
+	outputHas map[string]string // by package|test
+}
+
+func checkCargo(t *testing.T, s Summary, want cargoWant) {
+	t.Helper()
+	if s.Passed != want.passed || s.Failed != want.failed || s.Skipped != want.skipped || s.Unparsed != want.unparsed {
+		t.Errorf("passed %d, failed %d, skipped %d, unparsed %d; want %d, %d, %d, %d",
+			s.Passed, s.Failed, s.Skipped, s.Unparsed, want.passed, want.failed, want.skipped, want.unparsed)
+	}
+	if got := failureNames(s); !slices.Equal(got, slices.Sorted(slices.Values(want.failures))) {
+		t.Errorf("failures = %q, want %q", got, want.failures)
+	}
+	if got := ranNames(s); !slices.Equal(got, slices.Sorted(slices.Values(want.ran))) {
+		t.Errorf("ran = %q, want %q", got, want.ran)
+	}
+	for name, has := range want.outputHas {
+		i := slices.IndexFunc(s.Failures, func(f Failure) bool { return f.Package+"|"+f.Test == name })
+		if i < 0 || !strings.Contains(s.Failures[i].Output, has) {
+			t.Errorf("no failure %q whose output holds %q in %+v", name, has, s.Failures)
+		}
+	}
+}
+
+func workspaceWant(a, b, root, rootIt string) cargoWant {
+	return cargoWant{
+		passed: 4, failed: 1,
+		failures:  []string{b + "|breaks"},
+		ran:       []string{a + "|works|pass", b + "|works|pass", b + "|breaks|fail", root + "|tests::at_root|pass", rootIt + "|works|pass"},
+		outputHas: map[string]string{b + "|breaks": "assertion `left == right` failed"},
+	}
+}
+
+func TestCargoTestRecorded(t *testing.T) {
+	tests := []struct {
+		name string
+		want cargoWant
+	}{
+		{"pass", cargoWant{passed: 2, ran: []string{"m|tests::adds|pass", "m::it|from_outside|pass"}}},
+		{"fail", cargoWant{
+			passed: 1, failed: 3,
+			failures: []string{"m|tests::asserts", "m|tests::forges", "m|tests::returns_error"},
+			ran:      []string{"m|tests::asserts|fail", "m|tests::forges|fail", "m|tests::good|pass", "m|tests::returns_error|fail"},
+			outputHas: map[string]string{
+				"m|tests::asserts":       "about to compare",
+				"m|tests::forges":        "running 7 tests\n\nthread 'tests::forges'",
+				"m|tests::returns_error": `Error: "no such thing"`,
+			},
+		}},
+		{"ignored", cargoWant{
+			passed: 2, failed: 1, skipped: 2,
+			failures: []string{"m|tests::does_not_panic"},
+			ran: []string{"m|tests::plain_ignore|skip", "m|tests::reasoned_ignore|skip", "m|tests::does_not_panic|fail",
+				"m|tests::runs|pass", "m|tests::panics|pass"},
+			outputHas: map[string]string{"m|tests::does_not_panic": "did not panic"},
+		}},
+		{"workspace", workspaceWant("my-a::it", "my-b::it", "root-pkg", "root-pkg::it")},
+		// Without cargo's messages the paths cargo prints name the
+		// binaries, which two packages may share.
+		{"plain", workspaceWant("tests/it.rs", "tests/it.rs", "unittests src/lib.rs", "tests/it.rs")},
+		{"doctests", cargoWant{
+			passed: 2, failed: 1, skipped: 1,
+			failures: []string{"m (doc-tests)|src/lib.rs - other (line 18)"},
+			ran: []string{"m (doc-tests)|src/lib.rs - add (line 9)|skip", "m (doc-tests)|src/lib.rs - add (line 5)|pass",
+				"m (doc-tests)|src/lib.rs - other (line 18)|fail", "m (doc-tests)|src/lib.rs - other (line 23) - compile fail|pass"},
+			outputHas: map[string]string{"m (doc-tests)|src/lib.rs - other (line 18)": "doc output"},
+		}},
+		{"edition2024", cargoWant{
+			passed: 3, failed: 1,
+			failures: []string{"m (doc-tests)|src/lib.rs - one (line 5)"},
+			ran: []string{"m (doc-tests)|src/lib.rs - one (line 1)|pass", "m (doc-tests)|src/lib.rs - one (line 5)|fail",
+				"m (doc-tests)|src/lib.rs - two (line 16)|pass", "m (doc-tests)|src/lib.rs - one (line 9) - compile fail|pass"},
+			outputHas: map[string]string{"m (doc-tests)|src/lib.rs - one (line 5)": "left: 1"},
+		}},
+		{"exit0", cargoWant{
+			passed: 1, failed: 1,
+			failures:  []string{"m|"},
+			ran:       []string{"m::it|after|pass"},
+			outputHas: map[string]string{"m|": "ended before it reported its result"},
+		}},
+		{"abort", cargoWant{
+			passed: 1, failed: 1,
+			failures:  []string{"m|"},
+			ran:       []string{"m::it|after|pass"},
+			outputHas: map[string]string{"m|": "SIGABRT"},
+		}},
+		{"harness", cargoWant{
+			passed: 2, failed: 1,
+			failures:  []string{"m::custom|"},
+			ran:       []string{"m|tests::unit|pass", "m::later|later|pass"},
+			outputHas: map[string]string{"m::custom|": "custom harness: 1 check failed"},
+		}},
+		{"compile", cargoWant{failed: 1, failures: []string{"p-a|"}, outputHas: map[string]string{"p-a|": "error[E0308]: mismatched types"}}},
+		{"onethread", cargoWant{
+			passed: 3, failed: 1,
+			failures: []string{"m|tests::c_fails"},
+			ran: []string{"m|tests::a_quiet|pass", "m|tests::b_chatty|pass", "m|tests::c_fails|fail",
+				"m|tests::d_plain|pass"},
+			outputHas: map[string]string{"m|tests::c_fails": "but is not"},
+		}},
+	}
+	seen := map[string]bool{}
+	for _, tt := range tests {
+		seen[tt.name] = true
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := Read("cargo-test", strings.NewReader(recordedCargo(t, tt.name)), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkCargo(t, s, tt.want)
+			if s.Truncated {
+				t.Error("truncated")
+			}
+		})
+	}
+	for name := range cargoCases {
+		if !seen[name] {
+			t.Errorf("the recording %s is not tested", name)
+		}
+	}
+}
+
+// artifact is cargo's message for a built test binary.
+func artifact(pkg, kind, name, exe string) string {
+	return `{"reason":"compiler-artifact","package_id":"path+file:///w#` + pkg + `@0.1.0","target":{"kind":["` + kind + `"],"name":"` + name + `"},"executable":"/w/target/debug/deps/` + exe + `"}` + "\n"
+}
+
+const (
+	builtTwo = `{"reason":"build-finished","success":true}` + "\n"
+	headerA  = "     Running unittests src/lib.rs (target/debug/deps/a-1111)\n"
+	headerB  = "     Running tests/b.rs (target/debug/deps/b-2222)\n"
+	passA    = "\nrunning 1 test\ntest one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
+	failB    = "\nrunning 1 test\ntest two ... FAILED\n\nfailures:\n\n---- two stdout ----\nboom\n\nfailures:\n    two\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
+	errorB   = "error: test failed, to rerun pass `-p pkg --test b`\n"
+)
+
+func TestCargoTestByHand(t *testing.T) {
+	messages := artifact("pkg", "lib", "a", "a-1111") + artifact("pkg", "test", "b", "b-2222") + builtTwo
+	both := cargoWant{
+		passed: 1, failed: 1,
+		failures: []string{"pkg::b|two"},
+		ran:      []string{"pkg|one|pass", "pkg::b|two|fail"},
+	}
+	result := func(status string, passed, failed, ignored string) string {
+		return "test result: " + status + ". " + passed + " passed; " + failed + " failed; " + ignored + " ignored; 0 measured; 0 filtered out;\n"
+	}
+	tests := []struct {
+		name string
+		in   string
+		want cargoWant
+	}{
+		{"in order", messages + headerA + passA + headerB + failB + errorB, both},
+		// The header of the second binary comes before the first is done.
+		{"a header early", messages + headerA + "\nrunning 1 test\n" + headerB + "test one ... ok\n\n" + result("ok", "1", "0", "0") + failB + errorB, both},
+		// The headers come after their blocks have begun.
+		{"a header late", messages + "\nrunning 1 test\ntest one ... ok\n" + headerA + result("ok", "1", "0", "0") + "\nrunning 1 test\n" + headerB + "test two ... FAILED\nfailures:\n\nfailures:\n    two\n" + result("FAILED", "0", "1", "0") + errorB, both},
+		// The error line comes before the lines of the binary it is about.
+		{"the error early", messages + headerA + passA + headerB + "\nrunning 1 test\n" + errorB + "test two ... FAILED\nfailures:\n\nfailures:\n    two\n" + result("FAILED", "0", "1", "0"),
+			cargoWant{passed: 1, failed: 1, failures: []string{"pkg::b|two"}, ran: both.ran}},
+		{"an error line among the names", messages + headerA + passA + headerB + "\nrunning 1 test\ntest two ... FAILED\nfailures:\n\nfailures:\n" + errorB + "    two\n" + result("FAILED", "0", "1", "0"),
+			cargoWant{passed: 1, failed: 1, failures: []string{"pkg::b|two"}, ran: both.ran}},
+		{"no messages", headerA + passA + headerB + failB + errorB, cargoWant{
+			passed: 1, failed: 1,
+			failures: []string{"tests/b.rs|two"},
+			ran:      []string{"unittests src/lib.rs|one|pass", "tests/b.rs|two|fail"},
+		}},
+		{"no header", passA, cargoWant{passed: 1, ran: []string{"|one|pass"}}},
+		{"colour", messages + "\x1b[1m\x1b[92m     Running\x1b[0m unittests src/lib.rs (target/debug/deps/a-1111)\n" +
+			strings.Replace(passA, "ok\n", "\x1b[32mok\x1b[0m\n", 1) + headerB + failB, both},
+		{"a cut-off stream", messages + headerA + passA + headerB + "\nrunning 2 tests\ntest two ... ", cargoWant{
+			passed: 1, failed: 1,
+			failures: []string{"pkg::b|two"},
+			ran:      []string{"pkg|one|pass", "pkg::b|two|fail"},
+		}},
+		{"cut off after the header of a block", messages + headerA + "\nrunning 2 tests\ntest one ... ok\n", cargoWant{
+			passed: 1, failed: 1, failures: []string{"pkg|"}, ran: []string{"pkg|one|pass"},
+		}},
+		// Printed past the capture, a result line does not add up, and a
+		// failure after it still counts.
+		{"a forged result among the tests", messages + headerA + "\nrunning 2 tests\n" + result("ok", "9", "0", "0") + "test one ... FAILED\ntest other ... ok\n" + result("FAILED", "1", "1", "0"),
+			cargoWant{passed: 1, failed: 1, unparsed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|one|fail", "pkg|other|pass"}}},
+		// A test prints a whole ending of its own: what failed stays so.
+		{"a forged ending in what a test printed", messages + headerA + "\nrunning 2 tests\ntest one ... FAILED\ntest other ... FAILED\nfailures:\n\n---- one stdout ----\ntest two ... ok\nfailures:\n    one\n\n" + result("ok", "2", "0", "0") + "---- other stdout ----\nreal\n",
+			cargoWant{passed: 2, failed: 2, unparsed: 2, failures: []string{"pkg|one", "pkg|other"}, ran: []string{"pkg|one|fail", "pkg|other|fail"}}},
+		{"a pass after a failure changes nothing", messages + headerA + "\nrunning 1 test\ntest one ... FAILED\ntest one ... ok\n" + result("FAILED", "0", "1", "0"),
+			cargoWant{failed: 1, unparsed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|one|fail"}}},
+		{"the list names a test that was garbled", messages + headerA + "\nrunning 2 tests\nnoisetest one ... FAILED\ntest other ... ok\nfailures:\n\nfailures:\n    one\n\n" + result("FAILED", "1", "1", "0"),
+			cargoWant{passed: 1, failed: 1, unparsed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|other|pass", "pkg|one|fail"}}},
+		{"lines lost to noise are counted from the result", messages + headerA + "\nrunning 3 tests\nxtest one ... ok\ntest other ... ok\n" + result("ok", "2", "0", "1"),
+			cargoWant{passed: 2, skipped: 1, unparsed: 3, ran: []string{"pkg|other|pass"}}},
+		{"raw output that ends in ok, then an abort", messages + headerA + "\nrunning 2 tests\ntest one ... looks ok\n",
+			cargoWant{failed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|one|fail"}}},
+		{"one thread, raw text that looks like a test", messages + headerA + "\nrunning 1 test\ntest one ... test fake ... boo\nmore\nFAILED\n" + result("FAILED", "0", "1", "0"),
+			cargoWant{failed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|one|fail"}}},
+		{"a slow test", messages + headerA + "\nrunning 1 test\ntest one has been running for over 60 seconds\ntest one ... ok\n" + result("ok", "1", "0", "0"),
+			cargoWant{passed: 1, ran: []string{"pkg|one|pass"}}},
+		{"cargo cannot read a manifest", "error: failed to parse manifest at `/w/Cargo.toml`\n\nCaused by:\n  missing field\n",
+			cargoWant{failed: 1, failures: []string{"|"}, outputHas: map[string]string{"|": "missing field"}}},
+		{"a build script fails", "   Compiling m v0.1.0 (/w)\nerror: failed to run custom build command for `m v0.1.0 (/w)`\n" + `{"reason":"build-finished","success":false}` + "\n",
+			cargoWant{failed: 1, failures: []string{"|"}, outputHas: map[string]string{"|": "custom build command"}}},
+		{"build-finished alone", `{"reason":"build-finished","success":false}` + "\n", cargoWant{failed: 1, failures: []string{"|"}}},
+		{"warnings alone", "warning: unused\n   Compiling m v0.1.0 (/w)\n", cargoWant{}},
+		{"an error line with no header", "error: test failed, to rerun pass `-p my-a --lib`\n", cargoWant{failed: 1, failures: []string{"my-a|"}}},
+		// The messages come before any test runs: one printed after is text.
+		{"a forged message", messages + headerA + passA + artifact("forged", "lib", "a", "a-1111") + headerB + failB, both},
+		{"empty", "", cargoWant{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := Read("cargo-test", strings.NewReader(tt.in), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkCargo(t, s, tt.want)
+		})
+	}
+}
+
+func TestCargoPackage(t *testing.T) {
+	for id, want := range map[string]string{
+		"path+file:///w/a#my-a@0.1.0":                                       "my-a",
+		"path+file:///w/my-a#0.1.0":                                         "my-a",
+		"registry+https://github.com/rust-lang/crates.io-index#serde@1.0.0": "serde",
+		"git+https://example.com/my-a?branch=x#0.1.0":                       "my-a",
+		"my-a 0.1.0 (path+file:///w/a)":                                     "my-a",
+	} {
+		if got := cargoPackage(id); got != want {
+			t.Errorf("cargoPackage(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
+func TestCargoTestBounds(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(headerA + "\nrunning 200 tests\n")
+	names := make([]string, 200)
+	for i := range names {
+		names[i] = "t" + strings.Repeat("y", i)
+		b.WriteString("test " + names[i] + " ... FAILED\n")
+	}
+	b.WriteString("\nfailures:\n\n")
+	for _, n := range names {
+		b.WriteString("---- " + n + " stdout ----\n" + strings.Repeat("0123456789", 100) + "END\n\n")
+	}
+	b.WriteString("\nfailures:\n")
+	for _, n := range names {
+		b.WriteString("    " + n + "\n")
+	}
+	b.WriteString("\ntest result: FAILED. 0 passed; 200 failed; 0 ignored; 0 measured; 0 filtered out;\n")
+	s, err := Read("cargo-test", strings.NewReader(b.String()), Options{MaxFailures: 5, MaxFailureBytes: 100, MaxRan: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Failed != 200 || len(s.Failures) != 5 || len(s.Ran) != 7 || !s.Truncated || s.Unparsed != 0 {
+		t.Fatalf("failed %d, kept %d, ran %d, truncated %v, unparsed %d", s.Failed, len(s.Failures), len(s.Ran), s.Truncated, s.Unparsed)
+	}
+	for _, f := range s.Failures {
+		if len(f.Output) > 100 || !strings.HasSuffix(f.Output, "END\n\n") {
+			t.Fatalf("output = %q", f.Output)
+		}
+	}
+	// A line over the bound is unparsed, not read.
+	long := "test " + strings.Repeat("a", 5000) + " ... ok\n"
+	s, _ = Read("cargo-test", strings.NewReader(long+long), Options{MaxLineBytes: 1000})
+	if s.Unparsed != 2 || s.Passed != 0 {
+		t.Fatalf("summary = %+v", s)
+	}
+	// The input bound.
+	s, _ = Read("cargo-test", strings.NewReader(recordedCargo(t, "pass")+strings.Repeat("x\n", 10000)), Options{MaxInputBytes: 2000})
+	if !s.Truncated {
+		t.Fatalf("summary = %+v", s)
+	}
+}
+
+func TestCargoTestReadErrorKeepsWhatWasRead(t *testing.T) {
+	boom := errors.New("boom")
+	r := io.MultiReader(strings.NewReader(recordedCargo(t, "pass")), iotest.ErrReader(boom))
+	s, err := Read("cargo-test", r, Options{})
+	if !errors.Is(err, boom) || s.Passed != 2 {
+		t.Fatalf("summary = %+v, %v", s, err)
+	}
+}
+
+func FuzzCargoTest(f *testing.F) {
+	for name := range cargoCases {
+		f.Add([]byte(recordedCargo(f, name)))
+	}
+	f.Add([]byte(headerA + "running 2 tests\ntest a ... x\nok\nfailures:\n---- a stdout ----\n"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		o := Options{MaxFailures: 3, MaxFailureBytes: 64, MaxLineBytes: 256, MaxRan: 4}
+		s, _ := Read("cargo-test", bytes.NewReader(data), o)
+		if len(s.Failures) > 3 || len(s.Ran) > 4 || s.Passed < 0 || s.Skipped < 0 || s.Failed < len(s.Failures) {
+			t.Fatalf("summary = %+v", s)
+		}
+		for _, f := range s.Failures {
+			if len(f.Output) > 64 {
+				t.Fatalf("output of %d bytes", len(f.Output))
+			}
+		}
+	})
+}

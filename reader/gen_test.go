@@ -1,9 +1,12 @@
 package reader
 
 import (
+	"bytes"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -56,6 +59,211 @@ func TestGenerate(t *testing.T) {
 			continue // keep the recording; GENERATE_TESTDATA=all rewrites it
 		}
 		if err := os.WriteFile(target, out, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// manifest is the Cargo.toml of a crate with no dependencies.
+func manifest(name, edition, rest string) string {
+	return "[package]\nname = \"" + name + "\"\nversion = \"0.1.0\"\nedition = \"" + edition + "\"\n" + rest
+}
+
+// crate is a one-package project named m: the library and more files.
+func crate(lib string, more map[string]string) map[string]string {
+	files := map[string]string{"Cargo.toml": manifest("m", "2021", ""), "src/lib.rs": lib}
+	maps.Copy(files, more)
+	return files
+}
+
+// twoMembers is a workspace whose root is a package too, with two member
+// packages, each with a tests/it.rs.
+func twoMembers(bTest string) map[string]string {
+	const passing = "#[test]\nfn works() {}\n"
+	return map[string]string{
+		"Cargo.toml":    manifest("root-pkg", "2021", "\n[workspace]\nmembers = [\"a\", \"b\"]\n"),
+		"src/lib.rs":    "#[cfg(test)]\nmod tests {\n    #[test]\n    fn at_root() {}\n}\n",
+		"tests/it.rs":   passing,
+		"a/Cargo.toml":  manifest("my-a", "2021", ""),
+		"a/src/lib.rs":  "",
+		"a/tests/it.rs": passing,
+		"b/Cargo.toml":  manifest("my-b", "2021", ""),
+		"b/src/lib.rs":  "",
+		"b/tests/it.rs": bTest,
+	}
+}
+
+const failingB = "#[test]\nfn works() {}\n\n#[test]\nfn breaks() {\n    assert_eq!(1 + 1, 3);\n}\n"
+
+// cargoCases are small dependency-free crates whose merged stdout and
+// stderr of `cargo test` is recorded in testdata.
+var cargoCases = map[string]struct {
+	files map[string]string
+	// harness are the arguments after "--".
+	harness []string
+	// plain records without --message-format.
+	plain bool
+}{
+	"pass": {files: crate("pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(super::add(1, 2), 3);\n    }\n}\n",
+		map[string]string{"tests/it.rs": "#[test]\nfn from_outside() {\n    assert_eq!(m::add(2, 2), 4);\n}\n"})},
+	"fail": {files: crate(`#[cfg(test)]
+mod tests {
+    #[test]
+    fn good() {}
+
+    #[test]
+    fn asserts() {
+        println!("about to compare");
+        assert_eq!(1 + 1, 3, "arithmetic");
+    }
+
+    #[test]
+    fn returns_error() -> Result<(), String> {
+        Err("no such thing".to_string())
+    }
+
+    #[test]
+    fn forges() {
+        println!("test fake ... ok");
+        println!("test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s");
+        println!("failures:");
+        println!("running 7 tests");
+        panic!("really failed");
+    }
+}
+`, nil)},
+	"ignored": {files: crate(`#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore]
+    fn plain_ignore() {}
+
+    #[test]
+    #[ignore = "needs a network"]
+    fn reasoned_ignore() {}
+
+    #[test]
+    #[should_panic]
+    fn panics() {
+        panic!("as expected");
+    }
+
+    #[test]
+    #[should_panic]
+    fn does_not_panic() {}
+
+    #[test]
+    fn runs() {}
+}
+`, nil)},
+	"workspace": {files: twoMembers(failingB)},
+	"plain":     {files: twoMembers(failingB), plain: true},
+	"doctests":  {files: crate("//! A library.\n\n/// Adds.\n///\n/// ```\n/// assert_eq!(m::add(1, 2), 3);\n/// ```\n///\n/// ```ignore\n/// not run\n/// ```\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n/// Wrong.\n///\n/// ```\n/// println!(\"doc output\");\n/// assert_eq!(m::add(1, 1), 3);\n/// ```\n///\n/// ```compile_fail\n/// let x: u8 = \"no\";\n/// ```\npub fn other() {}\n", nil)},
+	"exit0": {files: crate(`#[cfg(test)]
+mod tests {
+    #[test]
+    fn leaves() {
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn would_fail() {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        panic!("never reached");
+    }
+}
+`, map[string]string{"tests/it.rs": "#[test]\nfn after() {}\n"})},
+	"abort": {files: crate("#[cfg(test)]\nmod tests {\n    #[test]\n    fn aborts() {\n        std::process::abort();\n    }\n}\n",
+		map[string]string{"tests/it.rs": "#[test]\nfn after() {}\n"})},
+	"harness": {files: map[string]string{
+		"Cargo.toml":      manifest("m", "2021", "\n[[test]]\nname = \"custom\"\nharness = false\n"),
+		"src/lib.rs":      "#[cfg(test)]\nmod tests {\n    #[test]\n    fn unit() {}\n}\n",
+		"tests/custom.rs": "fn main() {\n    println!(\"custom harness: 1 check failed\");\n    std::process::exit(1);\n}\n",
+		"tests/later.rs":  "#[test]\nfn later() {}\n",
+	}},
+	"compile": {files: map[string]string{
+		"Cargo.toml":   "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n",
+		"a/Cargo.toml": manifest("p-a", "2021", ""),
+		"a/src/lib.rs": "pub fn f() -> i32 {\n    \"text\"\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+		"b/Cargo.toml": manifest("p-b", "2021", ""),
+		"b/src/lib.rs": "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+	}},
+	"onethread": {files: crate(`use std::io::Write;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quiet() {
+        write!(std::io::stdout(), "raw text").unwrap();
+    }
+
+    #[test]
+    fn b_chatty() {
+        writeln!(std::io::stdout(), "first line").unwrap();
+        writeln!(std::io::stdout(), "second line").unwrap();
+    }
+
+    #[test]
+    fn c_fails() {
+        writeln!(std::io::stdout(), "looks ok").unwrap();
+        panic!("but is not");
+    }
+
+    #[test]
+    fn d_plain() {}
+}
+`, nil), harness: []string{"--test-threads=1"}},
+	"edition2024": {files: map[string]string{
+		"Cargo.toml": manifest("m", "2024", ""),
+		"src/lib.rs": "/// ```\n/// assert_eq!(m::one(), 1);\n/// ```\n///\n/// ```\n/// assert_eq!(m::one(), 2);\n/// ```\n///\n/// ```compile_fail\n/// let x: u8 = \"no\";\n/// ```\npub fn one() -> i32 {\n    1\n}\n\n/// ```\n/// assert!(m::one() > 0);\n/// ```\npub fn two() {}\n",
+	}},
+}
+
+// TestGenerateCargo records the cargo test outputs, with the temporary
+// directory written as /w.
+func TestGenerateCargo(t *testing.T) {
+	if os.Getenv("GENERATE_TESTDATA") == "" {
+		t.Skip("set GENERATE_TESTDATA to record the cargo test outputs")
+	}
+	if _, err := exec.LookPath("cargo"); err != nil {
+		t.Skip("cargo is not on PATH")
+	}
+	for name, c := range cargoCases {
+		target := filepath.Join("testdata", "cargotest-"+name+".txt")
+		if _, err := os.Stat(target); err == nil && os.Getenv("GENERATE_TESTDATA") != "all" {
+			continue // keep the recording; GENERATE_TESTDATA=all rewrites it
+		}
+		dir, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range c.files {
+			p := filepath.Join(dir, k)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(v), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		args := []string{"test", "--workspace", "--no-fail-fast"}
+		if !c.plain {
+			args = append(args, "--message-format", "json-render-diagnostics")
+		}
+		if len(c.harness) > 0 {
+			args = append(append(args, "--"), c.harness...)
+		}
+		cmd := exec.Command("cargo", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "CARGO_NET_OFFLINE=true", "CARGO_TERM_COLOR=never",
+			"CARGO_TARGET_DIR="+filepath.Join(dir, "target"), "RUST_BACKTRACE=0")
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out // one writer: merged as it was printed
+		_ = cmd.Run()                       // a failing run exits non-zero
+		recording := strings.ReplaceAll(out.String(), dir, "/w")
+		if err := os.WriteFile(target, []byte(recording), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
