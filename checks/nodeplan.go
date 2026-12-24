@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ChristopherDavenport/agentworkspace"
@@ -45,14 +46,32 @@ func (p *nodeProject) run(dir, rel string, pkg nodePackage) (*nodeRun, error) {
 	if s.runner == runnerNode {
 		return r, nil
 	}
-	installed, ok := p.lock.at(p.pnpm(), rel, s.runner)
+	installed, version, ok := p.lock.at(p.pnpm(), rel, s.runner)
 	if !ok {
 		return nil, fmt.Errorf("its lockfile installs no %s for it", s.runner)
+	}
+	if err := supported(s.runner, version); err != nil {
+		return nil, err
 	}
 	if up := depth(rel) - depth(installed); up > 0 {
 		r.at = strings.TrimSuffix(strings.Repeat("../", up), "/")
 	}
 	return r, nil
+}
+
+// oldestRunner is the first major version of each runner that is read. A
+// newer one than is known is taken to be as the newest.
+var oldestRunner = map[string]int{runnerVitest: 2, runnerJest: 29}
+
+// supported refuses a version the lockfile says is older than what is read.
+// One that cannot be told is taken as it is.
+func supported(runner, version string) error {
+	version, _, _ = strings.Cut(version, "(") // pnpm adds what it was installed with
+	major, _, _ := strings.Cut(version, ".")
+	if n, err := strconv.Atoi(major); err == nil && n < oldestRunner[runner] {
+		return fmt.Errorf("it runs %s %s, which is older than %d", runner, word(version), oldestRunner[runner])
+	}
+	return nil
 }
 
 func depth(rel string) int {
@@ -124,8 +143,12 @@ func (p *nodeProject) runs() nodeRuns {
 	switch {
 	case root != nil:
 	case len(out.runs) > 0:
-		if p.root.test != "" {
-			p.note("the test script of %s is not run itself: it is taken to call the members'", dirName(p.dir))
+		switch {
+		case p.root.test == "":
+		case callsMembers(p.root.test):
+			p.note("the test script of %s is not run itself: it calls the members'", dirName(p.dir))
+		default:
+			p.doubt("the test script of %s is not run, only the members', and it does more than call theirs: %v", dirName(p.dir), rootErr)
 		}
 	case p.root.test == "":
 		return nodeRuns{skip: "it has no test script of its own and its members' are not understood"}
@@ -151,7 +174,12 @@ func (p *nodeProject) setup() []agentworkspace.PlanCommand {
 	case p.lockfile == "":
 		return nil
 	case p.pnpm():
-		return []agentworkspace.PlanCommand{cmd(p.dir, "pnpm", "install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile")}
+		c := cmd(p.dir, "pnpm", "install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile")
+		// Else pnpm installs the workspace above, and nothing here.
+		if p.outsideWorkspace {
+			c.Argv = append(c.Argv, "--ignore-workspace")
+		}
+		return []agentworkspace.PlanCommand{c}
 	}
 	return []agentworkspace.PlanCommand{cmd(p.dir, "npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund")}
 }

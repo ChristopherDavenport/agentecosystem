@@ -25,27 +25,43 @@ and not prevented.
 
 - A **project** is the top-most directory of a nest that has a `package.json`,
   and each directory below it with a lockfile of its own. Each gets one check.
+  Projects are found by their `package.json`, not by the markers the language
+  server's walk takes: a directory with a `tsconfig.json` alone would claim
+  the projects below it.
 - Its **packages** are itself and the workspace members its lockfile names:
   the keys of `packages` without `node_modules` in `package-lock.json`, the
-  `importers` in `pnpm-lock.yaml`. No workspace glob is read.
+  `importers` in `pnpm-lock.yaml`. No workspace glob is read. A member with a
+  lockfile of its own is a member and no project: its package manager
+  installs it from the project's. A name the pattern grammar cannot take, or
+  that leads out of the project, is left out with a note.
+- A lockfile that cannot be read (over 16 MiB, or in a form not expected)
+  leaves the project alone, its members unknown, with `Unproven` saying so.
 - Where the project's own `test` script is understood, it is the one command.
-  Else there is one command for each member whose script is understood, in the
-  member's directory. The root's script is then taken to be what calls them,
-  and a note says it is not run itself.
+  A member whose script is understood but names another runner is not run by
+  it, and `Unproven` says so.
+- Else there is one command for each member whose script is understood, in the
+  member's directory. The root's script is not run. Where it is one `npm` or
+  `pnpm` command that goes to the workspace (`-r`, `--recursive`, `--filter`,
+  `--workspace`, `--workspaces`, and npm's `-w`), with no word of the shell's,
+  it only calls the members' and a note says so; otherwise it may run tests of
+  its own, and `Unproven` says it is not run.
 - A member with a test script that is not understood is named in
   `Default.Unproven`: reasons why a pass is not definitive, whatever else ran.
 - Where nothing is understood, the check is `npm test` or `pnpm test` with the
   `exit` reader, `Unproven` saying why; where a project below has a check of
   its own there is none, since a script like `cd server && npm test` is that
-  project's.
+  project's. Where the root has no test script and the members' are not
+  understood, there is none either.
 - **No check**, and a line in `Report.Skipped`: no `package.json`, no test
   script in any package, npm's placeholder script, or no lockfile this knows
   (yarn, bun, none), since a place cannot install it. A project that runs
-  `node --test` and has no dependencies needs no lockfile.
+  `node --test` and has no dependencies or workspaces needs no lockfile.
 
 ## The script
 
-Supported: vitest 2 to 5, jest 29 and 30, and `node --test`. A script is read
+Supported: vitest 2 and later, jest 29 and later, and `node --test`. Where the
+lockfile gives an older version of vitest or jest, the script is not
+understood; a newer one than 5 or 30 is taken to be as those. A script is read
 as text, never run. It is understood when it is one command: optional
 `NAME=value` words, which become the command's `Env`, optional `npx`, then
 `vitest`, `jest` or `node … --test` with arguments on this list:
@@ -57,7 +73,7 @@ as text, never run. It is understood when it is one command: optional
   `--experimental-transform-types`, `--experimental-vm-modules`,
   `--experimental-test-module-mocks`, `--no-warnings`, `--conditions`/`-C`,
   `--env-file`, `--test-concurrency`, `--test-timeout`,
-  `--test-force-exit`; and paths, globs unexpanded.
+  `--test-force-exit`; and paths.
 - **dropped**: `run`, `--run`, `watch`, `--reporter`, `--reporters`,
   `--outputFile`, `--silent`, `--verbose`, `--color`, `--coverage` and what
   begins with `--coverage.`, `--test-reporter`,
@@ -66,7 +82,16 @@ as text, never run. It is understood when it is one command: optional
 Anything else is not understood: another argument (`--test-isolation=none`
 among them, which lets a test print a line the reader takes for node's), a
 word of the shell's (`&&`, `|`, `;`, `$`, `` ` ``, `>`), a quote that does not
-close.
+close. So are:
+
+- `NODE_OPTIONS` that sets the test reporter or isolation, for node;
+- vitest's other subcommands (`bench`, `dev`, `init`, `list`, `related`,
+  `typecheck`), which are no filters;
+- jest's `--reporters` followed by more than one word, all of which it takes
+  for reporters;
+- a pattern outside quotes (`*`, `?`, `[`) given to vitest or jest: the shell
+  would have put file names in its place. For `node --test` it is kept as it
+  is, node matching it itself; node 20 does not, and such a run fails there.
 
 | Runner | Command |
 |---|---|
@@ -75,13 +100,14 @@ close.
 | node | `node … --test --test-reporter=data:text/javascript,… …` |
 
 `<at>` is the member (`.`) or the way up to the project, by where the lockfile
-installs the runner. `npm exec` and `pnpm exec` are not used: both take a
-script shell and node options from an `.npmrc`, `pnpm` runs `.pnpmfile.cjs`,
-and `npm exec` runs a version from its cache where the project has none.
-Standard output must be a pipe, as it is in a place, since vitest opens it by
-name. vitest 5 writes its report to a file without the output file. node's
-reporter prints each event as one line of JSON with its file, which neither
-its TAP nor its default output gives.
+installs the runner: with npm the nearest at or above the member, with pnpm
+the member where it lists it and else the root. `npm exec` and `pnpm exec`
+are not used: both take a script shell and node options from an `.npmrc`,
+`pnpm` runs `.pnpmfile.cjs`, and `npm exec` runs a version from its cache
+where the project has none. Standard output must be a pipe, as it is in a
+place, since vitest opens it by name. vitest 5 writes its report to a file
+without the output file. node's reporter prints each event as one line of
+JSON with its file, which neither its TAP nor its default output gives.
 
 ## Dependencies
 
@@ -89,7 +115,9 @@ its TAP nor its default output gives.
 step, each with the lockfile's directory as its `Dir`:
 
 - `pnpm-lock.yaml`: `pnpm install --offline --frozen-lockfile
-  --ignore-scripts --ignore-pnpmfile`
+  --ignore-scripts --ignore-pnpmfile`, with `--ignore-workspace` where the
+  directory has no `pnpm-workspace.yaml` and one above it does: without it
+  pnpm installs the workspace above, nothing here, and succeeds
 - `package-lock.json` or `npm-shrinkwrap.json`: `npm ci --offline
   --ignore-scripts --no-audit --no-fund`
 
@@ -106,17 +134,19 @@ own is not run.
 
 - **Restored:** `**/*.{test,spec}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}`,
   `**/__tests__/**`, `**/__snapshots__/**`, `**/__mocks__/**`; for `node
-  --test` also the names node finds by itself and the script's own paths; the
+  --test` also the names node finds by itself and the script's own paths (a
+  file by its name, a pattern by the files the tree has that match it, a
+  directory whole only when it is called `test`, `tests` or `__tests__`); the
   runner's config (`vitest.config.*`, `vitest.workspace.*`, `jest.config.*`)
-  where the project has one, and the file a kept `--config` names.
+  where the project or a member has one, and the file a kept `--config` names.
 - **Removed** where the person's tree has none: those configs and
   `vite.config.*` in the project and its members, and for vitest, which looks
   above, in each directory up to the repository's top; `.npmrc`,
   `.pnpmfile.cjs` and `pnpm-workspace.yaml` likewise. `node_modules` is always
-  removed.
+  removed, in the same directories.
 - **Shown** when changed (manifests): every `package.json`, the lockfiles,
   `pnpm-workspace.yaml`, `.npmrc`, `.pnpmfile.cjs`, `vite.config.*`,
-  `tsconfig.json`.
+  `tsconfig.json`, and a runner's config above the project.
 
 ## The reader, `js-test`
 

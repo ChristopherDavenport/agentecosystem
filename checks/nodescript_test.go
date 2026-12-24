@@ -54,6 +54,11 @@ func TestReadScript(t *testing.T) {
 		{script: "vitest run # all of them", why: "uses the shell"},
 		{script: "tsc -b && vitest run", why: "uses the shell"},
 		{script: "tsc", why: "calls \"tsc\""},
+		{script: "vitest run src/*.test.ts", why: "without quotes"},
+		{script: "jest src/?.js", why: "without quotes"},
+		{script: "jest --config cfg/*.json", why: "without quotes"},
+		{script: "vitest run 'src/*.test.ts'", runner: "vitest", args: []string{"src/*.test.ts"}, paths: []string{"src/*.test.ts"}},
+		{script: `jest "a[1]" --config=c*.js --coverage.include src/*.ts`, runner: "jest", args: []string{"a[1]", "--config=c*.js"}, paths: []string{"a[1]"}, configs: []string{"c*.js"}},
 		{script: "vitest related src/a.ts", why: "runs vitest \"related\""},
 		{script: "vitest typecheck", why: "runs vitest \"typecheck\""},
 		{script: "vitest run --shard=1/2", why: "not known"},
@@ -87,6 +92,48 @@ func TestReadScript(t *testing.T) {
 		if got.runner != tt.runner || !slices.Equal(got.args, tt.args) || !slices.Equal(got.paths, tt.paths) ||
 			!slices.Equal(got.configs, tt.configs) || !maps.Equal(got.env, tt.env) {
 			t.Errorf("%q = %+v", tt.script, got)
+		}
+	}
+}
+
+func TestCallsMembers(t *testing.T) {
+	for script, want := range map[string]bool{
+		"npm run test --workspaces --if-present": true,
+		"npm test -w a -w b":                     true,
+		"npm run test --workspace=back-end":      true,
+		"CI=1 npm test --workspaces":             true,
+		"pnpm -r test":                           true,
+		"pnpm --recursive run test":              true,
+		"pnpm --filter './packages/*' test":      true,
+		"pnpm --filter=a test":                   true,
+		"npm test":                               false,
+		"npm run test:all":                       false,
+		"pnpm -w test":                           false, // the workspace's root
+		"npm run x -- --workspaces":              false,
+		"yarn workspaces run test":               false,
+		"turbo run test -r":                      false,
+		"npm run a && npm test --workspaces":     false,
+		"pnpm -r test; true":                     false,
+		"pnpm -r test | cat":                     false,
+		"":                                       false,
+	} {
+		if got := callsMembers(script); got != want {
+			t.Errorf("callsMembers(%q) = %v", script, got)
+		}
+	}
+}
+
+func TestSupportedRunner(t *testing.T) {
+	for _, tt := range []struct {
+		runner, version string
+		ok              bool
+	}{
+		{"vitest", "1.6.1", false}, {"vitest", "0.34.0(x@1)", false}, {"vitest", "2.0.0", true}, {"vitest", "9.1.0(vite@8)", true},
+		{"jest", "28.1.3", false}, {"jest", "29.7.0", true}, {"jest", "31.0.0-alpha.1", true},
+		{"jest", "", true}, {"vitest", "link:../vitest", true},
+	} {
+		if err := supported(tt.runner, tt.version); (err == nil) != tt.ok || err != nil && !strings.Contains(err.Error(), "older than") {
+			t.Errorf("supported(%s, %s) = %v", tt.runner, tt.version, err)
 		}
 	}
 }

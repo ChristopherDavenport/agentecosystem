@@ -23,31 +23,32 @@ var nodeRunners = []string{"jest", "vitest"}
 type nodeLock struct {
 	members []string
 	// runners says which runners a directory installs (npm) or lists among
-	// its dependencies (pnpm).
-	runners map[string]map[string]bool
+	// its dependencies (pnpm), each with its version where one is given and
+	// "" where not.
+	runners map[string]map[string]string
 }
 
 func newNodeLock() nodeLock {
-	return nodeLock{runners: map[string]map[string]bool{}}
+	return nodeLock{runners: map[string]map[string]string{}}
 }
 
-func (l *nodeLock) install(dir, runner string) {
+func (l *nodeLock) install(dir, runner, version string) {
 	if l.runners[dir] == nil {
-		l.runners[dir] = map[string]bool{}
+		l.runners[dir] = map[string]string{}
 	}
-	l.runners[dir][runner] = true
+	l.runners[dir][runner] = version
 }
 
 // at is the directory a runner is installed in for a member: with npm the
 // nearest at or above the member, with pnpm the member when it lists the
 // runner and else the root, since pnpm puts nothing else where node looks.
-func (l *nodeLock) at(pnpm bool, member, runner string) (string, bool) {
+func (l *nodeLock) at(pnpm bool, member, runner string) (dir, version string, ok bool) {
 	for d := member; ; {
-		if l.runners[d][runner] {
-			return d, true
+		if version, ok := l.runners[d][runner]; ok {
+			return d, version, true
 		}
 		if d == "" {
-			return "", false
+			return "", "", false
 		}
 		i := strings.LastIndexByte(d, '/')
 		if pnpm || i < 0 {
@@ -65,21 +66,20 @@ func readNpmLock(src []byte) (nodeLock, error) {
 	d := json.NewDecoder(bytes.NewReader(src))
 	l := newNodeLock()
 	packages := false
-	var old []string // the runners a version 1 lockfile names
+	old := map[string]string{} // the runners a version 1 lockfile names
 	err := jsonKeys(d, func(key string) error {
 		switch key {
 		case "packages":
 			packages = true
-			return jsonKeys(d, func(k string) error {
-				l.npmPackage(k)
-				return jsonPass(d)
-			})
+			return jsonKeys(d, func(k string) error { return l.npmPackage(d, k) })
 		case "dependencies":
 			return jsonKeys(d, func(k string) error {
-				if slices.Contains(nodeRunners, k) {
-					old = append(old, k)
+				if !slices.Contains(nodeRunners, k) {
+					return jsonPass(d)
 				}
-				return jsonPass(d)
+				version, err := jsonVersion(d)
+				old[k] = version
+				return err
 			})
 		}
 		return jsonPass(d)
@@ -88,8 +88,8 @@ func readNpmLock(src []byte) (nodeLock, error) {
 		return nodeLock{}, err
 	}
 	if !packages {
-		for _, r := range old {
-			l.install("", r)
+		for r, version := range old {
+			l.install("", r, version)
 		}
 	}
 	slices.Sort(l.members)
@@ -97,22 +97,33 @@ func readNpmLock(src []byte) (nodeLock, error) {
 	return l, nil
 }
 
-// npmPackage takes one key of "packages": the path something is installed
-// at, or a member's directory.
-func (l *nodeLock) npmPackage(key string) {
-	if key == "" {
-		return
-	}
+// npmPackage takes one key of "packages", the path something is installed
+// at or a member's directory, and reads what it holds.
+func (l *nodeLock) npmPackage(d *json.Decoder, key string) error {
 	segs := strings.Split(key, "/")
 	i := slices.Index(segs, "node_modules")
-	if i < 0 {
-		l.members = append(l.members, key)
-		return
-	}
 	// A runner installed for one directory, not for a package inside another.
-	if rest := segs[i+1:]; len(rest) == 1 && slices.Contains(nodeRunners, rest[0]) {
-		l.install(strings.Join(segs[:i], "/"), rest[0])
+	if i >= 0 && len(segs) == i+2 && slices.Contains(nodeRunners, segs[i+1]) {
+		version, err := jsonVersion(d)
+		l.install(strings.Join(segs[:i], "/"), segs[i+1], version)
+		return err
 	}
+	if i < 0 && key != "" {
+		l.members = append(l.members, key)
+	}
+	return jsonPass(d)
+}
+
+// jsonVersion reads an object for its "version".
+func jsonVersion(d *json.Decoder) (string, error) {
+	var v struct {
+		Version any `json:"version"`
+	}
+	if err := d.Decode(&v); err != nil {
+		return "", err
+	}
+	s, _ := v.Version.(string)
+	return s, nil
 }
 
 // jsonKeys reads an object, giving each key to value, which reads what it
@@ -158,21 +169,23 @@ type pnpmScanner struct {
 	// imports says that the file has an importers block; without one the
 	// dependency blocks at the margin are the root's.
 	imports  bool
-	rootOnly map[string]bool // runners of such blocks
+	rootOnly map[string]string // runners of such blocks, with their versions
+	// runner is the dependency the lines are under, when it is one.
+	runner string
 }
 
 // readPnpmLock reads pnpm-lock.yaml of version 6 or 9 by its importers. An
 // older one without importers is the root alone.
 func readPnpmLock(src []byte) (nodeLock, error) {
-	s := &pnpmScanner{lock: newNodeLock(), rootOnly: map[string]bool{}}
+	s := &pnpmScanner{lock: newNodeLock(), rootOnly: map[string]string{}}
 	for line := range strings.Lines(string(src)) {
 		if err := s.line(strings.TrimRight(line, "\r\n")); err != nil {
 			return nodeLock{}, err
 		}
 	}
 	if !s.imports {
-		for r := range s.rootOnly {
-			s.lock.install("", r)
+		for r, version := range s.rootOnly {
+			s.lock.install("", r, version)
 		}
 		return s.lock, nil
 	}
@@ -194,12 +207,25 @@ func (s *pnpmScanner) line(line string) error {
 		return s.margin(body)
 	case s.top == "importers":
 		return s.inImporters(indent, body)
-	case indent == 2 && isDependencySection(s.top):
-		if name, _, ok := yamlKey(body); ok && slices.Contains(nodeRunners, name) {
-			s.rootOnly[name] = true
-		}
+	case isDependencySection(s.top):
+		s.atMargin(indent, body)
 	}
 	return nil
+}
+
+// atMargin reads the dependencies of a file without importers: "name:
+// version", or the name with its version below it.
+func (s *pnpmScanner) atMargin(indent int, body string) {
+	name, value, ok := yamlKey(body)
+	switch {
+	case indent == 2:
+		s.runner = ""
+		if ok && slices.Contains(nodeRunners, name) {
+			s.runner, s.rootOnly[name] = name, value
+		}
+	case indent == 4 && s.runner != "" && ok && name == "version":
+		s.rootOnly[s.runner] = strings.Trim(value, `'"`)
+	}
 }
 
 func isDependencySection(name string) bool {
@@ -210,7 +236,7 @@ func (s *pnpmScanner) margin(body string) error {
 	if body == "---" {
 		// Another document: pnpm keeps what its own tools need in one before
 		// the project's.
-		s.top, s.imports, s.lock, s.rootOnly = "", false, newNodeLock(), map[string]bool{}
+		s.top, s.imports, s.lock, s.rootOnly = "", false, newNodeLock(), map[string]string{}
 		return nil
 	}
 	key, value, ok := yamlKey(body)
@@ -252,7 +278,7 @@ func (s *pnpmScanner) inImporters(indent int, body string) error {
 	case !s.named:
 		return errPnpmLock
 	case indent == 4:
-		s.section = key
+		s.section, s.runner = key, ""
 		switch {
 		case isDependencySection(key) || key == "dependenciesMeta" || key == "configDependencies" || key == "packageManagerDependencies":
 			if value != "" && value != "{}" {
@@ -264,9 +290,13 @@ func (s *pnpmScanner) inImporters(indent int, body string) error {
 	case s.section == "":
 		return errPnpmLock
 	case indent == 6:
+		s.runner = ""
 		if isDependencySection(s.section) && slices.Contains(nodeRunners, key) {
-			s.lock.install(s.importer, key)
+			s.runner = key
+			s.lock.install(s.importer, key, "")
 		}
+	case indent == 8 && s.runner != "" && key == "version" && isDependencySection(s.section):
+		s.lock.install(s.importer, s.runner, strings.Trim(value, `'"`))
 	}
 	return nil
 }

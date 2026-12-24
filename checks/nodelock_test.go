@@ -124,3 +124,36 @@ func TestReadNpmLock(t *testing.T) {
 		}
 	}
 }
+
+func TestLockVersions(t *testing.T) {
+	npm := func(src string) nodeLock {
+		l, err := readNpmLock([]byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	pnpm := func(src string) nodeLock {
+		l, err := readPnpmLock([]byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	for name, tt := range map[string]struct {
+		lock    nodeLock
+		member  string
+		version string
+	}{
+		"npm":                   {npm(`{"packages":{"node_modules/vitest":{"version":"3.2.4","engines":{"node":"18"}}}}`), "", "3.2.4"},
+		"npm, the member's own": {npm(`{"packages":{"node_modules/vitest":{"version":"3.0.0"},"a":{},"a/node_modules/vitest":{"version":"1.0.0"}}}`), "a", "1.0.0"},
+		"npm 1":                 {npm(`{"lockfileVersion":1,"dependencies":{"vitest":{"version":"0.1.0"}}}`), "", "0.1.0"},
+		"pnpm":                  {pnpm("lockfileVersion: '9.0'\nimporters:\n  .:\n    devDependencies:\n      vitest:\n        specifier: ^3\n        version: 3.2.4(vite@6)\n      x:\n        specifier: 1\n        version: 9.9.9\n"), "", "3.2.4(vite@6)"},
+		"pnpm 6, no importers":  {pnpm("lockfileVersion: '6.0'\ndevDependencies:\n  vitest:\n    specifier: ^1\n    version: 1.2.0\n  x:\n    specifier: 1\n    version: 9.9.9\n"), "", "1.2.0"},
+		"pnpm 5":                {pnpm("lockfileVersion: 5.4\ndependencies:\n  vitest: 0.34.0\n"), "", "0.34.0"},
+	} {
+		if _, version, ok := tt.lock.at(false, tt.member, "vitest"); !ok || version != tt.version {
+			t.Errorf("%s: %q, %v; want %q", name, version, ok, tt.version)
+		}
+	}
+}

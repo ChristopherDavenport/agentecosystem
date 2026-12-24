@@ -81,17 +81,25 @@ func word(s string) string {
 	return fmt.Sprintf("%q", s)
 }
 
+// A shellWord is one word of a script. glob says it holds a pattern
+// character outside quotes, which the shell would have matched against the
+// files there are.
+type shellWord struct {
+	text string
+	glob bool
+}
+
 // shellWords splits a script as a shell would split one command, and
 // refuses whatever a shell would do more with.
-func shellWords(s string) ([]string, error) {
-	var words []string
+func shellWords(s string) ([]shellWord, error) {
+	var words []shellWord
 	var b strings.Builder
-	in := false // a word has begun
+	in, glob := false, false // a word has begun; it has a bare pattern character
 	end := func() {
 		if in {
-			words = append(words, b.String())
+			words = append(words, shellWord{b.String(), glob})
 			b.Reset()
-			in = false
+			in, glob = false, false
 		}
 	}
 	for i := 0; i < len(s); i++ {
@@ -115,6 +123,7 @@ func shellWords(s string) ([]string, error) {
 		default:
 			b.WriteByte(c)
 			in = true
+			glob = glob || c == '*' || c == '?' || c == '['
 		}
 	}
 	end()
@@ -146,7 +155,7 @@ func readScript(script string) (nodeScript, error) {
 		return s, err
 	}
 	for len(words) > 0 {
-		name, value, ok := assignment(words[0])
+		name, value, ok := assignment(words[0].text)
 		if !ok {
 			break
 		}
@@ -156,17 +165,17 @@ func readScript(script string) (nodeScript, error) {
 		s.env[name] = value
 		words = words[1:]
 	}
-	if len(words) > 0 && words[0] == "npx" {
+	if len(words) > 0 && words[0].text == "npx" {
 		words = words[1:]
 	}
 	if len(words) == 0 {
 		return s, errors.New("it calls no runner")
 	}
-	switch words[0] {
+	switch name := words[0].text; name {
 	case runnerVitest, runnerJest, runnerNode:
-		s.runner = words[0]
+		s.runner = name
 	default:
-		return s, fmt.Errorf("it calls %s, not vitest, jest or node --test", word(words[0]))
+		return s, fmt.Errorf("it calls %s, not vitest, jest or node --test", word(name))
 	}
 	if err := s.arguments(words[1:]); err != nil {
 		return s, err
@@ -190,7 +199,7 @@ func (s *nodeScript) nodeTest() error {
 	return nil
 }
 
-func (s *nodeScript) arguments(words []string) error {
+func (s *nodeScript) arguments(words []shellWord) error {
 	s.testAt = -1
 	options := toolOptions
 	if s.runner == runnerNode {
@@ -198,8 +207,13 @@ func (s *nodeScript) arguments(words []string) error {
 	}
 	positional := 0
 	for i := 0; i < len(words); i++ {
-		w := words[i]
+		w := words[i].text
 		if !strings.HasPrefix(w, "-") {
+			// The shell would have put files in its place; node takes the
+			// pattern itself.
+			if words[i].glob && s.runner != runnerNode {
+				return unquotedGlob(w)
+			}
 			positional++
 			if s.runner == runnerVitest && positional == 1 {
 				if w == "run" || w == "watch" {
@@ -229,7 +243,7 @@ func (s *nodeScript) arguments(words []string) error {
 		if strings.HasPrefix(name, "--coverage.") {
 			kind = optionDroppedValue
 			// Some are switches: what starts an option is no value.
-			if !joined && (i+1 >= len(words) || strings.HasPrefix(words[i+1], "-")) {
+			if !joined && (i+1 >= len(words) || strings.HasPrefix(words[i+1].text, "-")) {
 				kind = optionDropped
 			}
 		}
@@ -241,20 +255,23 @@ func (s *nodeScript) arguments(words []string) error {
 			if joined {
 				break
 			}
-			if i+1 >= len(words) || strings.HasPrefix(words[i+1], "-") {
+			if i+1 >= len(words) || strings.HasPrefix(words[i+1].text, "-") {
 				return fmt.Errorf("it gives %s no value", word(w))
 			}
 			i++
-			value = words[i]
+			value = words[i].text
+			if kind == optionKeptValue && words[i].glob && s.runner != runnerNode {
+				return unquotedGlob(value)
+			}
 			taken = append(taken, value)
 			// jest reads every word after --reporters as a reporter.
-			if s.runner == runnerJest && name == "--reporters" && i+1 < len(words) && !strings.HasPrefix(words[i+1], "-") {
+			if s.runner == runnerJest && name == "--reporters" && i+1 < len(words) && !strings.HasPrefix(words[i+1].text, "-") {
 				return errors.New("it gives --reporters more than one word")
 			}
 		case optionKept, optionDropped:
-			if !joined && i+1 < len(words) && (words[i+1] == "true" || words[i+1] == "false") {
+			if !joined && i+1 < len(words) && (words[i+1].text == "true" || words[i+1].text == "false") {
 				i++
-				taken = append(taken, words[i])
+				taken = append(taken, words[i].text)
 			}
 		}
 		if kind == optionDropped || kind == optionDroppedValue {
@@ -271,4 +288,40 @@ func (s *nodeScript) arguments(words []string) error {
 		}
 	}
 	return nil
+}
+
+func unquotedGlob(w string) error {
+	return fmt.Errorf("it gives %s without quotes, which the shell would have replaced with file names", word(w))
+}
+
+// workspaceFlags send an npm or pnpm command to the members of a workspace.
+var workspaceFlags = []string{"--filter", "--recursive", "--workspace", "--workspaces", "-r"}
+
+// callsMembers says whether a script is one npm or pnpm command that goes to
+// the workspace, and so does nothing but call the members' scripts.
+func callsMembers(script string) bool {
+	words, err := shellWords(script)
+	if err != nil {
+		return false
+	}
+	for len(words) > 0 {
+		if _, _, ok := assignment(words[0].text); !ok {
+			break
+		}
+		words = words[1:]
+	}
+	if len(words) == 0 || words[0].text != "npm" && words[0].text != "pnpm" {
+		return false
+	}
+	for _, w := range words[1:] {
+		name, _, _ := strings.Cut(w.text, "=")
+		switch {
+		case name == "--":
+			return false // what follows is the script's, not the manager's
+		// -w is npm's --workspace; to pnpm it is the workspace's root.
+		case slices.Contains(workspaceFlags, name) || name == "-w" && words[0].text == "npm":
+			return true
+		}
+	}
+	return false
 }

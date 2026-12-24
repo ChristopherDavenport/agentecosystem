@@ -160,9 +160,12 @@ type nodeProject struct {
 	root     nodePackage
 	lockfile string // "" when it has none that is known
 	lock     nodeLock
-	members  []nodeMember
-	notes    []string
-	unproven []string
+	// outsideWorkspace says that it is no pnpm workspace itself and lies
+	// under one.
+	outsideWorkspace bool
+	members          []nodeMember
+	notes            []string
+	unproven         []string
 }
 
 func (p *nodeProject) pnpm() bool { return p.lockfile == "pnpm-lock.yaml" }
@@ -195,6 +198,7 @@ func (t *nodeTree) load(dir string) (*nodeProject, error) {
 	}
 	p := &nodeProject{dir: dir, root: root, lock: newNodeLock()}
 	p.lockfile = t.chooseLockfile(p)
+	p.outsideWorkspace = t.underWorkspace(dir)
 	if p.lockfile != "" {
 		lock, err := t.readLock(path.Join(dir, p.lockfile))
 		if err != nil {
@@ -205,6 +209,13 @@ func (t *nodeTree) load(dir string) (*nodeProject, error) {
 	}
 	t.members(p)
 	return p, nil
+}
+
+// underWorkspace says whether a directory without a pnpm-workspace.yaml has
+// one above it.
+func (t *nodeTree) underWorkspace(dir string) bool {
+	const name = "pnpm-workspace.yaml"
+	return !t.isFile(dir, name) && slices.ContainsFunc(upTo(dir, "")[1:], func(d string) bool { return t.isFile(d, name) })
 }
 
 // chooseLockfile is the one the project installs from: that of the package

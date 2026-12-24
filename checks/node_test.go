@@ -48,7 +48,7 @@ func pnpmLock(importers map[string]string) string {
 		}
 		fmt.Fprintf(&b, "\n  %s:\n    devDependencies:\n", dir)
 		for _, d := range deps {
-			fmt.Fprintf(&b, "      %s:\n        specifier: 1\n        version: 1.0.0\n", d)
+			fmt.Fprintf(&b, "      %s:\n        specifier: 1\n        version: 99.0.0\n", d)
 		}
 	}
 	return b.String()
@@ -101,7 +101,7 @@ func TestDiscoverNode(t *testing.T) {
 			checks: []wantCheck{{name: "typescript-test", run: []string{": node ." + vitestAt}, setup: ": " + npmCI, reader: "js-test"}},
 		},
 		{
-			name: "members' scripts, where the root's calls them",
+			name: "members' scripts, where the root's does more than call them",
 			files: map[string]string{
 				"package.json": pkg("npm run test:scripts && npm run test --workspaces --if-present", `"workspaces":["packages/*"]`, `"packageManager":"npm@11"`),
 				"package-lock.json": npmLock("packages/a", "packages/b", "packages/c", "packages/d", "packages/e/f",
@@ -121,9 +121,38 @@ func TestDiscoverNode(t *testing.T) {
 					"packages/e/f: CI=1 node ../../.." + vitestAt,
 				},
 				setup: ": " + npmCI, reader: "js-test",
-				unproven: []string{`test script of "packages/d" is not understood`},
-				notes:    []string{"the test script of the root is not run itself"},
+				unproven: []string{`test script of "packages/d" is not understood`, "does more than call theirs"},
 			}},
+		},
+		{
+			name: "a root script that only calls the members'",
+			files: map[string]string{
+				"package.json":      pkg("npm run test --workspaces --if-present", `"workspaces":["a"]`),
+				"package-lock.json": npmLock("a", "node_modules/vitest"),
+				"a/package.json":    pkg("vitest run"),
+			},
+			checks: []wantCheck{{name: "typescript-test", run: []string{"a: node .." + vitestAt}, setup: ": " + npmCI, reader: "js-test",
+				notes: []string{"it calls the members'"}}},
+		},
+		{
+			name: "runners older than are read",
+			files: map[string]string{
+				"package.json":      pkg("npm test --workspaces", `"workspaces":["a","b"]`),
+				"package-lock.json": `{"packages":{"":{},"a":{},"b":{},"node_modules/vitest":{"version":"1.6.1"},"node_modules/jest":{"version":"29.7.0"}}}`,
+				"a/package.json":    pkg("vitest run"),
+				"b/package.json":    pkg("jest"),
+			},
+			checks: []wantCheck{{name: "typescript-test", run: []string{"b: node .." + jestAt}, setup: ": " + npmCI, reader: "js-test",
+				unproven: []string{`it runs vitest "1.6.1", which is older than 2`}}},
+		},
+		{
+			name: "pnpm under another workspace",
+			files: map[string]string{
+				"pnpm-workspace.yaml":   "packages:\n  - apps/*\n",
+				"tool/x/package.json":   pkg("node --test"),
+				"tool/x/pnpm-lock.yaml": pnpmLock(map[string]string{".": ""}),
+			},
+			checks: []wantCheck{{name: "typescript-test-tool-x", run: []string{"tool/x: node --test " + nodeR}, setup: "tool/x: " + pnpmCI + " --ignore-workspace", reader: "js-test"}},
 		},
 		{
 			name: "pnpm: the member's runner, else the root's",
@@ -144,7 +173,7 @@ func TestDiscoverNode(t *testing.T) {
 				},
 				setup: ": " + pnpmCI, reader: "js-test",
 				unproven: []string{`test script of "d" is not understood, so its tests may not be run: its lockfile installs no jest`},
-				notes:    []string{"is not run itself"},
+				notes:    []string{"it calls the members'"},
 			}},
 		},
 		{
@@ -628,6 +657,31 @@ func TestNodeWorkspaceRunsForReal(t *testing.T) {
 			runNode(t, root, d).want(t, true, "packages/a/test/x.js: adds: pass", "packages/b/b.test.js: breaks: fail")
 		})
 	}
+}
+
+// A project under a workspace that is not its own: without
+// --ignore-workspace pnpm installs the one above, nothing here, and succeeds.
+func TestPnpmUnderAWorkspaceRunsForReal(t *testing.T) {
+	root := nodeDir(t, map[string]string{
+		"package.json":          `{"name":"top","private":true}`,
+		"pnpm-workspace.yaml":   "packages:\n  - apps/*\n",
+		"apps/a/package.json":   `{"name":"a","version":"1.0.0"}`,
+		"tool/lib/package.json": `{"name":"lib","version":"1.0.0"}`,
+		"tool/lib/index.js":     "module.exports = 1;\n",
+		"tool/package.json":     `{"name":"tool","private":true,"scripts":{"test":"node --test"},"dependencies":{"lib":"file:./lib"}}`,
+		"tool/a.test.js":        "require('node:test')('has its dependency', () => require('lib'));\n",
+	}, "pnpm")
+	lock := cmd("tool", "pnpm", "install", "--lockfile-only", "--offline", "--ignore-scripts", "--ignore-workspace")
+	if out, err := runPlanCommand(root, lock); err != nil {
+		t.Skipf("no lockfile: %v\n%s", err, out)
+	}
+	d := derivedNode(t, root)
+	if len(d.Setup) != 1 || !slices.Contains(d.Setup[0].Argv, "--ignore-workspace") {
+		t.Fatalf("setup = %q", shown(d.Setup))
+	}
+	layOut(t, root, d.Plan.Remove)
+	setUp(t, root, d)
+	runNode(t, root, d).want(t, false, "tool/a.test.js: has its dependency: pass")
 }
 
 // installTree is a project of the committed lockfile of a runner, with the
