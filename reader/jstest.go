@@ -119,8 +119,10 @@ const (
 // own report stands, as with --passWithNoTests.
 //
 // vitest reports a test that did not finish as "pending", even in a file
-// it calls passed (vitest 2 and 4, when a worker is killed), so that is a
-// failure of the file. In a file of vitest that failed outside its tests,
+// it calls passed (vitest 2 and 4, when a worker is killed, with every test
+// pending that was not skipped), so that is a failure of the file. vitest 2
+// says it too of the tests under describe.todo: in a file it calls passed,
+// where a test passed, "pending" is a skip. In a file of vitest that failed outside its tests,
 // "skipped" tests are not told from ones a failed hook left out, and are
 // taken as not run. jest says "pending" for a skipped test.
 //
@@ -637,8 +639,13 @@ func jsFile(d *json.Decoder, res *jsResults, jest bool) error {
 	if jest || !outside {
 		outcomes[jsSkipped] = jsSkip
 	}
-	if jest {
+	switch {
+	case jest:
 		outcomes[jsPending], outcomes[jsDisabled] = jsSkip, jsSkip
+	case status == "passed" && f.count[jsPassed] > 0:
+		// The file ran: vitest 2's tests under describe.todo. A skip is
+		// not enough, which is known of a test that never ran.
+		outcomes[jsPending] = jsSkip
 	}
 	total, notRun := 0, 0
 	for s, n := range f.count {

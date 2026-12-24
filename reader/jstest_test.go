@@ -105,6 +105,10 @@ var jsWanted = map[string]map[string]jsWant{
 		// "c" is in a skipped suite, which node reports without it.
 		"vitest": {skipped: 3}, "jest": {skipped: 3}, "node": {skipped: 3},
 	},
+	"desctodo": {
+		// vitest 2 says "pending" of the test under describe.todo.
+		"vitest": {passed: 1, skipped: 1},
+	},
 	"unhandled": {
 		// vitest says it succeeded, and exits with status 1.
 		"vitest": {passed: 2},
@@ -417,6 +421,37 @@ func TestJSTestNodeLines(t *testing.T) {
 				t.Fatal(err)
 			}
 			if s.Passed != tt.passed || s.Failed != tt.failed || s.Unparsed != tt.unparsed {
+				t.Fatalf("summary = %+v", s)
+			}
+		})
+	}
+}
+
+func TestJSTestPendingOfVitest(t *testing.T) {
+	report := func(status string, tests ...string) string {
+		var all []string
+		for i, s := range tests {
+			all = append(all, `{"title":"t`+strconv.Itoa(i)+`","status":"`+s+`"}`)
+		}
+		return `{"numTotalTestSuites":1,"success":true,"testResults":[{"assertionResults":[` +
+			strings.Join(all, ",") + `],"status":"` + status + `","message":"","name":"a"}]}`
+	}
+	cases := []struct {
+		name                    string
+		in                      string
+		passed, failed, skipped int
+	}{
+		{"beside one that passed", report("passed", "passed", "pending"), 1, 0, 1},
+		{"every test", report("passed", "pending", "pending"), 0, 1, 0},
+		// A killed worker of vitest 2 and 4, in a file that skips a test.
+		{"beside a skipped one only", report("passed", "pending", "skipped", "pending"), 0, 1, 1},
+		{"beside a todo only", report("passed", "pending", "todo"), 0, 1, 1},
+		{"in a file that failed", report("failed", "passed", "pending"), 1, 1, 0},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			s := jsRead(t, []byte(tt.in))
+			if s.Passed != tt.passed || s.Failed != tt.failed || s.Skipped != tt.skipped {
 				t.Fatalf("summary = %+v", s)
 			}
 		})

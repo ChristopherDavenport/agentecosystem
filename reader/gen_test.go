@@ -330,6 +330,7 @@ test('parent fails',async t=>{await t.test('bad sub',()=>{throw new Error('bad')
 	"exit0":     {files: map[string]string{"good.test.js": jsGood, "exit.test.js": "test('one',()=>{}); test('exits',()=>{process.exit(0)}); test('after',()=>{})\n"}},
 	"only":      {files: map[string]string{"o.test.js": "describe('d',()=>{ it.only('chosen',()=>{}); it('other',()=>{}); it.skip('sk',()=>{}); it.todo('td') })\ntest('outer',()=>{})\n"}},
 	"allskip":   {files: map[string]string{"x.test.js": "test.skip('a',()=>{}); test.todo('b'); describe.skip('s',()=>{ it('c',()=>{}) })\n"}},
+	"desctodo":  {files: map[string]string{"x.test.js": "test('a',()=>{}); describe.todo('later',()=>{ test('b',()=>{}) })\n"}},
 	"unhandled": {files: map[string]string{"u.test.js": "test('good',async()=>{ setTimeout(()=>{throw new Error('late boom')},0); Promise.reject(new Error('floating')) })\ntest('next',async()=>{await new Promise(r=>setTimeout(r,50))})\n"}},
 	"nofiles":   {files: map[string]string{}},
 	"killed":    {files: map[string]string{"good.test.js": jsGood, "k.test.js": "test('first',()=>{}); test('killed',()=>{process.kill(process.pid,'SIGKILL')}); test('after',()=>{})\n"}},
@@ -367,6 +368,7 @@ var jsRecordings = map[string]string{
 	"only":      "vitest2 jest29 node18 node20 node22",
 	"allskip":   "vitest2 jest29 node18 node20 node22",
 	"unhandled": "vitest2 jest29 jest30 node18 node20 node22",
+	"desctodo":  "vitest2",
 	"nofiles":   "vitest2 vitest3 jest29 jest30 node18 node22",
 	"killed":    "vitest2 vitest3 vitest5 jest29 node18 node20 node22",
 }
