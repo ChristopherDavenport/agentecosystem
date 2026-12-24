@@ -80,20 +80,20 @@ optional `cross-env` with more of those words, then `vitest`, `jest` or
   `--experimental-test-module-mocks`, `--no-warnings`, `--conditions`/`-C`,
   `--env-file`, `--test-concurrency`, `--test-timeout`,
   `--test-force-exit`; jest's own `--forceExit`, `--detectOpenHandles`,
-  `--no-cache`; vitest's own `--no-file-parallelism`, `--fileParallelism`;
+  `--no-cache`, `--ci`; vitest's own `--no-file-parallelism`, `--fileParallelism`;
   and paths.
 - **dropped**: `run`, `--run`, `watch`, `--reporter`, `--reporters`,
   `--outputFile`, `--silent`, `--verbose`, `--color`, `--coverage` and what
   begins with `--coverage.`, `--test-reporter`,
-  `--test-reporter-destination`; jest's own `--ci`, `--watch`, `--watchAll`,
-  `--colors`, `--logHeapUsage`, `-u`/`--updateSnapshot`, `--bail`/`-b`;
+  `--test-reporter-destination`; jest's own `--no-coverage`, `--watch`,
+  `--watchAll`, `--colors`, `--logHeapUsage`, `-u`/`--updateSnapshot`, `--bail`/`-b`;
   vitest's own `--watch=false`, `--no-watch`, `--no-coverage`, `--bail`,
   `--hideSkippedTests`, `-u`/`--update`. So a changed snapshot fails and is
   not written, and a failure does not stop the tests after it.
 
-A snapshot that is missing, in a file or inline, is another matter: with its
-report on a pipe and no `CI` set, vitest and jest write it and the test
-passes. Neither `--ci` nor `CI` is added by the check.
+A missing snapshot is written and the test passes, unless the script has
+jest's `--ci`, which the check never adds: the person's snapshots are laid
+back, so a missing one is a new test's.
 
 Anything else is not understood: another argument (`--test-isolation=none`
 among them, which lets a test print a line the reader takes for node's), a

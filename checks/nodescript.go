@@ -83,7 +83,8 @@ var runnerOptions = map[string]map[string]scriptOption{
 	},
 	runnerJest: {
 		"--forceExit": optionKept, "--detectOpenHandles": optionKept, "--no-cache": optionKept,
-		"--ci": optionDropped, "--watch": optionDropped, "--watchAll": optionDropped, "--colors": optionDropped,
+		// --ci fails on a missing snapshot: the script's to say, and not added.
+		"--ci": optionKept, "--no-coverage": optionDropped, "--watch": optionDropped, "--watchAll": optionDropped, "--colors": optionDropped,
 		"--logHeapUsage": optionDropped, "-u": optionDropped, "--updateSnapshot": optionDropped,
 		"--bail": optionDroppedNumber, "-b": optionDroppedNumber,
 	},
