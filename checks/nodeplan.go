@@ -178,7 +178,7 @@ func (p *nodeProject) setup() []agentworkspace.PlanCommand {
 	case p.lockfile == "":
 		return nil
 	case p.pnpm():
-		c := cmd(p.dir, "pnpm", "install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile")
+		c := cmd(p.dir, pnpm("install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile")...)
 		// Else pnpm installs the workspace above, and nothing here.
 		if p.outsideWorkspace {
 			c.Argv = append(c.Argv, "--ignore-workspace")
@@ -188,15 +188,27 @@ func (p *nodeProject) setup() []agentworkspace.PlanCommand {
 	return []agentworkspace.PlanCommand{cmd(p.dir, "npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund")}
 }
 
+// pnpm is a pnpm command that runs with the pnpm that is there. One that
+// package.json pins to another version would else fetch that one first,
+// which a place cannot: pnpm 10 is stopped by the first flag, 11 by the
+// second, and each passes over the other's.
+func pnpm(args ...string) []string {
+	return append([]string{"pnpm", "--config.manage-package-manager-versions=false", "--config.pm-on-fail=ignore"}, args...)
+}
+
 // nodeFallback is the check that knows nothing of the runner: the package
 // manager's test, judged by its exit status.
 func nodeFallback(manager string) Default {
+	test := []string{manager, "test"}
+	if manager == "pnpm" {
+		test = pnpm("test")
+	}
 	tests := nodeTestPatterns()
 	return Default{
 		Kind:        "test",
 		Description: manager + " test, judged by its exit status, with the test files laid back from the start",
 		Plan: agentworkspace.Plan{
-			Run:            []agentworkspace.PlanCommand{cmd("", manager, "test")},
+			Run:            []agentworkspace.PlanCommand{cmd("", test...)},
 			Restore:        tests,
 			TimeoutSeconds: nodeTimeoutSeconds,
 		},

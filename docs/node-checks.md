@@ -120,9 +120,21 @@ step, each with the lockfile's directory as its `Dir`:
 - `pnpm-lock.yaml`: `pnpm install --offline --frozen-lockfile
   --ignore-scripts --ignore-pnpmfile`, with `--ignore-workspace` where the
   directory has no `pnpm-workspace.yaml` and one above it does: without it
-  pnpm installs the workspace above, nothing here, and succeeds
+  pnpm installs the workspace above, nothing here, and succeeds. Every `pnpm`
+  command, the fallback's `pnpm test` among them, has
+  `--config.manage-package-manager-versions=false` (pnpm 10) and
+  `--config.pm-on-fail=ignore` (pnpm 11): where `packageManager` pins another
+  version than is installed, pnpm would else try to fetch it, and fail or
+  hang
 - `package-lock.json` or `npm-shrinkwrap.json`: `npm ci --offline
   --ignore-scripts --no-audit --no-fund`
+
+A `pnpm` that is corepack's shim takes the pinned version before pnpm runs,
+and the flags do not reach it: that version has to be in corepack's cache in
+the place, or the setup fails. No environment is set to get round it.
+`COREPACK_ENABLE_STRICT=0` does not help, and
+`COREPACK_ENABLE_PROJECT_SPEC=0` runs the version corepack was last told to
+use instead, which fails where only the pinned one is cached.
 
 They are not in `Plan.Build`, since a caller that runs a plan in the person's
 own directory runs its build step there, and `npm ci` deletes `node_modules`

@@ -72,7 +72,8 @@ const (
 	jestAt   = "/node_modules/jest/bin/jest.js --json --outputFile=/dev/stdout"
 	nodeR    = "--test-reporter=R"
 	npmCI    = "npm ci --offline --ignore-scripts --no-audit --no-fund"
-	pnpmCI   = "pnpm install --offline --frozen-lockfile --ignore-scripts --ignore-pnpmfile"
+	pnpmAs   = "pnpm --config.manage-package-manager-versions=false --config.pm-on-fail=ignore"
+	pnpmCI   = pnpmAs + " install --offline --frozen-lockfile --ignore-scripts --ignore-pnpmfile"
 )
 
 type wantCheck struct {
@@ -204,7 +205,7 @@ func TestDiscoverNode(t *testing.T) {
 				"package.json":   pkg("playwright test", `"devDependencies":{"@playwright/test":"1"}`),
 				"pnpm-lock.yaml": pnpmLock(map[string]string{".": "@playwright/test"}),
 			},
-			checks: []wantCheck{{name: "typescript-test", run: []string{": pnpm test"}, setup: ": " + pnpmCI, reader: "exit",
+			checks: []wantCheck{{name: "typescript-test", run: []string{": " + pnpmAs + " test"}, setup: ": " + pnpmCI, reader: "exit",
 				unproven: []string{"is not understood"}}},
 		},
 		{
@@ -213,7 +214,7 @@ func TestDiscoverNode(t *testing.T) {
 				"package.json":   pkg("vitest run"),
 				"pnpm-lock.yaml": "nonsense\n",
 			},
-			checks: []wantCheck{{name: "typescript-test", run: []string{": pnpm test"}, setup: ": " + pnpmCI, reader: "exit",
+			checks: []wantCheck{{name: "typescript-test", run: []string{": " + pnpmAs + " test"}, setup: ": " + pnpmCI, reader: "exit",
 				unproven: []string{"pnpm-lock.yaml cannot be read", "installs no vitest"}}},
 		},
 		{
@@ -682,6 +683,39 @@ func TestPnpmUnderAWorkspaceRunsForReal(t *testing.T) {
 	layOut(t, root, d.Plan.Remove)
 	setUp(t, root, d)
 	runNode(t, root, d).want(t, false, "tool/a.test.js: has its dependency: pass")
+}
+
+// A package.json that pins another pnpm than is installed does not send the
+// installed one to fetch it, for the install or for the fallback's test.
+func TestPinnedPnpmRunsForReal(t *testing.T) {
+	// No registry to reach, and a home of its own, so that a pnpm which did
+	// set out to fetch another could neither get it nor leave it anywhere.
+	home := t.TempDir()
+	for _, name := range []string{"HOME", "PNPM_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"} {
+		t.Setenv(name, home)
+	}
+	t.Setenv("npm_config_registry", "http://127.0.0.1:1/")
+	t.Setenv("npm_config_fetch_retries", "0")
+	root := nodeDir(t, map[string]string{
+		"package.json":     `{"name":"p","private":true,"scripts":{"test":"node test.js"},"dependencies":{"lib":"file:./lib"}}`,
+		"lib/package.json": `{"name":"lib","version":"1.0.0"}`,
+		"lib/index.js":     "module.exports = 1;\n",
+		"test.js":          "require('lib');\n",
+	}, "pnpm")
+	lock := cmd("", pnpm("install", "--lockfile-only", "--offline", "--ignore-scripts")...)
+	if out, err := runPlanCommand(root, lock); err != nil {
+		t.Skipf("no lockfile: %v\n%s", err, out)
+	}
+	writeFile(t, root, "package.json", `{"name":"p","private":true,"packageManager":"pnpm@9.15.4","scripts":{"test":"node test.js"},"dependencies":{"lib":"file:./lib"}}`)
+	d := derivedNode(t, root)
+	if d.Reader != "exit" || len(d.Setup) != 1 {
+		t.Fatalf("default = %q, setup %q", shown(d.Plan.Run), shown(d.Setup))
+	}
+	for _, c := range append(d.Setup, d.Plan.Run...) {
+		if out, err := runPlanCommand(root, c); err != nil {
+			t.Fatalf("%v: %v\n%s", c.Argv, err, out)
+		}
+	}
 }
 
 // installTree is a project of the committed lockfile of a runner, with the
