@@ -112,6 +112,29 @@ func (s *server) takeTurn(ctx context.Context, sess session) (func(), error) {
 	}
 }
 
+// maxTSOpen is the most documents held open on a tsserver. It keeps the
+// project of each in memory, so those no query has named of late are
+// closed.
+const maxTSOpen = 8
+
+// tsKeepFew marks the document a query named and closes the ones named
+// longest ago past the bound. The caller holds syncMu.
+func (s *server) tsKeepFew(ctx context.Context, sess session, uri string) {
+	s.uses++
+	if d := s.docs[uri]; d != nil {
+		d.used = s.uses
+	}
+	for len(s.docs) > maxTSOpen {
+		oldest := ""
+		for u, d := range s.docs {
+			if oldest == "" || d.used < s.docs[oldest].used {
+				oldest = u
+			}
+		}
+		s.closeDoc(ctx, sess, oldest)
+	}
+}
+
 // tsRequest sends one request to tsserver and reads the body of its answer
 // into out, which may be nil.
 func tsRequest(ctx context.Context, conn *jsonrpc.Conn, command string, args, out any) error {
@@ -209,12 +232,22 @@ func (s *server) tsReport(sess session, note func(string)) reportFunc {
 			return nil, false, nil
 		}
 		// tsserver answers for the files it holds; one that changed since
-		// the last commit need not be one.
+		// the last commit need not be one. One opened to be asked about is
+		// closed again, so that no more projects stay loaded than queries
+		// have named.
 		s.syncMu.Lock()
+		_, wasOpen := s.docs[uri]
 		err := s.openDoc(ctx, sess, rel)
 		s.syncMu.Unlock()
 		if err != nil {
 			return nil, false, err
+		}
+		if !wasOpen {
+			defer func() {
+				s.syncMu.Lock()
+				defer s.syncMu.Unlock()
+				s.closeDoc(ctx, sess, uri)
+			}()
 		}
 		info, err := s.tsServes(ctx, sess, rel)
 		if err != nil {

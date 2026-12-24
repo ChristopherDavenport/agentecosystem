@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -178,5 +179,41 @@ func TestTypeScriptLoadsAgainOnlyWhenItMust(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Neither the files a change names nor the ones a query names stay open
+// past the bound, since each keeps its project in memory.
+func TestTypeScriptHoldsFewDocumentsOpen(t *testing.T) {
+	needTypeScript(t)
+	files := map[string]string{}
+	const n = maxTSOpen + 4
+	name := func(i int) string { return fmt.Sprintf("p%02d/a.ts", i) }
+	for i := range n {
+		files[name(i)], files[fmt.Sprintf("p%02d/tsconfig.json", i)] = "export const a = 1;\n", "{}"
+	}
+	ws, _ := tsPlace(t, files, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	defer cancel()
+	m := tsManager(ctx, t, ws)
+	for i := range n {
+		if err := ws.WriteFile(ctx, name(i), []byte("export const a: string = 1;\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	diags, err := m.Diagnostics(ctx, "")
+	if err != nil || !diags.Answered || !diags.Settled || len(diags.Diagnostics) != n {
+		t.Errorf("diagnostics = %+v, %v", diags, err)
+	}
+	if open := m.servers[0].syncedDocs(); len(open) != 0 {
+		t.Errorf("%d documents are open after diagnostics of files no query named", len(open))
+	}
+	for i := range n {
+		if res, err := m.Hover(ctx, Position{File: name(i), Line: 1, Symbol: "a"}); err != nil || !res.Answered || res.Text == "" {
+			t.Fatalf("hover = %+v, %v", res, err)
+		}
+	}
+	if open := m.servers[0].syncedDocs(); len(open) != maxTSOpen || slices.Contains(open, fileURI(ws.Root()+"/"+name(0))) {
+		t.Errorf("open = %v", open)
 	}
 }

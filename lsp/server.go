@@ -56,6 +56,7 @@ type server struct {
 
 	syncMu    sync.Mutex // one sync at a time; guards docs, listing and baselined
 	docs      map[string]*document
+	uses      int // counts the queries that named a document
 	listing   map[string]string
 	head      string // HEAD's object id at the last look
 	baselined bool
@@ -73,6 +74,7 @@ type server struct {
 type document struct {
 	version int
 	hash    string
+	used    int // when a query last named it, for a tsserver
 }
 
 func newServer(m *Manager, p Pair) *server {

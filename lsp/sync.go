@@ -226,6 +226,9 @@ func (s *server) prepare(ctx context.Context, sess session, file string) (behind
 		if err := s.openDoc(ctx, sess, file); err != nil {
 			return behind, note, err
 		}
+		if sess.ts != nil {
+			s.tsKeepFew(ctx, sess, fileURI(s.absPath(file)))
+		}
 	}
 	return behind, note, nil
 }
