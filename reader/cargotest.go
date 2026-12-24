@@ -38,8 +38,9 @@ type cargoMessage struct {
 	Reason    string `json:"reason"`
 	PackageID string `json:"package_id"`
 	Target    struct {
-		Kind []string `json:"kind"`
-		Name string   `json:"name"`
+		Kind    []string `json:"kind"`
+		Name    string   `json:"name"`
+		Edition string   `json:"edition"`
 	} `json:"target"`
 	Executable *string `json:"executable"`
 	Success    *bool   `json:"success"`
@@ -109,6 +110,12 @@ type cargoReader struct {
 	used    *cargoHeader // the latest header a block took
 	errored []*cargoHeader
 	block   *cargoBlock
+
+	// What names are settled from at the end (cargonames.go).
+	runs, docs []*cargoHeader // the "Running" and the doc-tests headers, in order
+	blocks     []cargoRecord
+	unpaired   bool // a bound was passed: the names stand as they are
+	merges     bool // a library of an edition whose doc tests are merged
 
 	compileFailed    map[string]bool
 	diag             tail   // what was printed since cargo's last progress line
@@ -241,6 +248,7 @@ func (c *cargoReader) message(line string) bool {
 		switch kind := m.Target.Kind[0]; kind {
 		case "lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro":
 			id = pkg
+			c.merges = c.merges || m.Target.Edition >= "2024"
 			c.remember(c.libraries, strings.ReplaceAll(name, "-", "_"), pkg)
 		case "test":
 			id = pkg + "::" + name
@@ -325,7 +333,12 @@ func parseCargoHeader(line string) *cargoHeader {
 func (c *cargoReader) header(h *cargoHeader) {
 	h.out.max = c.o.MaxFailureBytes
 	c.began = true
+	// Only a header cargo said failed needs what was printed under it.
+	if c.last != nil && !c.last.error {
+		c.last.out = tail{}
+	}
 	c.last = h
+	c.sawHeader(h)
 	c.progress()
 	if c.block != nil && c.block.header == nil {
 		c.block.header, c.used = h, h
@@ -624,9 +637,8 @@ func (c *cargoReader) finish(counts *[4]int) {
 	}
 	pkg := c.name(h)
 	early := counts == nil
-	if h != nil && (b.failed > 0 || early) {
-		h.failed = true
-	}
+	record := cargoRecord{header: h, failed: b.failed > 0 || early, kind: blockKind(b),
+		failures: len(c.s.Failures), ran: len(c.s.Ran)}
 	c.s.Passed += b.passed
 	c.s.Skipped += b.skipped
 	c.s.Failed += b.failed
@@ -649,6 +661,8 @@ func (c *cargoReader) finish(counts *[4]int) {
 		b.text.write("\n[the test binary ended before it reported its result]")
 		c.fail(Failure{Package: pkg, Test: test, Output: b.text.String()})
 	}
+	record.failuresEnd, record.ranEnd = len(c.s.Failures), len(c.s.Ran)
+	c.sawBlock(record)
 	c.block = nil
 }
 
@@ -686,6 +700,7 @@ func (c *cargoReader) end() {
 	if c.block != nil {
 		c.finish(nil)
 	}
+	c.settle()
 	// A binary with its own harness prints no result: cargo's word that it
 	// failed is all there is.
 	for _, h := range c.errored {

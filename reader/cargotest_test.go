@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -343,4 +344,93 @@ func FuzzCargoTest(f *testing.F) {
 			}
 		}
 	})
+}
+
+// Cargo's headers go to stderr and libtest's lines to stdout, so a header
+// can overtake the lines of the binary before it.
+func TestCargoTestNamesBlocksAtTheEnd(t *testing.T) {
+	const (
+		headerC = "     Running tests/c.rs (target/debug/deps/c-3333)\n"
+		headerH = "     Running tests/custom.rs (target/debug/deps/custom-4444)\n"
+		docs    = "   Doc-tests a\n"
+		okEnd   = "; 0 ignored; 0 measured; 0 filtered out;\n\n"
+	)
+	messages := artifact("pkg", "lib", "a", "a-1111") + artifact("pkg", "test", "b", "b-2222") +
+		artifact("pkg", "test", "c", "c-3333") + artifact("pkg", "test", "custom", "custom-4444") + builtTwo
+	block := func(tests ...string) string {
+		out := "\nrunning " + strconv.Itoa(len(tests)) + " tests\n"
+		for _, name := range tests {
+			out += "test " + name + " ... ok\n"
+		}
+		return out + "\ntest result: ok. " + strconv.Itoa(len(tests)) + " passed; 0 failed" + okEnd
+	}
+	const doc = "src/lib.rs - f (line 3)"
+	three := []string{"pkg|one|pass", "pkg::b|two|pass", "pkg::c|three|pass"}
+	tests := []struct {
+		name string
+		in   string
+		want cargoWant
+	}{
+		{"one header early", headerA + headerB + block("one") + block("two"),
+			cargoWant{passed: 2, ran: three[:2]}},
+		{"three headers early", headerA + headerB + headerC + block("one") + block("two") + block("three"),
+			cargoWant{passed: 3, ran: three}},
+		{"each a binary early", headerA + headerB + block("one") + headerC + block("two") + block("three"),
+			cargoWant{passed: 3, ran: three}},
+		{"the failure and its error line", headerA + "error: test failed, to rerun pass `--lib`\n" + headerB + failB + block("two"),
+			cargoWant{passed: 1, failed: 1, failures: []string{"pkg|two"}, ran: []string{"pkg|two|fail", "pkg::b|two|pass"}}},
+		{"an empty block ahead", headerA + headerB + block() + block("two"),
+			cargoWant{passed: 1, ran: three[1:2]}},
+		{"doc tests after", headerA + headerB + docs + block("one") + block("two") + block(doc),
+			cargoWant{passed: 3, ran: []string{three[0], three[1], "pkg (doc-tests)|" + doc + "|pass"}}},
+		{"the doc tests' header first", headerA + docs + block("one") + block(),
+			cargoWant{passed: 1, ran: three[:1]}},
+		{"empty binaries and empty doc tests", headerA + headerB + docs + block() + block("two") + block(),
+			cargoWant{passed: 1, ran: three[1:2]}},
+		// With a binary that prints no block the counts differ, and each
+		// block keeps the header it had.
+		{"a harness of its own", headerH + headerA + block("one") + headerB + block("two"),
+			cargoWant{passed: 2, ran: three[:2]}},
+		{"a harness of its own, and doc tests", headerH + headerA + block("one") + headerB + block("two") + docs + block(doc),
+			cargoWant{passed: 3, ran: []string{three[0], three[1], "pkg (doc-tests)|" + doc + "|pass"}}},
+		{"a harness of its own, and empty doc tests", headerA + block("one") + headerH + headerB + block("two") + docs + block(),
+			cargoWant{passed: 2, ran: three[:2]}},
+		// Two blocks of one library's doc tests, merged and not.
+		{"two blocks of doc tests", headerA + block() + docs + block(doc) + block("src/lib.rs - g (line 9) - compile fail"),
+			cargoWant{passed: 2, ran: []string{"pkg (doc-tests)|" + doc + "|pass", "pkg (doc-tests)|src/lib.rs - g (line 9) - compile fail|pass"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := Read("cargo-test", strings.NewReader(messages+tt.in), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkCargo(t, s, tt.want)
+		})
+	}
+}
+
+func TestCargoTestPastTheBoundOfBlocksLosesNothing(t *testing.T) {
+	one := headerA + "\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n"
+	in := strings.Repeat(one, maxCargoBlocks+10) + headerB + failB + errorB
+	s, err := Read("cargo-test", strings.NewReader(in), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCargo(t, s, cargoWant{failed: 1, failures: []string{"tests/b.rs|two"}, ran: []string{"tests/b.rs|two|fail"}})
+	if s.Truncated {
+		t.Error("truncated")
+	}
+}
+
+func TestIsDocTestName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"src/lib.rs - add (line 5)": true, "src/lib.rs - (line 3)": true,
+		"src/lib.rs - f (line 23) - compile fail": true, "src/lib.rs - f (line 2) - compile": true,
+		"tests::adds": false, "works": false, "a (line 3)": false, "a - b (line )": false, "a - b (line x)": false, "": false,
+	} {
+		if got := isDocTestName(name); got != want {
+			t.Errorf("isDocTestName(%q) = %v", name, got)
+		}
+	}
 }
