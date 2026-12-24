@@ -292,7 +292,8 @@ func goExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 // rust-toolchain), in the project's directory and in each one above it, and
 // either can keep the tests from running: a runner that runs nothing, a
 // toolchain that is a path. One the person's tree has not must stay absent;
-// one it has is a manifest, so that a change to it is shown.
+// one it has is a manifest, so that a change to it is shown. For the test
+// check it also lists the tests the person's files declare.
 func rustExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 	for up := dir; ; {
 		refused := false
@@ -321,7 +322,10 @@ func rustExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 		}
 	}
 	if kind == "test" {
-		d.ExpectNotes = []string{"the guard that the person's tests ran is off: Rust's tests are not listed yet"}
+		var members []string
+		d.Expect, members, d.ExpectNotes = rustExpectedTests(fsys, dir)
+		// A member's manifest says which of its tests are built.
+		d.Manifests = append(d.Manifests, members...)
 	}
 	return notes
 }

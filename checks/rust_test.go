@@ -72,7 +72,7 @@ func TestRustExtrasRemoveManifestsAndEnv(t *testing.T) {
 			if run.Dir != tt.dir || !maps.Equal(run.Env, map[string]string{"CARGO_TERM_COLOR": "never"}) {
 				t.Errorf("run = %+v", run)
 			}
-			if len(d.Expect) != 0 || len(d.ExpectNotes) != 1 || !strings.Contains(d.ExpectNotes[0], "guard") {
+			if len(d.Expect) != 0 || len(d.ExpectNotes) == 0 || !strings.HasPrefix(d.ExpectNotes[0], "the guard that the person's tests ran is off: ") {
 				t.Errorf("expect = %v, notes = %v", d.Expect, d.ExpectNotes)
 			}
 		})
