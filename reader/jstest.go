@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -207,7 +208,9 @@ func jsHead(s string, max int) string {
 	return s[:n]
 }
 
-// jsRel is the path of a report relative to root where it is under it.
+// jsRel is the path of a report relative to root where it is under it, and
+// as the report has it where it is not. A backslash separates only where
+// root is a path of Windows: elsewhere it is part of a name.
 func jsRel(root, p string) string {
 	if strings.HasPrefix(p, "file://") {
 		// node 18 names a test's file by its URL.
@@ -219,8 +222,16 @@ func jsRel(root, p string) string {
 	if root == "" {
 		return p
 	}
-	r := strings.TrimRight(strings.ReplaceAll(root, `\`, "/"), "/")
-	if rest, ok := strings.CutPrefix(strings.ReplaceAll(p, `\`, "/"), r+"/"); ok && rest != "" {
+	windows := strings.HasPrefix(root, `\\`) || len(root) > 1 && root[1] == ':'
+	// Cleaned first, so that ".." cannot lead out from under root.
+	cleaned := func(s string) string {
+		if windows {
+			s = strings.ReplaceAll(s, `\`, "/")
+		}
+		return path.Clean(s)
+	}
+	under := strings.TrimSuffix(cleaned(root), "/") + "/"
+	if rest, ok := strings.CutPrefix(cleaned(p), under); ok && rest != "" {
 		return rest
 	}
 	return p

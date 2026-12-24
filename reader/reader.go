@@ -40,7 +40,9 @@ type Options struct {
 	MaxInputBytes int64
 	// Root is the directory of the project as the run saw it: a path of a
 	// report under it is named relative to it, with forward slashes, and
-	// others stay as they are. Only the js-test reader uses it.
+	// others stay as they are. It must be the real path, with symbolic
+	// links resolved, since the runners report real paths. Only the
+	// js-test reader uses it.
 	Root string
 }
 

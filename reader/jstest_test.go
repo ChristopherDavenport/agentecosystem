@@ -452,6 +452,16 @@ func TestJSTestRoot(t *testing.T) {
 		{`C:\p`, `C:\p\test\a.js`, "test/a.js"},
 		{"/w", `D:\a.js`, `D:\a.js`},
 		{"/a b", "file:///a%20b/c.js", "c.js"},
+		{"/w", "/w/../etc/passwd", "/w/../etc/passwd"},
+		{"/w", "/w/test/../../etc/passwd", "/w/test/../../etc/passwd"},
+		{"/w", "/w/test/../a.js", "a.js"},
+		{"/w", "/w//test/a.js", "test/a.js"},
+		{"/w/.", "/w/test/a.js", "test/a.js"},
+		{"/w/x/..", "/w/a.js", "a.js"},
+		{"/w", `/w/a\b.js`, `a\b.js`},
+		{"/w", `/w\a.js`, `/w\a.js`},
+		{`C:/p`, `C:\p\a.js`, "a.js"},
+		{`\\host\share`, `\\host\share\a.js`, "a.js"},
 	}
 	for _, tt := range cases {
 		if got := jsRel(tt.root, tt.path); got != tt.want {
