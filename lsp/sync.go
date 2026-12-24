@@ -251,7 +251,7 @@ func (s *server) syncText(ctx context.Context, sess session, rel string, text []
 		if err := sess.conn.Notify(ctx, "textDocument/didOpen", map[string]any{
 			"textDocument": map[string]any{
 				"uri":        uri,
-				"languageId": s.pair.LanguageID,
+				"languageId": s.pair.languageID(rel),
 				"version":    d.version,
 				"text":       string(text),
 			},

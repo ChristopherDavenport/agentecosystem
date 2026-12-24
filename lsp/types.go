@@ -22,6 +22,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"path"
 	"slices"
 	"time"
 )
@@ -60,6 +62,9 @@ type Pair struct {
 	Globs []string `json:"globs"`
 	// LanguageID is the languageId sent in didOpen, such as "go".
 	LanguageID string `json:"languageId"`
+	// LanguageIDs, by a file's extension with its dot, such as ".tsx",
+	// replaces LanguageID for the files that have it.
+	LanguageIDs map[string]string `json:"languageIds,omitempty"`
 	// AwaitQuiescent says that the server answers initialize before it
 	// has loaded the project, and says through experimental/serverStatus
 	// when it has. A query waits for that, within its own bound, and is
@@ -79,8 +84,17 @@ type Pair struct {
 func (p Pair) clone() Pair {
 	p.Command = slices.Clone(p.Command)
 	p.Globs = slices.Clone(p.Globs)
+	p.LanguageIDs = maps.Clone(p.LanguageIDs)
 	p.InitializationOptions = slices.Clone(p.InitializationOptions)
 	return p
+}
+
+// languageID is the languageId a file is opened as.
+func (p Pair) languageID(file string) string {
+	if id := p.LanguageIDs[path.Ext(file)]; id != "" {
+		return id
+	}
+	return p.LanguageID
 }
 
 // A PairStatus is one pair's state, as Status lists it.

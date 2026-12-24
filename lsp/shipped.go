@@ -55,8 +55,17 @@ func Shipped() map[string]Pair {
 		"typescript": {
 			Ecosystem:  "typescript",
 			Command:    []string{"typescript-language-server", "--stdio"},
-			Globs:      []string{"**/*.{ts,tsx,js,jsx}"},
+			Globs:      []string{"**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"},
 			LanguageID: "typescript",
+			// Opened as TypeScript, the JSX of a .tsx or .jsx file is a
+			// syntax error.
+			LanguageIDs: map[string]string{
+				".tsx": "typescriptreact",
+				".js":  "javascript",
+				".mjs": "javascript",
+				".cjs": "javascript",
+				".jsx": "javascriptreact",
+			},
 		},
 		"python": {
 			Ecosystem:  "python",
