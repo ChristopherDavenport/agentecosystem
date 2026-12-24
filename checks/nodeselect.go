@@ -74,8 +74,35 @@ func (s nodeScript) option(name string) (value string, ok bool) {
 	return value, ok
 }
 
-// config reads a config file of the tree.
+// maxScannedBytes is how much JavaScript one Discover scans: a tree may
+// hold any amount, and each megabyte can take half a second.
+const maxScannedBytes = 32 << 20
+
+var errScanned = errors.New("the tree holds more JavaScript than is scanned")
+
+// scan says whether so many more bytes may be scanned, and takes them. Once
+// the bound is passed nothing more is.
+func (t *nodeTree) scan(bytes int) bool {
+	if t.scanned+bytes > maxScannedBytes {
+		t.scanned = maxScannedBytes + 1
+		return false
+	}
+	t.scanned += bytes
+	return true
+}
+
+// config reads a config file of the tree, once however many packages share
+// it.
 func (t *nodeTree) config(name string) (jsLit, error) {
+	if c, ok := t.configs[name]; ok {
+		return c.value, c.err
+	}
+	v, err := t.readConfig(name)
+	t.configs[name] = nodeConfigRead{v, err}
+	return v, err
+}
+
+func (t *nodeTree) readConfig(name string) (jsLit, error) {
 	dir, base := path.Split(name)
 	if !t.isFile(strings.TrimSuffix(dir, "/"), base) {
 		return jsLit{}, errors.New("it is not a file of the tree")
@@ -83,6 +110,9 @@ func (t *nodeTree) config(name string) (jsLit, error) {
 	src, err := readBounded(t.fsys, name)
 	if err != nil {
 		return jsLit{}, err
+	}
+	if !t.scan(len(src)) {
+		return jsLit{}, errScanned
 	}
 	return exported(src, name)
 }

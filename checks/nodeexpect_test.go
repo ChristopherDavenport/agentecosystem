@@ -2,12 +2,16 @@ package checks
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/ChristopherDavenport/agentecosystem/reader"
 )
@@ -536,5 +540,53 @@ func TestChangedSnapshotFailsForReal(t *testing.T) {
 				t.Errorf("the snapshot is %q, %v", left, err)
 			}
 		})
+	}
+}
+
+// Past what is scanned a file is held to having run a test, where it cannot
+// be that all of its tests may be skipped.
+func TestNodeScanIsBoundedInAll(t *testing.T) {
+	files := map[string]string{"package.json": pkg("jest"), "package-lock.json": npmLock("node_modules/jest")}
+	big := "it('a', () => {})\n//" + strings.Repeat("x", maxTestFileBytes-64) + "\n"
+	const extra = 4
+	for i := range maxScannedBytes/len(big) + extra {
+		files[fmt.Sprintf("a%02d.test.js", i)] = big
+	}
+	files["z-skips.test.js"] = "it.skip('b', () => {})"
+	files["z-plain.test.js"] = "it('c', () => {})"
+	got, d := listed(t, files)
+	named := 0
+	for _, line := range got {
+		if strings.HasSuffix(line, ": a") {
+			named++
+		}
+	}
+	if named != maxScannedBytes/len(big) || !slices.Contains(got, "z-plain.test.js") || slices.ContainsFunc(got, func(l string) bool { return strings.HasPrefix(l, "z-skips") }) {
+		t.Errorf("%d named of %q", named, got)
+	}
+	if !strings.Contains(strings.Join(d.ExpectNotes, "\n"), "past the 32 MiB") {
+		t.Errorf("notes = %q", d.ExpectNotes)
+	}
+}
+
+// cancelling is a tree that ends the context when a test file is opened.
+type cancelling struct {
+	fstest.MapFS
+	cancel context.CancelFunc
+}
+
+func (c cancelling) Open(name string) (fs.File, error) {
+	if strings.HasSuffix(name, ".test.js") {
+		c.cancel()
+	}
+	return c.MapFS.Open(name)
+}
+
+func TestNodeExpectHeedsTheContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tree := cancelling{mapTree(map[string]string{"package.json": pkg("node --test"), "a.test.js": "", "b.test.js": ""}), cancel}
+	if ds, _, err := Discover(ctx, tree, Options{Enabled: []string{"typescript"}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("checks = %s, %v", names(ds), err)
 	}
 }

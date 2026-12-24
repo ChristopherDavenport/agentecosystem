@@ -236,7 +236,7 @@ func describeRuns(runs []*nodeRun) string {
 }
 
 // check makes a project's check from what it runs.
-func (p *nodeProject) check(t *nodeTree, found *nodeFound, r nodeRuns) Default {
+func (p *nodeProject) check(ctx context.Context, t *nodeTree, found *nodeFound, r nodeRuns) Default {
 	var d Default
 	if r.fallback {
 		d = nodeFallback(p.manager())
@@ -254,7 +254,7 @@ func (p *nodeProject) check(t *nodeTree, found *nodeFound, r nodeRuns) Default {
 	d.Plan.Restore, d.Plan.Remove, d.Manifests = f.restore, f.remove, f.manifests
 	d.Tests = slices.Clone(f.restore)
 	if !r.fallback {
-		d.Expect, d.ExpectNotes = p.expect(t, found, r.runs)
+		d.Expect, d.ExpectNotes = p.expect(ctx, t, found, r.runs)
 	}
 	d.Unproven = p.unproven
 	return d
@@ -317,7 +317,10 @@ func nodeChecks(ctx context.Context, fsys *nodeTree, marked []string, opts walk.
 			}
 			checked = append(checked, p.dir)
 		}
-		def := p.check(fsys, &found, r)
+		def := p.check(ctx, fsys, &found, r)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		out = append(out, nodeCheck{dir: p.dir, def: def, notes: p.notes})
 	}
 	slices.Reverse(out)

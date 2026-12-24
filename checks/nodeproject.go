@@ -42,6 +42,15 @@ var otherLockfiles = []string{"yarn.lock", "bun.lock", "bun.lockb"}
 type nodeTree struct {
 	fsys   fs.FS
 	listed map[string]nodeListing
+	// scanned is how much JavaScript has been read as such, over all the
+	// tree's projects, and configs what each config said.
+	scanned int
+	configs map[string]nodeConfigRead
+}
+
+type nodeConfigRead struct {
+	value jsLit
+	err   error
 }
 
 type nodeListing struct {
@@ -50,7 +59,7 @@ type nodeListing struct {
 }
 
 func newNodeTree(fsys fs.FS) *nodeTree {
-	return &nodeTree{fsys: fsys, listed: map[string]nodeListing{}}
+	return &nodeTree{fsys: fsys, listed: map[string]nodeListing{}, configs: map[string]nodeConfigRead{}}
 }
 
 func (t *nodeTree) list(dir string) nodeListing {

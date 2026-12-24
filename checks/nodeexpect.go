@@ -2,6 +2,7 @@ package checks
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"maps"
 	"path"
@@ -37,7 +38,8 @@ func (t *nodeTree) directories(dir string) []string {
 
 // An expecting collects the expected tests of a project's commands.
 type expecting struct {
-	t *nodeTree
+	ctx context.Context
+	t   *nodeTree
 	// others are the directories of other projects and repositories.
 	others map[string]bool
 
@@ -46,8 +48,9 @@ type expecting struct {
 	read  int
 	stop  string
 
-	left, lost, unsure             int
+	left, lost, unsure, unscanned  int
 	leftAt, lostAt, lostWhy, never string
+	past                           string // the first file past what is scanned
 }
 
 type expectedFile struct {
@@ -123,6 +126,10 @@ func (x *expecting) file(name, runner string, sel nodeSelection) {
 	}
 	src, err := readBounded(x.t.fsys, name)
 	var toks []jsToken
+	if err == nil && !x.t.scan(len(src)) {
+		x.skim(name, runner, sel, src)
+		return
+	}
 	if err == nil {
 		ext := path.Ext(name)
 		toks, err = scanJS(src, ext != ".ts" && ext != ".mts" && ext != ".cts")
@@ -174,9 +181,28 @@ func (x *expecting) unread(name, runner string, sel nodeSelection, src []byte, w
 	if x.lost++; x.lostAt == "" {
 		x.lostAt, x.lostWhy = name, why.Error()
 	}
+	x.held(name, runner, sel, src)
+}
+
+func (x *expecting) held(name, runner string, sel nodeSelection, src []byte) {
 	if sel.failsEmpty || runner == runnerNode && strings.Contains(path.Base(name), "test") && bytes.Contains(src, []byte("node:test")) {
 		x.expected(name).any = true
 	}
+}
+
+// skipWords are how a file says that tests of it may not run.
+var skipWords = []string{"skip", "todo", "xit(", "xtest(", "xdescribe(", "fit(", "fdescribe(", ".only", "only:", "runIf"}
+
+// skim takes a file past what is scanned: it is held to having run a test,
+// unless it has a word by which all of its tests might not.
+func (x *expecting) skim(name, runner string, sel nodeSelection, src []byte) {
+	if x.unscanned++; x.past == "" {
+		x.past = name
+	}
+	if bytes.Contains(src, []byte("@playwright/test")) || slices.ContainsFunc(skipWords, func(w string) bool { return bytes.Contains(src, []byte(w)) }) {
+		return
+	}
+	x.held(name, runner, sel, src)
 }
 
 func (x *expecting) expected(name string) *expectedFile {
@@ -194,6 +220,9 @@ func (x *expecting) notes() []string {
 	if x.lost > 0 {
 		out = append(out, fmt.Sprintf("the tests of %d files are not named, since they cannot be followed, such as %q: %s", x.lost, x.lostAt, x.lostWhy))
 	}
+	if x.unscanned > 0 {
+		out = append(out, fmt.Sprintf("no test is named in %d files, past the %d MiB of JavaScript that are scanned, from %q on: each is held to having run a test, or not expected at all", x.unscanned, maxScannedBytes>>20, x.past))
+	}
 	if x.unsure > 0 {
 		out = append(out, fmt.Sprintf("%d files are not expected at all, since none of what they declare is sure to run, such as %q", x.unsure, x.never))
 	}
@@ -202,8 +231,8 @@ func (x *expecting) notes() []string {
 
 // expect lists the tests of the files a project's commands run. A command
 // whose files cannot be told leaves its own out, and the check unproven.
-func (p *nodeProject) expect(t *nodeTree, found *nodeFound, runs []*nodeRun) ([]Expected, []string) {
-	x := &expecting{t: t, others: map[string]bool{}, files: map[string]*expectedFile{}}
+func (p *nodeProject) expect(ctx context.Context, t *nodeTree, found *nodeFound, runs []*nodeRun) ([]Expected, []string) {
+	x := &expecting{ctx: ctx, t: t, others: map[string]bool{}, files: map[string]*expectedFile{}}
 	for _, o := range found.projects {
 		if o != p {
 			x.others[o.dir] = true
@@ -220,7 +249,8 @@ func (p *nodeProject) expect(t *nodeTree, found *nodeFound, runs []*nodeRun) ([]
 		}
 		for _, sel := range sels {
 			for _, name := range x.testFiles(sel) {
-				if x.stop != "" {
+				// The caller returns the context's error.
+				if x.stop != "" || x.ctx.Err() != nil {
 					return off(x.stop)
 				}
 				x.file(name, run.script.runner, sel)

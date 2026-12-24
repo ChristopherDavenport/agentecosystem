@@ -240,6 +240,10 @@ jest's `projects` and `runner`, a `--project`, and before vitest 4 a
 
 ### Which tests
 
+One `Discover` scans 32 MiB of JavaScript in all. A test file past that is
+held to having run a test and nothing more, or not expected at all where it
+has a word by which all its tests might be skipped, and a note counts them.
+
 The scanner tells strings, templates, comments, regular expressions, JSX and
 brackets apart. A file it cannot follow is expected to have run a test and
 nothing more (for node only when its name and text say it is node's test).
