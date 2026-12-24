@@ -353,8 +353,23 @@ func jsSource(runner, body string) string {
 
 // TestGenerateJS records the outputs of vitest, jest and node --test, with
 // the temporary directory written as /w. node is the one on PATH. vitest
-// and jest are those installed in JSTEST_LAB/<runner><major>, such as
-// JSTEST_LAB/vitest3/node_modules; nothing is installed here.
+// and jest are those installed in JSTEST_LAB/<runner><major>; nothing is
+// installed here, and a runner that is not there is left out.
+//
+// To make JSTEST_LAB, which needs the network, give each of vitest2,
+// vitest3, vitest4, vitest5, jest29 and jest30 a directory with a
+// package.json, {"type":"module"} for vitest and {} for jest, and in it run
+// npm install --save-dev with vitest@2, jest@29 and so on. Then
+//
+//	GENERATE_TESTDATA=all JSTEST_LAB=$lab go test -run TestGenerateJS ./reader/
+//
+// records them all again; with GENERATE_TESTDATA=1, only those missing.
+//
+// For another major of node, put first on PATH a script named node that
+// runs it, with the standard error joined to the standard output, such as
+//
+//	exec docker run --rm --network none -u "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
+//		-e NO_COLOR=1 node:20-alpine sh -c 'exec node "$@" 2>&1' sh "$@"
 func TestGenerateJS(t *testing.T) {
 	if os.Getenv("GENERATE_TESTDATA") == "" {
 		t.Skip("set GENERATE_TESTDATA to record the outputs of the JavaScript runners")

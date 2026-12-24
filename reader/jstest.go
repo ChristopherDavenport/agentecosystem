@@ -56,6 +56,7 @@ const (
 	jsMarkLetters = 40
 	jsMarkMax     = len(jsReportStart) + jsMarkLetters + 1
 
+	maxJSSilent  = 5      // files that reported no test, named in a failure
 	maxJSTests   = 100000 // tests remembered, to keep one of each name
 	maxJSFiles   = 10000  // files of node whose printed text is kept
 	maxJSNesting = 64     // node's nesting, and the depth of skipped JSON
@@ -99,7 +100,10 @@ const (
 // test: a test called process.exit(0), or the file has no test. It is
 // counted in Unparsed and nowhere else, and is no failure by itself; a
 // caller with a list of expected tests sees them missing. A suite that
-// node skips reports none of its tests; one Skipped stands for it.
+// node skips reports none of its tests; one Skipped stands for it. A run
+// of node that reports no test at all, as when it finds no test file, is a
+// failure that names the first of those files. For vitest and jest their
+// own report stands, as with --passWithNoTests.
 //
 // vitest reports a test that did not finish as "pending", even in a file
 // it calls passed (vitest 2 and 4, when a worker is killed), so that is a
@@ -804,6 +808,8 @@ type jsNode struct {
 	// bad are the files whose summary says they did not succeed.
 	bad  []string
 	lost int
+	// silent are the first files that passed and reported no test.
+	silent []string
 	// seen counts the results read, ran those the reporter says it
 	// printed, and summed those node's summary counts.
 	seen, ran, summed jsCounts
@@ -879,6 +885,9 @@ func (n *jsNode) test(ev jsEvent) {
 		// The file's own event.
 		if !failed {
 			n.res.unparsed++
+			if len(n.silent) < maxJSSilent {
+				n.silent = append(n.silent, jsHead(file, 200))
+			}
 			return
 		}
 		out := ""
@@ -993,6 +1002,13 @@ func (n *jsNode) finish(why func(string) string) *jsResults {
 	}
 	if n.finalSaidFail && res.failed() == 0 {
 		res.fail(testKey{}, why("the run did not succeed and names no failure"))
+	}
+	if len(res.recs) == 0 {
+		text := "no test was reported"
+		if len(n.silent) > 0 {
+			text += "; these files passed and reported none: " + strings.Join(n.silent, ", ")
+		}
+		res.fail(testKey{}, why(text))
 	}
 	return res
 }

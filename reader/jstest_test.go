@@ -117,8 +117,8 @@ var jsWanted = map[string]map[string]jsWant{
 		// vitest 2 and 3 print no report where they find no test.
 		"vitest2": {0, 1, 0, 0, []string{"|"}, "No test files found"},
 		"jest":    {0, 1, 0, 0, []string{"|"}, "No tests found"},
-		// node succeeds with no test, and says so.
-		"node": {},
+		// node succeeds with no test, and says so; that is no run of tests.
+		"node": {0, 1, 0, 0, []string{"|"}, "no test was reported"},
 	},
 	"killed": {
 		"vitest": {1, 1, 0, 0, []string{"test/k.test.js|"}, "did not run"},
@@ -371,6 +371,41 @@ func TestJSTestNodeLines(t *testing.T) {
 			}
 			if s.Passed != tt.passed || s.Failed != tt.failed || s.Unparsed != tt.unparsed {
 				t.Fatalf("summary = %+v", s)
+			}
+		})
+	}
+}
+
+func TestJSTestNodeReportsNoTest(t *testing.T) {
+	// A file that ran no test: its own passing event and no other.
+	silent := func(name string) string {
+		return jsLine(`{"type":"test:pass","file":"/w/%s","name":"%s","nesting":0,"self":true}`, name, name)
+	}
+	end := jsLine(`{"type":"end"}`)
+	var seven string
+	for i := range 7 {
+		seven += silent(fmt.Sprintf("f%d.test.js", i))
+	}
+	cases := []struct {
+		name                              string
+		in                                string
+		passed, failed, skipped, unparsed int
+		says                              string
+	}{
+		{"nothing but the end", end, 0, 1, 0, 0, "[no test was reported]"},
+		{"every file silent", silent("a.test.js") + silent("b.test.js") + end, 0, 1, 0, 2, "[no test was reported; these files passed and reported none: a.test.js, b.test.js]"},
+		{"the first five named", seven + end, 0, 1, 0, 7, "reported none: f0.test.js, f1.test.js, f2.test.js, f3.test.js, f4.test.js]"},
+		{"one with a test", silent("a.test.js") + jsLine(`{"type":"test:pass","file":"/w/b.test.js","name":"b","nesting":0}`) + end, 1, 0, 0, 1, ""},
+		{"one with a skipped suite", silent("a.test.js") + jsLine(`{"type":"test:pass","file":"/w/b.test.js","name":"b","nesting":0,"kind":"suite","skip":true}`) + end, 0, 0, 1, 1, ""},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			s := jsRead(t, []byte(tt.in))
+			if s.Passed != tt.passed || s.Failed != tt.failed || s.Skipped != tt.skipped || s.Unparsed != tt.unparsed {
+				t.Fatalf("summary = %+v", s)
+			}
+			if tt.says != "" && !strings.Contains(s.Failures[0].Output, tt.says) {
+				t.Fatalf("output = %q", s.Failures[0].Output)
 			}
 		})
 	}
