@@ -885,8 +885,7 @@ func changedPlace(t *testing.T, opts Options, repo bool, answer func(name string
 	t.Helper()
 	var mu sync.Mutex
 	var asked []string
-	var e *loadingEnv
-	e = newLoadingEnv(t, opts, func(_ *fakeWS, f *fakeServer) {
+	e := newLoadingEnv(t, opts, func(_ *fakeWS, f *fakeServer) {
 		f.on("initialize", func(context.Context, jsonRaw) (any, error) {
 			return map[string]any{"capabilities": map[string]any{"diagnosticProvider": map[string]any{}}}, nil
 		})
