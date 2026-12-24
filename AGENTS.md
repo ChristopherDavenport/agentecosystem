@@ -41,8 +41,9 @@ does not exist yet.
   `go-test-json`, `cargo-test`, `tap`, `junit`) into a bounded `Summary`.
   The output is written by project code: every string in a `Failure` is
   untrusted text. `cargo-test` reads stdout and stderr merged, where a header
-  of cargo's can come early or late; `cargonames.go` settles which binary a
-  block of results is of at the end. Its ids are cargo-nextest's
+  of cargo's can come early or late, or inside a line of libtest's:
+  `cargosplit.go` puts a cut line together again, and `cargonames.go` settles
+  which binary a block of results is of at the end. Its ids are cargo-nextest's
   (`pkg::target`), and `checks` builds the same ones for `Expect`.
   `GENERATE_TESTDATA=1 go test -run TestGenerate ./reader/` records the
   Go and cargo outputs missing from `reader/testdata`; `=all` rewrites them.

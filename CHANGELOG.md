@@ -15,6 +15,10 @@ versions may break the API.
   before it reports its result, as when a test calls
   `std::process::exit(0)`, is a failure even where cargo exits 0; so are a
   package that does not compile and a failed binary with its own harness.
+  Where a container carries stdout and stderr apart and a line of cargo's
+  lands inside one of a test binary's, the line is put together again. A
+  header of cargo's that is itself cut in two is not, and a good run can then
+  be judged failed; a container that merges the two streams has neither.
 - `checks`: a Rust project's `Expect` lists the tests its packages' `tests`
   directories declare, so `Judge` finds one that did not run. What is not
   sure to run (an attribute that is not known, a `[[test]]` target, a module
