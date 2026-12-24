@@ -448,7 +448,9 @@ func TestGenerateJS(t *testing.T) {
 			case "vitest":
 				args = []string{"node_modules/vitest/vitest.mjs", "run", "--reporter=json", "--outputFile=/dev/stdout"}
 			case "jest":
-				args = []string{"node_modules/jest/bin/jest.js", "--json"}
+				// To a file, else what jest writes to stderr lands inside
+				// a long report.
+				args = []string{"node_modules/jest/bin/jest.js", "--json", "--outputFile=/dev/stdout"}
 			}
 			if installed != "" {
 				if manifest, err = os.ReadFile(filepath.Join(installed, "package.json")); err != nil {
