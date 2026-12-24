@@ -92,7 +92,9 @@ func (r *nodeRun) command() agentworkspace.PlanCommand {
 		// vitest 5 writes its report to a file unless one is named.
 		argv = append([]string{"node", r.at + "/node_modules/vitest/vitest.mjs", "run", "--reporter=json", "--outputFile=/dev/stdout"}, s.args...)
 	case runnerJest:
-		argv = append([]string{"node", r.at + "/node_modules/jest/bin/jest.js", "--json"}, s.args...)
+		// The report on stdout shares the pipe with what jest writes to
+		// stderr, which lands inside a long one; a named file is written whole.
+		argv = append([]string{"node", r.at + "/node_modules/jest/bin/jest.js", "--json", "--outputFile=/dev/stdout"}, s.args...)
 	case runnerNode:
 		argv = slices.Concat([]string{"node"}, s.args[:s.testAt+1], []string{"--test-reporter=" + reader.JSTestNodeReporter}, s.args[s.testAt+1:])
 	}

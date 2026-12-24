@@ -96,18 +96,21 @@ close. So are:
 | Runner | Command |
 |---|---|
 | vitest | `node <at>/node_modules/vitest/vitest.mjs run --reporter=json --outputFile=/dev/stdout …` |
-| jest | `node <at>/node_modules/jest/bin/jest.js --json …` |
+| jest | `node <at>/node_modules/jest/bin/jest.js --json --outputFile=/dev/stdout …` |
 | node | `node … --test --test-reporter=data:text/javascript,… …` |
 
-`<at>` is the member (`.`) or the way up to the project, by where the lockfile
-installs the runner: with npm the nearest at or above the member, with pnpm
-the member where it lists it and else the root. `npm exec` and `pnpm exec`
-are not used: both take a script shell and node options from an `.npmrc`,
-`pnpm` runs `.pnpmfile.cjs`, and `npm exec` runs a version from its cache
-where the project has none. Standard output must be a pipe, as it is in a
-place, since vitest opens it by name. vitest 5 writes its report to a file
-without the output file. node's reporter prints each event as one line of
-JSON with its file, which neither its TAP nor its default output gives.
+`<at>` is the member (`.`) or the way up to the project, by where the
+lockfile installs the runner: with npm the nearest at or above the member,
+with pnpm the member where it lists it and else the root. `npm exec` and
+`pnpm exec` are not used: both take a script shell and node options from an
+`.npmrc`, `pnpm` runs `.pnpmfile.cjs`, and `npm exec` runs a version from its
+cache where the project has none. Standard output must be a pipe, as it is in
+a place, since vitest and jest open it by name. jest is given the output file
+too: without it its report shares the pipe with what it writes to stderr,
+which then lands inside a long report and a good run reads as failed. vitest
+5 writes its report to a file without the output file. node's reporter prints
+each event as one line of JSON with its file, which neither its TAP nor its
+default output gives.
 
 ## Dependencies
 

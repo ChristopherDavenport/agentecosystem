@@ -445,3 +445,18 @@ func TestExpectedAgreesWithJest(t *testing.T) {
 		"__tests__/more.js":    {"required > by name"},
 	})
 }
+
+// A report longer than a pipe holds comes out whole, however much the tests
+// log: the log goes to stderr, which shares the pipe.
+func TestLongJestReportIsReadForReal(t *testing.T) {
+	root := installTree(t, "jest", map[string]string{
+		"package.json": manifest(t, "jest", "jest"),
+		"loud.test.js": "test('loud', () => { console.log('x'.repeat(3 << 20)) })\n",
+		"many.test.js": "for (let i = 0; i < 3000; i++) { test('number ' + i, () => {}) }\n",
+	})
+	d := derivedNode(t, root)
+	setUp(t, root, d)
+	if r := runNode(t, root, d); r.exit || r.failed != 0 || r.passed != 3001 {
+		t.Fatalf("exit failed %v, %d passed, %d failed", r.exit, r.passed, r.failed)
+	}
+}

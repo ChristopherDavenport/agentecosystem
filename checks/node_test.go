@@ -69,7 +69,7 @@ func shown(cmds []agentworkspace.PlanCommand) []string {
 
 const (
 	vitestAt = "/node_modules/vitest/vitest.mjs run --reporter=json --outputFile=/dev/stdout"
-	jestAt   = "/node_modules/jest/bin/jest.js --json"
+	jestAt   = "/node_modules/jest/bin/jest.js --json --outputFile=/dev/stdout"
 	nodeR    = "--test-reporter=R"
 	npmCI    = "npm ci --offline --ignore-scripts --no-audit --no-fund"
 	pnpmCI   = "pnpm install --offline --frozen-lockfile --ignore-scripts --ignore-pnpmfile"
