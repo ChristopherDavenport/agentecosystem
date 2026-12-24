@@ -18,6 +18,7 @@ const (
 	litBool
 	litArray
 	litObject
+	litDefaults // "...configDefaults.exclude" in an array
 )
 
 // A jsLit is a value of a config.
@@ -29,6 +30,30 @@ type jsLit struct {
 	props map[string]jsLit
 	// spread says that the object or array holds what could be anything.
 	spread bool
+}
+
+// defaultExclude stands in a list for what vitest excludes by default, which
+// depends on its version. No pattern holds a NUL.
+const defaultExclude = "\x00configDefaults.exclude"
+
+// excludeList is stringList for vitest's exclude, which may take in the
+// defaults.
+func (v jsLit) excludeList() ([]string, bool) {
+	if v.kind != litArray || v.spread {
+		return nil, false
+	}
+	out := make([]string, 0, len(v.items))
+	for _, e := range v.items {
+		switch e.kind {
+		case litString:
+			out = append(out, e.str)
+		case litDefaults:
+			out = append(out, defaultExclude)
+		default:
+			return nil, false
+		}
+	}
+	return out, true
 }
 
 // stringList gives an array of strings written out.
@@ -54,14 +79,20 @@ func (v jsLit) oneOrMore() ([]string, bool) {
 	return v.stringList()
 }
 
-// literal reads the value written between from and to.
-func (a *jsAnalysis) literal(from, to, depth int) jsLit {
-	// A type said of a value does not change it.
+// untyped gives where a value ends without the type said of it, which does
+// not change it.
+func (a *jsAnalysis) untyped(from, to int) int {
 	for i := from; i < to; i = a.after(i) {
 		if i > from && (a.is(i, "as") || a.is(i, "satisfies")) {
-			to = i
+			return i
 		}
 	}
+	return to
+}
+
+// literal reads the value written between from and to.
+func (a *jsAnalysis) literal(from, to, depth int) jsLit {
+	to = a.untyped(from, to)
 	if from >= to || depth > maxTomlDepth {
 		return jsLit{}
 	}
@@ -76,6 +107,10 @@ func (a *jsAnalysis) literal(from, to, depth int) jsLit {
 	case a.is(from, "["):
 		out := jsLit{kind: litArray}
 		for _, e := range a.arguments(from) {
+			if a.spreadsDefaults(e[0], e[1]) {
+				out.items = append(out.items, jsLit{kind: litDefaults})
+				continue
+			}
 			out.spread = out.spread || a.is(e[0], "...")
 			out.items = append(out.items, a.literal(e[0], e[1], depth+1))
 		}
@@ -84,6 +119,32 @@ func (a *jsAnalysis) literal(from, to, depth int) jsLit {
 		return a.object(from, depth)
 	}
 	return jsLit{}
+}
+
+// spreadsDefaults says whether an element is "...configDefaults.exclude",
+// with configDefaults vitest's.
+func (a *jsAnalysis) spreadsDefaults(from, to int) bool {
+	return a.defaults && to-from == 4 && a.is(from, "...") && a.is(from+1, "configDefaults") && a.is(from+2, ".") && a.is(from+3, "exclude")
+}
+
+// importsDefaults says whether the file takes configDefaults, by that name,
+// from vitest.
+func (a *jsAnalysis) importsDefaults() bool {
+	for i := 0; i < len(a.toks); i = a.after(i) {
+		if !a.is(i, "import") {
+			continue
+		}
+		end, module, ok := a.from(i + 1)
+		if !ok || module != "vitest/config" && module != "vitest" {
+			continue
+		}
+		for j := i + 1; j < end; j++ {
+			if a.is(j, "configDefaults") && !a.is(j+1, "as") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *jsAnalysis) object(open, depth int) jsLit {
@@ -120,24 +181,85 @@ func exported(src []byte, name string) (jsLit, error) {
 		return jsLit{}, err
 	}
 	a := &jsAnalysis{toks: toks}
+	a.defaults = a.importsDefaults()
 	at, err := a.exportAt(path.Ext(name) == ".json")
 	if err != nil {
 		return jsLit{}, err
 	}
-	if a.is(at, "defineConfig") || a.is(at, "defineProject") || a.is(at, "defineWorkspace") {
-		if !a.is(at+1, "(") {
-			return jsLit{}, errConfig
-		}
-		args := a.arguments(at + 1)
-		if len(args) != 1 || !a.ends(a.after(at+1)) {
-			return jsLit{}, errConfig
-		}
-		return a.written(a.literal(args[0][0], args[0][1], 0))
-	}
-	if at >= len(a.toks) || !a.ends(a.after(at)) {
+	end, ok := a.expressionEnd(at)
+	if !ok {
 		return jsLit{}, errConfig
 	}
-	return a.written(a.literal(at, a.after(at), 0))
+	return a.written(a.configValue(at, end, true))
+}
+
+// defines says whether the call that wraps a config begins at i.
+func (a *jsAnalysis) defines(i int) bool {
+	return (a.is(i, "defineConfig") || a.is(i, "defineProject") || a.is(i, "defineWorkspace")) && a.is(i+1, "(")
+}
+
+// expressionEnd gives where the expression at i ends, when it is one value
+// and nothing is done with it.
+func (a *jsAnalysis) expressionEnd(i int) (int, bool) {
+	if i >= len(a.toks) {
+		return 0, false
+	}
+	end := a.after(i)
+	if a.defines(i) {
+		end = a.after(i + 1)
+	}
+	return end, a.ends(end)
+}
+
+// configValue reads a config between from and to: written out, given to
+// defineConfig, or, where follow allows, a const that is one of those.
+func (a *jsAnalysis) configValue(from, to int, follow bool) jsLit {
+	to = a.untyped(from, to)
+	switch {
+	case a.defines(from) && a.after(from+1) == to:
+		if args := a.arguments(from + 1); len(args) == 1 {
+			return a.configValue(args[0][0], args[0][1], follow)
+		}
+		return jsLit{}
+	case follow && to == from+1 && a.isName(from):
+		if value, end, ok := a.constant(a.toks[from].text); ok {
+			return a.configValue(value, end, false)
+		}
+		return jsLit{}
+	}
+	return a.literal(from, to, 0)
+}
+
+// constant finds the value of a const of the file's top that is named where
+// it is declared and in one other place, the export: what is named elsewhere
+// too may be changed there.
+func (a *jsAnalysis) constant(name string) (from, to int, ok bool) {
+	uses := 0
+	for i, t := range a.toks {
+		if t.kind == jsIdent && t.text == name && !a.member(i) && !(a.is(i+1, ":") && (a.is(i-1, "{") || a.is(i-1, ","))) {
+			uses++
+		}
+	}
+	if uses != 2 {
+		return 0, 0, false
+	}
+	for i := 0; i < len(a.toks); i = a.after(i) {
+		if !a.is(i, "const") || !a.is(i+1, name) {
+			continue
+		}
+		eq := i + 2
+		if a.is(eq, ":") { // a type, as TypeScript says it
+			for eq < len(a.toks) && eq < i+maxReturnType && !a.is(eq, "=") && !a.is(eq, ";") {
+				eq = a.after(eq)
+			}
+		}
+		if !a.is(eq, "=") {
+			return 0, 0, false
+		}
+		end, ok := a.expressionEnd(eq + 1)
+		return eq + 1, end, ok
+	}
+	return 0, 0, false
 }
 
 func (a *jsAnalysis) written(v jsLit) (jsLit, error) {

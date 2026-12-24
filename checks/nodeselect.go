@@ -130,11 +130,9 @@ func readVitestConfig(v jsLit) (vitestConfig, error) {
 		case "include":
 			c.include, ok = value.stringList()
 		case "exclude":
-			c.exclude, ok = value.stringList()
+			c.exclude, ok = value.excludeList()
 		case "projects", "workspace":
-			if c.projects, ok = value.stringList(); !ok {
-				c.inline, ok = inlineProjects(value)
-			}
+			c.projects, c.inline, ok = readProjects(value)
 		case "dir":
 			c.dir, ok = value.str, value.kind == litString
 		case "root":
@@ -156,25 +154,28 @@ func readVitestConfig(v jsLit) (vitestConfig, error) {
 	return c, nil
 }
 
-// inlineProjects reads projects written out in the config, each with what it
-// runs. One that extends another takes options from elsewhere, and is not
-// read.
-func inlineProjects(v jsLit) ([]vitestConfig, bool) {
+// readProjects reads the projects of a config: patterns of directories, and
+// projects written out, each with what it runs. One that extends another takes
+// options from elsewhere, and is not read.
+func readProjects(v jsLit) (patterns []string, inline []vitestConfig, ok bool) {
 	if v.kind != litArray || v.spread {
-		return nil, false
+		return nil, nil, false
 	}
-	var out []vitestConfig
 	for _, item := range v.items {
+		if item.kind == litString {
+			patterns = append(patterns, item.str)
+			continue
+		}
 		if _, extends := item.props["extends"]; extends || item.kind != litObject || item.spread {
-			return nil, false
+			return nil, nil, false
 		}
 		c, err := readVitestConfig(item)
 		if err != nil || c.projects != nil || c.inline != nil {
-			return nil, false
+			return nil, nil, false
 		}
-		out = append(out, c)
+		inline = append(inline, c)
 	}
-	return out, len(out) > 0
+	return patterns, inline, len(v.items) > 0
 }
 
 func here(v jsLit) bool { return v.kind == litString && (v.str == "." || v.str == "./") }
@@ -262,10 +263,12 @@ func (t *nodeTree) vitestSelections(run *nodeRun) ([]nodeSelection, error) {
 	if c.include != nil || c.exclude != nil || c.dir != "" {
 		return nil, errors.New("its config has projects and says which files to run")
 	}
-	if c.projects != nil {
-		return t.vitestProjects(at, c, version, s.paths)
-	}
 	var out []nodeSelection
+	if c.projects != nil {
+		if out, err = t.vitestProjects(at, c, version, s.paths); err != nil {
+			return nil, err
+		}
+	}
 	for _, project := range c.inline {
 		project.passEmpty = project.passEmpty || c.passEmpty
 		sel, err := vitestSelection(at, project, version, s.paths)
@@ -327,7 +330,11 @@ func vitestSelection(root string, c vitestConfig, version int, filters []string)
 		include = []string{"**/*.{test,spec}.?(c|m)[jt]s?(x)"}
 	}
 	if exclude == nil {
-		exclude = vitestExcluded(version)
+		exclude = []string{defaultExclude}
+	}
+	if i := slices.Index(exclude, defaultExclude); i >= 0 {
+		exclude = slices.Concat(exclude[:i], vitestExcluded(version), exclude[i+1:])
+		exclude = slices.DeleteFunc(exclude, func(p string) bool { return p == defaultExclude })
 	}
 	in, err := globs("", include)
 	if err != nil {

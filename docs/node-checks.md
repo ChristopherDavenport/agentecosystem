@@ -212,10 +212,11 @@ repository, or behind a symbolic link. `.gitignore` has no part in it.
   excludes by default (before 4 `dist`, `cypress`, config files and more; from
   4 `node_modules` and `.git`). The config is the one `--config` names, or the
   first `vitest.config.*` or `vite.config.*` at or above the package (or
-  `--root`). Read: `include`, `exclude`, `dir`, `globals`, `passWithNoTests`,
-  and `projects` as directories, each with a config of its own, or written out
-  with no `extends`. `--dir`, `--root` and the arguments, which are filters,
-  apply.
+  `--root`). Read: `include`, `exclude` (which may take in
+  `...configDefaults.exclude`), `dir`, `globals`, `passWithNoTests`, and
+  `projects`: patterns of directories, each with a config of its own, and
+  projects written out with no `extends`. `--dir`, `--root` and the
+  arguments, which are filters, apply.
 - **jest**: its `testMatch` for the version, under `rootDir`. The config is
   the one `--config` names, or `jest.config.*` or the `jest` key of
   `package.json` in the package. Read: `rootDir`, `roots`, `testMatch`,
@@ -228,9 +229,11 @@ repository, or behind a symbolic link. `.gitignore` has no part in it.
   TypeScript's only where the script has node strip the types. A directory
   named as an argument is not looked into.
 
-A config is read as text. What it exports must be an object written out, or one
-given to `defineConfig` or the like, and the values above plain: `mergeConfig`,
-a spread, a function or a variable there leaves the command's files unexpected,
+A config is read as text. What it exports must be an object written out, one
+given to `defineConfig` or the like, or a `const` of the file that is one of
+those and is named nowhere but there and in the export; and the values above
+plain: `mergeConfig`, a spread, a function or a variable there leaves the
+command's files unexpected,
 and `Unproven` says which and why. So do `root`, `testNamePattern`, `shard`,
 jest's `projects` and `runner`, a `--project`, and before vitest 4 a
 `vitest.workspace.*` file.

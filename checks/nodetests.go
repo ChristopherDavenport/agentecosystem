@@ -72,6 +72,7 @@ type jsAnalysis struct {
 	found    jsFound
 	listed   map[string]bool // the names in found.tests
 	bodies   map[int]bool    // the "{" of each function's body
+	defaults bool            // a config's configDefaults is vitest's
 	named    int
 	sureOnly bool
 }

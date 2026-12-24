@@ -150,9 +150,47 @@ func TestNodeExpectedFiles(t *testing.T) {
 		},
 		{name: "mergeConfig", files: vitest("vitest run", "export default mergeConfig(base, defineConfig({ test: {} }))", map[string]string{"a.test.js": one}), unproven: "not written out"},
 		{name: "a function", files: vitest("vitest run", config("({ mode }) => ({ test: {} })"), nil), unproven: "not written out"},
-		{name: "a variable", files: vitest("vitest run", "const c = {}; export default c", nil), unproven: "not written out"},
+		{name: "a variable", files: vitest("vitest run", "let c = {}; export default c", nil), unproven: "not written out"},
+		{name: "a const changed afterwards", files: vitest("vitest run", "const c = { test: {} }; c.test.include = x; export default c", nil), unproven: "not written out"},
+		{name: "a const of a const", files: vitest("vitest run", "const a = {}; const c = a; export default c", nil), unproven: "not written out"},
+		{name: "a const imported", files: vitest("vitest run", "import c from './base'; export default c", nil), unproven: "not written out"},
+		{
+			name:  "a const",
+			files: vitest("vitest run", "import type { C } from 'x';\nconst config: C<{ a: string }> = { test: { include: ['a.js'] } };\nexport default config;\n", map[string]string{"a.js": one, "b.test.js": one}),
+			want:  []string{"a.js: a"},
+		},
+		{
+			name:  "a const given to defineConfig",
+			files: vitest("vitest run", config("config satisfies C")+"const config = { test: { include: ['a.js'] } } as const\n", map[string]string{"a.js": one, "b.test.js": one}),
+			want:  []string{"a.js: a"},
+		},
+		{
+			name: "a const that is defineConfig's",
+			files: vitest("vitest run", "import { defineConfig } from 'vitest/config'\nconst config = defineConfig({ test: { include: ['a.js'] } })\nexport default config\n",
+				map[string]string{"a.js": one, "b.test.js": one}),
+			want: []string{"a.js: a"},
+		},
+		{
+			name:  "a const of jest's",
+			files: jest("jest", "/** @type {import('jest').Config} */\nconst config = { testMatch: ['**/*.x.js'] };\nmodule.exports = config;\n", map[string]string{"a.x.js": bare, "b.test.js": bare}),
+			want:  []string{"a.x.js: a"},
+		},
+		{
+			name: "vitest's defaults and more",
+			files: vitest("vitest run", "import { configDefaults, defineConfig } from 'vitest/config'\nexport default defineConfig({ test: { exclude: [...configDefaults.exclude, 'e2e/**'] } })\n",
+				map[string]string{"a.test.js": one, "e2e/b.test.js": one, "dist/c.test.js": one, "cypress/d.test.js": one, "src/e.test.js": one}),
+			want: []string{"a.test.js: a", "src/e.test.js: a"},
+		},
+		{
+			name: "directories and projects written out",
+			files: vitest("vitest run", config("{ test: { projects: ['packages/*', { test: { include: ['unit/*.js'] } }] } }"),
+				map[string]string{"packages/a/x.test.js": one, "unit/y.js": one, "z.test.js": one}),
+			want: []string{"packages/a/x.test.js: a", "unit/y.js: a"},
+		},
 		{name: "a spread", files: vitest("vitest run", config("{ ...base }"), nil), unproven: "not written out"},
 		{name: "a spread in test", files: vitest("vitest run", config("{ test: { ...base } }"), nil), unproven: "test options"},
+		{name: "another list's spread", files: vitest("vitest run", "import { configDefaults } from 'vitest/config'; export default { test: { exclude: [...configDefaults.include] } }", nil), unproven: "test.exclude"},
+		{name: "defaults that are not vitest's", files: vitest("vitest run", "import { configDefaults } from './base'; export default { test: { exclude: [...configDefaults.exclude] } }", nil), unproven: "test.exclude"},
 		{name: "a list with a spread", files: vitest("vitest run", config("{ test: { exclude: [...configDefaults.exclude, 'e2e'] } }"), nil), unproven: "test.exclude"},
 		{name: "include in a variable", files: vitest("vitest run", config("{ test: { include } }"), nil), unproven: "test.include"},
 		{name: "a root", files: vitest("vitest run", config("{ root: 'src' }"), nil), unproven: "sets root"},
@@ -399,8 +437,11 @@ func TestExpectedAgreesWithVitest(t *testing.T) {
 	const imports = "import { describe, it, test } from 'vitest';\n"
 	root := installTree(t, "vitest", map[string]string{
 		"package.json": manifest(t, "vitest", "vitest run"),
-		"vitest.config.ts": "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { projects: [\n" +
-			"  { test: { name: 'a', include: ['test/**/*.test.{js,ts}'] } },\n  { test: { name: 'b', globals: true, include: ['globals/*.js'] } },\n] } });\n",
+		"vitest.config.ts": "import { configDefaults, defineConfig } from 'vitest/config';\nconst config = { test: { projects: [\n  'pkgs/*',\n" +
+			"  { test: { name: 'a', include: ['test/**/*.test.{js,ts}'], exclude: [...configDefaults.exclude, 'test/out/**'] } },\n" +
+			"  { test: { name: 'b', globals: true, include: ['globals/*.js'] } },\n] } };\nexport default defineConfig(config);\n",
+		"pkgs/one/p.test.js":  imports + "it('of a directory', () => {})\n",
+		"test/out/no.test.js": "throw new Error('excluded')\n",
 		"test/awkward.test.js": imports + awkward +
 			"test.skipIf(true)('skip if', () => {})\ntest.runIf(false)('run if', () => {})\ntest.fails('fails', () => { throw new Error() })\n" +
 			"test.each([1])('each %i', () => {})\ntest('context skip', ({ skip }) => skip())\ntest('options', { skip: true }, () => {})\ntest('no function')\n" +
@@ -427,6 +468,7 @@ func TestExpectedAgreesWithVitest(t *testing.T) {
 		"test/typed.test.ts":   {"typed > generic"},
 		"test/only.test.js":    {"one", "other"},
 		"globals/g.js":         {"g > global"},
+		"pkgs/one/p.test.js":   {"of a directory"},
 	})
 }
 
@@ -438,6 +480,8 @@ func TestExpectedAgreesWithJest(t *testing.T) {
 		"test/only.test.js":   "fit('one', () => {}); it('other', () => {})\n",
 		"__tests__/more.js":   "const { describe: group, it: check } = require('@jest/globals');\ngroup('required', () => { check('by name', () => {}) })\n",
 		"test/support/x.json": "{}",
+		"ignored/no.test.js":  "throw new Error('ignored')\n",
+		"jest.config.js":      "const config = { testPathIgnorePatterns: ['/node_modules/', '<rootDir>/ignored/'] };\nmodule.exports = config;\n",
 	})
 	d := derivedNode(t, root)
 	setUp(t, root, d)
