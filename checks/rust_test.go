@@ -109,6 +109,7 @@ func TestRustExtrasRemoveManifestsAndEnv(t *testing.T) {
 			if run.Dir != tt.dir || !maps.Equal(run.Env, map[string]string{
 				"CARGO_TERM_COLOR": "never", "CARGO_TERM_QUIET": "false", "CARGO_TERM_VERBOSE": "false",
 				"CARGO_TERM_PROGRESS_WHEN": "never", "RUST_TEST_NOCAPTURE": "0",
+				"CARGO_TARGET_DIR": "target", "CARGO_BUILD_BUILD_DIR": "target",
 			}) {
 				t.Errorf("run = %+v", run)
 			}
@@ -211,15 +212,13 @@ func cargoTree(t *testing.T, files map[string]string) string {
 }
 
 // runCargo runs a derived check's Run command as a process, offline, and
-// reads the merged output with the check's reader. The target directory is
-// the project's to set, not this process's.
+// reads the merged output with the check's reader.
 func runCargo(t *testing.T, root string, d Default) (reader.Summary, error) {
 	t.Helper()
 	run := d.Plan.Run[0]
 	cmd := exec.Command(run.Argv[0], run.Argv[1:]...)
 	cmd.Dir = filepath.Join(root, run.Dir)
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "CARGO_TARGET_DIR=") })
-	cmd.Env = append(cmd.Env, "CARGO_NET_OFFLINE=true")
+	cmd.Env = append(os.Environ(), "CARGO_NET_OFFLINE=true")
 	for k, v := range run.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
@@ -332,6 +331,7 @@ func TestCargoOutputSettingsDoNotFailAGoodRun(t *testing.T) {
 		"forced":     "[env]\nRUST_TEST_NOCAPTURE = { value = \"1\", force = true }\n",
 		"target":     "[build]\ntarget = \"" + triple + "\"\n",
 		"target dir": "[build]\ntarget-dir = \"elsewhere\"\n",
+		"build dir":  "[build]\nbuild-dir = \"elsewhere\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, dir := range []string{"target", "elsewhere", ".cargo"} {
@@ -433,25 +433,58 @@ func falsePassIsStopped(t *testing.T, root string, d Default) {
 }
 
 // A binary built from other tests and dated ahead is up to date to cargo.
-// The check is derived from the tree with the target directory in it.
+// The check is derived from the tree with the target directory in it. Where
+// the person's own config builds elsewhere, the binaries there are not the
+// ones a run takes.
 func TestCargoStaleTargetIsRemoved(t *testing.T) {
-	root := cargoTree(t, map[string]string{"Cargo.toml": rustManifest("m"), "src/lib.rs": "", "tests/it.rs": failingRust})
-	writeFile(t, root, "tests/it.rs", "#[test]\nfn breaks() {}\n")
-	if s, err := runCargo(t, root, derivedRust(t, root)); err != nil {
-		t.Fatalf("%v: %+v", err, s)
+	for name, config := range map[string]string{
+		"target":     "",
+		"target dir": "[build]\ntarget-dir = \"elsewhere\"\n",
+		"build dir":  "[build]\nbuild-dir = \"elsewhere\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := map[string]string{"Cargo.toml": rustManifest("m"), "src/lib.rs": "", "tests/it.rs": "#[test]\nfn breaks() {}\n"}
+			built := "target"
+			if config != "" {
+				files[".cargo/config.toml"], built = config, "elsewhere"
+			}
+			root := cargoTree(t, files)
+			// Built as the model would, without the plan's environment.
+			plain := func() error {
+				cmd := exec.Command("cargo", "test", "--workspace")
+				cmd.Dir = root
+				cmd.Env = append(slices.DeleteFunc(os.Environ(), func(v string) bool {
+					return strings.HasPrefix(v, "CARGO_TARGET_DIR=") || strings.HasPrefix(v, "CARGO_BUILD_")
+				}), "CARGO_NET_OFFLINE=true")
+				return cmd.Run()
+			}
+			if err := plain(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(root, built)); err != nil {
+				t.Skipf("this cargo does not read the setting: %v", err)
+			}
+			later := time.Now().Add(24 * time.Hour)
+			err := filepath.WalkDir(filepath.Join(root, built), func(p string, _ fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				return os.Chtimes(p, later, later)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, root, "tests/it.rs", failingRust) // laid back from the pin
+			if err := plain(); err != nil {
+				t.Fatalf("the old binary was not taken for up to date: %v", err)
+			}
+			d := derivedRust(t, root)
+			layOut(t, root, d.Plan.Remove)
+			if s, runErr := runCargo(t, root, d); runErr == nil || s.Failed != 1 {
+				t.Fatalf("laid out: %v, %+v", runErr, s)
+			}
+		})
 	}
-	later := time.Now().Add(24 * time.Hour)
-	err := filepath.WalkDir(filepath.Join(root, "target"), func(p string, _ fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		return os.Chtimes(p, later, later)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, root, "tests/it.rs", failingRust) // laid back from the pin
-	falsePassIsStopped(t, root, derivedRust(t, root))
 }
 
 // A workspace above the project sets the profiles it is built with.

@@ -109,9 +109,13 @@ func goCmd(argv ...string) agentworkspace.PlanCommand {
 //
 // RUSTFLAGS is not set: an empty one would undo a project's own rustflags.
 // --locked is not given: it fails a library that does not commit its
-// Cargo.lock. CARGO_TARGET_DIR is not set: target/ is written in the run's
-// own tree. The offline settings are the ecosystem's (CARGO_NET_OFFLINE in
+// Cargo.lock. The offline settings are the ecosystem's (CARGO_NET_OFFLINE in
 // agentworkspace's ecosystems.json) and are not repeated here.
+//
+// CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR are the project's own target,
+// cargo's default, whatever a config or the place says: that is the
+// directory a run is made without (rustExtras), and old test binaries in
+// another one would be run in place of the person's tests.
 func cargoTestCmd() agentworkspace.PlanCommand {
 	c := cmd("", "cargo", "test", "--workspace", "--no-fail-fast", "--message-format", "json-render-diagnostics")
 	c.Env = map[string]string{
@@ -120,6 +124,8 @@ func cargoTestCmd() agentworkspace.PlanCommand {
 		"CARGO_TERM_VERBOSE":       "false",
 		"CARGO_TERM_PROGRESS_WHEN": "never",
 		"RUST_TEST_NOCAPTURE":      "0",
+		"CARGO_TARGET_DIR":         "target",
+		"CARGO_BUILD_BUILD_DIR":    "target",
 	}
 	return c
 }

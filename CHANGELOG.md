@@ -35,7 +35,8 @@ versions may break the API.
   and the directories above it, and a `Cargo.toml` and `Cargo.lock` above it,
   are removed for the run when the person's tree has none, and are manifests
   when it has. `target` is always removed for the run, since cargo can take
-  an old test binary in it for up to date. Every `Cargo.toml` of the project
+  an old test binary in it for up to date, and the check always builds in the
+  project's own `target`, whatever a config's `target-dir` says. Every `Cargo.toml` of the project
   is a manifest, and so is the `build.rs` beside it, there or not: a build
   script can rewrite the tests before they are compiled, which is shown and
   not prevented. The check is `Tested`.
