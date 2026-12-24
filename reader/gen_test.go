@@ -158,7 +158,12 @@ mod tests {
 `, nil)},
 	"workspace": {files: twoMembers(failingB)},
 	"plain":     {files: twoMembers(failingB), plain: true},
-	"doctests":  {files: crate("//! A library.\n\n/// Adds.\n///\n/// ```\n/// assert_eq!(m::add(1, 2), 3);\n/// ```\n///\n/// ```ignore\n/// not run\n/// ```\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n/// Wrong.\n///\n/// ```\n/// println!(\"doc output\");\n/// assert_eq!(m::add(1, 1), 3);\n/// ```\n///\n/// ```compile_fail\n/// let x: u8 = \"no\";\n/// ```\npub fn other() {}\n", nil)},
+	// A process a test starts writes to the same stdout, with no newline.
+	"child": {files: crate("", map[string]string{
+		"tests/plain.rs": "#[test]\nfn starts() {\n    std::process::Command::new(\"printf\").arg(\"hello\").status().unwrap();\n}\n",
+		"tests/words.rs": "#[test]\nfn starts_too() {\n    std::process::Command::new(\"printf\").arg(\"running the latest test \").status().unwrap();\n}\n",
+	})},
+	"doctests": {files: crate("//! A library.\n\n/// Adds.\n///\n/// ```\n/// assert_eq!(m::add(1, 2), 3);\n/// ```\n///\n/// ```ignore\n/// not run\n/// ```\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n/// Wrong.\n///\n/// ```\n/// println!(\"doc output\");\n/// assert_eq!(m::add(1, 1), 3);\n/// ```\n///\n/// ```compile_fail\n/// let x: u8 = \"no\";\n/// ```\npub fn other() {}\n", nil)},
 	"exit0": {files: crate(`#[cfg(test)]
 mod tests {
     #[test]

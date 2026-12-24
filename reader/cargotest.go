@@ -485,6 +485,7 @@ func (c *cargoReader) blockLine(line, text string, cut bool) {
 		}
 	case strings.TrimSpace(line) == "":
 	case strings.HasPrefix(line, "test ") && strings.HasSuffix(line, " has been running for over 60 seconds"):
+	case !b.isOpen && c.gluedLine(line):
 	case strings.HasPrefix(line, "test ") && strings.Contains(line, " ... "):
 		c.testLine(line)
 	case b.errored || isStderrLine(line):
@@ -538,6 +539,94 @@ func (c *cargoReader) testLine(line string) {
 	default:
 		b.seen = endResult(rest) // the open test printed something like a test line
 	}
+}
+
+// gluedLine takes a result that other output landed in front of, as when a
+// test starts a process that writes to stdout with no newline:
+// "hellotest name ... ok". Project code can print a whole line of a result
+// as it is, so reading this one gives it nothing new. A name the block has
+// already is not taken again, and an open test's line is left to it.
+func (c *cargoReader) gluedLine(line string) bool {
+	name, outcome := gluedResult(line)
+	if outcome == "" {
+		return false
+	}
+	name = clean(name)
+	if _, ok := c.block.index[name]; ok {
+		return false
+	}
+	c.record(name, outcome)
+	return true
+}
+
+// gluedResult reads "test <name> ... <result>" at the end of a line that
+// does not itself begin as a test's line. The outcome is "" when there is
+// none. It costs no more than the line's length, whatever the line holds.
+func gluedResult(line string) (name, outcome string) {
+	if rest, ok := strings.CutPrefix(line, "test "); ok {
+		if first, _, ok := strings.Cut(rest, " ... "); ok && isTestShape(strings.TrimSuffix(first, " - should panic")) {
+			return "", "" // the line of that test
+		}
+	}
+	for _, end := range []struct{ suffix, outcome string }{
+		{" ... ok", OutcomePass}, {" ... FAILED", OutcomeFail}, {" ... ignored", OutcomeSkip}, {" ... ignored, ", OutcomeSkip},
+	} {
+		var head string
+		if strings.HasSuffix(end.suffix, ", ") { // a reason follows
+			i := strings.LastIndex(line, end.suffix)
+			if i < 0 {
+				continue
+			}
+			head = line[:i]
+		} else {
+			var ok bool
+			if head, ok = strings.CutSuffix(line, end.suffix); !ok {
+				continue
+			}
+		}
+		head = strings.TrimSuffix(head, " - should panic")
+		if name := lastTestName(head); name != "" {
+			return name, end.outcome
+		}
+	}
+	return "", ""
+}
+
+// lastTestName is the test name that ends a text after a "test ", or "".
+func lastTestName(head string) string {
+	// A doc test's name holds spaces: it starts with a path, then " - ".
+	if isDocTestName(head) {
+		for from := 0; ; {
+			i := strings.Index(head[from:], " - ")
+			if i < 0 {
+				break
+			}
+			i += from
+			start := strings.LastIndexByte(head[from:i], ' ') + 1 + from
+			if strings.HasSuffix(head[:start], "test ") {
+				return head[start:]
+			}
+			from = i + len(" -")
+		}
+	}
+	i := strings.LastIndex(head, "test ")
+	if i < 0 {
+		return ""
+	}
+	if name := head[i+len("test "):]; name != "" && !strings.Contains(name, " ") {
+		return name
+	}
+	return ""
+}
+
+// isTestShape reports whether a name is one libtest or rustdoc gives: a
+// path with no space, or a doc test's.
+func isTestShape(name string) bool {
+	path, _, spaced := strings.Cut(name, " ")
+	if !spaced {
+		return name != ""
+	}
+	return strings.HasPrefix(name[len(path):], " - ") && isDocTestName(name)
 }
 
 // commit records the open test's result, if the last line of its output

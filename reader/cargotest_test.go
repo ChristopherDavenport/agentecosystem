@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 func recordedCargo(t testing.TB, name string) string {
@@ -100,6 +101,7 @@ func TestCargoTestRecorded(t *testing.T) {
 				"m|tests::runs|pass", "m|tests::panics|pass"},
 			outputHas: map[string]string{"m|tests::does_not_panic": "did not panic"},
 		}},
+		{"child", cargoWant{passed: 2, ran: []string{"m::plain|starts|pass", "m::words|starts_too|pass"}}},
 		{"workspace", workspaceWant("my-a::it", "my-b::it", "root-pkg", "root-pkg::it")},
 		// Without cargo's messages the paths cargo prints name the
 		// binaries, which two packages may share.
@@ -230,14 +232,22 @@ func TestCargoTestByHand(t *testing.T) {
 			cargoWant{passed: 2, failed: 2, unparsed: 2, failures: []string{"pkg|one", "pkg|other"}, ran: []string{"pkg|one|fail", "pkg|other|fail"}}},
 		{"a pass after a failure changes nothing", messages + headerA + "\nrunning 1 test\ntest one ... FAILED\ntest one ... ok\n" + result("FAILED", "0", "1", "0"),
 			cargoWant{failed: 1, unparsed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|one|fail"}}},
-		{"the list names a test that was garbled", messages + headerA + "\nrunning 2 tests\nnoisetest one ... FAILED\ntest other ... ok\nfailures:\n\nfailures:\n    one\n\n" + result("FAILED", "1", "1", "0"),
+		{"the list names a test that was garbled", messages + headerA + "\nrunning 2 tests\nte!!st one ... FAILED\ntest other ... ok\nfailures:\n\nfailures:\n    one\n\n" + result("FAILED", "1", "1", "0"),
 			cargoWant{passed: 1, failed: 1, unparsed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|other|pass", "pkg|one|fail"}}},
-		{"lines lost to noise are counted from the result", messages + headerA + "\nrunning 3 tests\nxtest one ... ok\ntest other ... ok\n" + result("ok", "2", "0", "1"),
+		{"lines lost to noise are counted from the result", messages + headerA + "\nrunning 3 tests\ntex!t one ... ok\ntest other ... ok\n" + result("ok", "2", "0", "1"),
 			cargoWant{passed: 2, skipped: 1, unparsed: 3, ran: []string{"pkg|other|pass"}}},
 		{"raw output that ends in ok, then an abort", messages + headerA + "\nrunning 2 tests\ntest one ... looks ok\n",
 			cargoWant{failed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|one|fail"}}},
 		{"one thread, raw text that looks like a test", messages + headerA + "\nrunning 1 test\ntest one ... test fake ... boo\nmore\nFAILED\n" + result("FAILED", "0", "1", "0"),
 			cargoWant{failed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|one|fail"}}},
+		{"output in front of results", messages + headerA + "\nrunning 4 tests\nhellotest one ... ok\nlatest test test two ... FAILED\n$ test three - should panic ... ok\ntest output: test four ... ignored, needs ... a network\n" + result("FAILED", "2", "1", "1"),
+			cargoWant{passed: 2, failed: 1, skipped: 1, failures: []string{"pkg|two"}, ran: []string{"pkg|one|pass", "pkg|two|fail", "pkg|three|pass", "pkg|four|skip"}}},
+		{"output in front of a doc test", messages + "   Doc-tests a\n\nrunning 2 tests\nxtest src/lib.rs - test (line 3) ... ok\ntest src/lib.rs - f (line 9) ... ok\n" + result("ok", "2", "0", "0"),
+			cargoWant{passed: 2, ran: []string{"pkg (doc-tests)|src/lib.rs - test (line 3)|pass", "pkg (doc-tests)|src/lib.rs - f (line 9)|pass"}}},
+		{"a result in front of which the name is known", messages + headerA + "\nrunning 1 test\ntest one ... FAILED\nsaid test one ... ok\n" + result("FAILED", "0", "1", "0"),
+			cargoWant{failed: 1, unparsed: 1, failures: []string{"pkg|one"}, ran: []string{"pkg|one|fail"}}},
+		{"an open test comes first", messages + headerA + "\nrunning 1 test\ntest one ... said\nxtest two ... ok\n" + result("ok", "1", "0", "0"),
+			cargoWant{passed: 1, ran: []string{"pkg|one|pass"}}},
 		{"a slow test", messages + headerA + "\nrunning 1 test\ntest one has been running for over 60 seconds\ntest one ... ok\n" + result("ok", "1", "0", "0"),
 			cargoWant{passed: 1, ran: []string{"pkg|one|pass"}}},
 		{"cargo cannot read a manifest", "error: failed to parse manifest at `/w/Cargo.toml`\n\nCaused by:\n  missing field\n",
@@ -431,6 +441,23 @@ func TestIsDocTestName(t *testing.T) {
 	} {
 		if got := isDocTestName(name); got != want {
 			t.Errorf("isDocTestName(%q) = %v", name, got)
+		}
+	}
+}
+
+func TestGluedResultCostsTheLengthOfTheLine(t *testing.T) {
+	for _, line := range []string{
+		strings.Repeat("test ", 200000) + "x ... ok",
+		strings.Repeat("test a - ", 100000) + "(line 1) ... ok",
+		strings.Repeat(" - ", 300000) + "(line 1) ... ok",
+		strings.Repeat(" ... ignored, ", 100000),
+	} {
+		start := time.Now()
+		for range 10 {
+			gluedResult(line)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%.40q took %v", line, d)
 		}
 	}
 }
