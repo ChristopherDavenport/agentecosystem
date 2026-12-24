@@ -52,7 +52,8 @@ type Default struct {
 	// by. They hold untrusted project text.
 	Unproven []string `json:"unproven,omitempty"`
 	// Expect are the tests the person's test files declare, set by
-	// Discover for ecosystems that can list them (Go, Rust), so a caller can
+	// Discover for ecosystems that can list them (Go, Rust, Node), so a
+	// caller can
 	// hold a run to it with Judge. Empty means no guard, and ExpectNotes
 	// says why when it should have one.
 	Expect []Expected `json:"expect,omitempty"`

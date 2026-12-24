@@ -404,7 +404,7 @@ func TestNodeProtectedFiles(t *testing.T) {
 
 func TestNodeTestPathsAreRestored(t *testing.T) {
 	files := map[string]string{
-		"package.json":           pkg("node --test checks/*.js spec/**/*.ts verify.mjs tests src ../out.js 'a/{b,c}.js'"),
+		"package.json":           pkg("node --test checks/*.js spec/**/*.ts verify.mjs tests src ../out.js 'a/{b,c'"),
 		"checks/one.js":          "",
 		"checks/two.test.js":     "",
 		"checks/data.json":       "",
@@ -438,7 +438,7 @@ func TestNodeTestPathsAreRestored(t *testing.T) {
 	if slices.Contains(d.Plan.Remove, "jest.config.ts") || slices.Contains(d.Plan.Remove, "vitest.config.ts") {
 		t.Errorf("remove = %v", d.Plan.Remove)
 	}
-	if !slices.EqualFunc(d.Unproven, []string{`"../out.js", which is outside`, `"a/{b,c}.js" cannot be told`}, strings.Contains) {
+	if !slices.EqualFunc(d.Unproven, []string{`"../out.js", which is outside`, `"a/{b,c" cannot be told`, "which files node runs"}, strings.Contains) {
 		t.Errorf("unproven = %q", d.Unproven)
 	}
 }

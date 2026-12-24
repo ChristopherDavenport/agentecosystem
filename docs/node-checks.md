@@ -168,19 +168,77 @@ failed vitest file is not a skip: the test did not run.
 
 ## Expected tests
 
-`Expect` has every test file the runner runs. A run must report at least one
-test of each (`Expected.Any`, so that a file of nothing but computed tests is
-held to too), and each test whose title can be read from the text: `test`/`it`
-and `describe` called with a plain string, or a template without a
-substitution, at the top level of the file or directly inside such a
-`describe`. Left out, and counted in a note: `.each`, titles that are
-computed, calls inside loops, conditions or functions. `MaySkip` are those
-marked `.skip`, `.todo`, `.skipIf`, `.runIf` or `.fails`, everything in a
-`describe` marked so, those beside an `.only`, and those that call a `skip`
-of their context.
+`Expect` has the test files the runner runs, each named by its path in the
+tree, which is what the reader reports when `Options.Root` is the place's root.
+A run must report at least one test of each file (`Expected.Any`), so that a
+file of nothing but computed tests is held to too, and each test whose title
+can be read from the text. Expecting a test that a good run does not report
+fails a good run, so whatever is not sure is left out, and the notes count it.
+A check judged by the `exit` reader expects nothing.
 
-Which files the runner runs is its default (`__tests__/**` is jest's alone)
-unless its config or arguments say `include`, `exclude`, `testMatch`, `dir`
-and the like: those are read when they are lists of plain strings, and where
-they are not, the list is empty and `Unproven` says so. A file that imports
-`@playwright/test` is never expected.
+### Which files
+
+The files of each command, never below `node_modules`, `dist`, `build`, `out`,
+`coverage`, `target`, `vendor` or a hidden directory, in another project or
+repository, or behind a symbolic link. `.gitignore` has no part in it.
+
+- **vitest**: `**/*.{test,spec}.?(c|m)[jt]s?(x)`, less what its version
+  excludes by default (before 4 `dist`, `cypress`, config files and more; from
+  4 `node_modules` and `.git`). The config is the one `--config` names, or the
+  first `vitest.config.*` or `vite.config.*` at or above the package (or
+  `--root`). Read: `include`, `exclude`, `dir`, `globals`, `passWithNoTests`,
+  and `projects` as directories, each with a config of its own, or written out
+  with no `extends`. `--dir`, `--root` and the arguments, which are filters,
+  apply.
+- **jest**: its `testMatch` for the version, under `rootDir`. The config is
+  the one `--config` names, or `jest.config.*` or the `jest` key of
+  `package.json` in the package. Read: `rootDir`, `roots`, `testMatch`,
+  `testRegex`, `testPathIgnorePatterns`, `modulePathIgnorePatterns`,
+  `moduleFileExtensions`, `injectGlobals`, and `preset` when it is one of
+  `ts-jest`'s. The arguments are filters.
+- **node**: the files and patterns the script names. With none, the names
+  every version from 20 finds by itself (`*.test.*`, `*-test.*`, `*_test.*`,
+  `test-*.*`, `test.*` and what is in `test/`, of `.js`, `.cjs` and `.mjs`);
+  TypeScript's only where the script has node strip the types. A directory
+  named as an argument is not looked into.
+
+A config is read as text. What it exports must be an object written out, or one
+given to `defineConfig` or the like, and the values above plain: `mergeConfig`,
+a spread, a function or a variable there leaves the command's files unexpected,
+and `Unproven` says which and why. So do `root`, `testNamePattern`, `shard`,
+jest's `projects` and `runner`, a `--project`, and before vitest 4 a
+`vitest.workspace.*` file.
+
+### Which tests
+
+The scanner tells strings, templates, comments, regular expressions, JSX and
+brackets apart. A file it cannot follow is expected to have run a test and
+nothing more (for node only when its name and text say it is node's test).
+
+`test`, `it`, `describe` and `suite` count when they are the runner's:
+imported or required from `vitest`, `@jest/globals`, `node:test` or `test`, or
+global (jest always; vitest where the config says `globals: true`). A name the
+file also declares as something else, and `test.extend`, are left alone. A
+test is named when it is called with a plain string, or a template without a
+substitution, at the top of the file or directly inside such a `describe`:
+not `.each`, not in a loop, a condition or a function, not after a `return`.
+
+`MaySkip` are those marked `.skip`, `.todo`, `.skipIf`, `.runIf` or `.fails`
+(or given `skip` or `todo` in options, or no function), everything in a
+`describe` marked so, those beside an `.only` (node ignores `.only`), and
+those that call a `skip` of their context; a `skip` called by a hook or a
+helper of the file makes it all of them.
+
+The reports differ, and the list follows them:
+
+- node reports no test of a suite it skips, so those are not expected at all.
+  It reports those of a `describe.todo`, as passing or as todo by version.
+- vitest 2 reports those of a `describe.todo` as not run, so they are not
+  expected under vitest.
+- A test file that declares no test fails in vitest (without
+  `passWithNoTests`) and in jest, and passes in node. So `Any` holds every
+  vitest and jest file, unless it skips something and no test of it is sure to
+  run; a node file only when a test is declared that runs whatever the file's
+  values are.
+
+A file that imports `@playwright/test` is never expected.

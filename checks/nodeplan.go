@@ -28,8 +28,9 @@ const (
 type nodeRun struct {
 	dir, rel string // the package, in the tree and in the project
 	script   nodeScript
-	// at is the way from the package to where the runner is installed.
-	at string
+	// at is the way from the package to where the runner is installed, and
+	// version the lockfile's, "" when it gives none.
+	at, version string
 }
 
 // run reads a package's test script. It is nil, with no error, for a package
@@ -53,6 +54,7 @@ func (p *nodeProject) run(dir, rel string, pkg nodePackage) (*nodeRun, error) {
 	if err := supported(s.runner, version); err != nil {
 		return nil, err
 	}
+	r.version = version
 	if up := depth(rel) - depth(installed); up > 0 {
 		r.at = strings.TrimSuffix(strings.Repeat("../", up), "/")
 	}
@@ -237,6 +239,9 @@ func (p *nodeProject) check(t *nodeTree, found *nodeFound, r nodeRuns) Default {
 	f := p.files(t, found, r)
 	d.Plan.Restore, d.Plan.Remove, d.Manifests = f.restore, f.remove, f.manifests
 	d.Tests = slices.Clone(f.restore)
+	if !r.fallback {
+		d.Expect, d.ExpectNotes = p.expect(t, found, r.runs)
+	}
 	d.Unproven = p.unproven
 	return d
 }

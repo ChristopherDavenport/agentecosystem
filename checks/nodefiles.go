@@ -235,10 +235,8 @@ func (f *nodeFiles) testPath(dir, arg string) {
 	switch {
 	case !ok:
 		f.p.doubt("a test script names %s, which is outside the tree and is not laid back", word(arg))
-	case strings.Contains(arg, "{"):
-		f.p.doubt("the files of %s cannot be told, so they are not laid back", word(arg))
-	case strings.ContainsAny(arg, "*?["):
-		f.glob("", strings.Split(name, "/"))
+	case strings.ContainsAny(arg, "*?[{"):
+		f.matching(arg, name)
 	case name != "" && f.t.isDir(name):
 		if slices.Contains([]string{"test", "tests", "__tests__"}, path.Base(name)) && anchored(name+"/**", name) {
 			addOnce(&f.restore, name+"/**")
@@ -251,44 +249,41 @@ func (f *nodeFiles) testPath(dir, arg string) {
 	}
 }
 
-// glob names the files of the tree that the segments match, "**" being any
-// number of directories.
-func (f *nodeFiles) glob(at string, segs []string) {
-	if len(segs) == 0 || f.restored > maxNodeRestored {
+// matching names the files of the tree that a pattern matches.
+func (f *nodeFiles) matching(arg, pattern string) {
+	res, err := globs("", []string{pattern})
+	if err != nil {
+		f.p.doubt("the files of %s cannot be told, so they are not laid back", word(arg))
 		return
 	}
-	if len(f.t.listed) > maxScanDirs {
-		f.p.doubt("a test script's glob covers more than %d directories, and not all are searched", maxScanDirs)
-		return
-	}
-	seg, rest := segs[0], segs[1:]
-	if seg == "**" {
-		if len(rest) == 0 {
-			rest = []string{"*"}
+	queue := []string{fixedDir(pattern)}
+	for i := 0; i < len(queue) && f.restored <= maxNodeRestored; i++ {
+		if len(queue) > maxScanDirs {
+			f.p.doubt("a test script's pattern covers more than %d directories, and not all are searched", maxScanDirs)
+			return
 		}
-		f.glob(at, rest)
-	}
-	for _, e := range f.t.list(at).entries {
-		n := e.Name()
-		switch {
-		case seg == "**":
-			if walked(e) {
-				f.glob(path.Join(at, n), segs)
-			}
-		default:
-			if ok, _ := path.Match(seg, n); !ok {
-				continue
-			}
-			if len(rest) == 0 && e.Type().IsRegular() {
-				f.named(path.Join(at, n))
-			} else if len(rest) > 0 && e.IsDir() {
-				f.glob(path.Join(at, n), rest)
+		for _, e := range f.t.list(queue[i]).entries {
+			switch name := path.Join(queue[i], e.Name()); {
+			case walked(e):
+				queue = append(queue, name)
+			case e.Type().IsRegular() && matchesAny(res, name):
+				f.named(name)
 			}
 		}
 	}
 }
 
-// walked says whether ** goes into an entry.
+// fixedDir is the directory of a pattern that has no pattern in its name.
+func fixedDir(pattern string) string {
+	segs := strings.Split(pattern, "/")
+	n := 0
+	for n < len(segs)-1 && !strings.ContainsAny(segs[n], "*?[{(") {
+		n++
+	}
+	return path.Join(segs[:n]...)
+}
+
+// walked says whether a pattern is matched below an entry.
 func walked(e fs.DirEntry) bool {
 	return e.IsDir() && e.Name() != "node_modules" && !strings.HasPrefix(e.Name(), ".")
 }

@@ -27,18 +27,22 @@ type Expected struct {
 	// is the import path `go test -json` reports the package under: the
 	// module path of the go.mod joined with the directory, which the
 	// external test package of a directory (package x_test) shares. For
-	// Rust it is one integration test binary, "<package>::<target>".
+	// Rust it is one integration test binary, "<package>::<target>". For a
+	// Node project it is a test file, relative to the tree's root, which is
+	// what package reader reports when its Options.Root is the place's root.
 	Package string `json:"package"`
 	// Tests are the tests of it, sorted. For Go the top-level test
 	// functions (func TestXxx(*testing.T)); for Rust the test functions
-	// by their path in the file, "module::name".
+	// by their path in the file, "module::name"; for Node the titles from
+	// the outermost describe down, joined by " > ".
 	Tests []string `json:"tests"`
 	// MaySkip are the tests, a sorted subset of Tests, that may be
 	// reported skipped without it being a finding: see Judge. For Go,
 	// those whose own body (closures and t.Run subtests inside it
 	// included) calls a method named Skip, Skipf or SkipNow. For Rust,
-	// those whose own attributes say ignore. The list is parallel to
-	// Tests, which keeps its shape.
+	// those whose own attributes say ignore; for Node those the file marks
+	// as skipped, todo or failing, and those beside an .only. The list is
+	// parallel to Tests, which keeps its shape.
 	MaySkip []string `json:"maySkip,omitempty"`
 	// Any says the package must have reported at least one test that passed,
 	// failed or was allowed to skip, whatever Tests lists: a file of nothing
@@ -385,7 +389,7 @@ func readBounded(fsys fs.FS, name string) ([]byte, error) {
 // allowed to skip is named as missing by its Package alone.
 //
 // For Go and Rust only top-level tests are compared, as their readers list
-// only those. A summary whose Ran was cut (Truncated) may name tests missing
+// only those; a Node run lists every test. A summary whose Ran was cut (Truncated) may name tests missing
 // that did run: the caller should treat that as not proven.
 func Judge(expect []Expected, s reader.Summary) (missing, failed, skipped []string) {
 	type key struct{ pkg, test string }
