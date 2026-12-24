@@ -4,7 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -764,7 +769,7 @@ func TestPullDiagnosticsNothingOpen(t *testing.T) {
 	e.start()
 	e.say(true, "ok", "")
 	res, err := e.m.Diagnostics(tctx(t), "")
-	if err != nil || !res.Answered || !strings.Contains(res.Message, "looked at no file") {
+	if err != nil || !res.Answered || !strings.Contains(res.Message, "looked at no file: none it covers has changed since the last commit") {
 		t.Fatalf("res = %+v, %v", res, err)
 	}
 	// With one open there is nothing to say.
@@ -867,6 +872,160 @@ func TestPullDiagnosticsUnansweredPartDropped(t *testing.T) {
 	e.say(true, "ok", "")
 	res, err := e.m.Diagnostics(tctx(t), "a.go")
 	if err != nil || res.Answered || res.Settled || len(res.Diagnostics) != 0 || res.Total != 0 {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+}
+
+// changedPlace starts a pulling server over a place where a.go is as
+// committed, b.go is edited, d.go is new and untracked, c.go is deleted and
+// README.md, which the pair does not cover, is edited. answer gives the
+// report on a file by its name.
+func changedPlace(t *testing.T, opts Options, repo bool, answer func(name string) (any, error)) (*loadingEnv, *fakeServer, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var asked []string
+	var e *loadingEnv
+	e = newLoadingEnv(t, opts, func(_ *fakeWS, f *fakeServer) {
+		f.on("initialize", func(context.Context, jsonRaw) (any, error) {
+			return map[string]any{"capabilities": map[string]any{"diagnosticProvider": map[string]any{}}}, nil
+		})
+		f.on("textDocument/diagnostic", func(_ context.Context, params jsonRaw) (any, error) {
+			var p struct {
+				TextDocument struct {
+					URI string `json:"uri"`
+				} `json:"textDocument"`
+			}
+			_ = json.Unmarshal(params, &p)
+			name := path.Base(p.TextDocument.URI)
+			mu.Lock()
+			asked = append(asked, name)
+			mu.Unlock()
+			return answer(name)
+		})
+	})
+	e.ws.write(t, "c.go", "package a\n")
+	e.ws.git(t, "add", "c.go")
+	e.ws.git(t, "commit", "-q", "-m", "c")
+	if err := os.Remove(filepath.Join(e.ws.dir, "c.go")); err != nil {
+		t.Fatal(err)
+	}
+	if !repo {
+		if err := os.RemoveAll(filepath.Join(e.ws.dir, ".git")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := e.start()
+	e.say(true, "ok", "")
+	e.ws.write(t, "b.go", "package a\n\nfunc B2() {}\n")
+	e.ws.write(t, "d.go", "package a\n")
+	e.ws.write(t, "README.md", "changed\n")
+	return e, f, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(asked)
+	}
+}
+
+func reportedFiles(res DiagnosticsResult) (reported, unsettled string) {
+	var r, u []string
+	for _, d := range res.Diagnostics {
+		r = append(r, d.File)
+	}
+	for _, o := range res.Unsettled {
+		u = append(u, o.File)
+	}
+	return strings.Join(r, ","), strings.Join(u, ",")
+}
+
+func TestPullDiagnosticsChangedFiles(t *testing.T) {
+	gone := &jsonrpc.Error{Code: codeServerCancelled, Message: "server cancelled the request"}
+	bad := func(string) (any, error) { return full("bad"), nil }
+	failing := func(of string, err error) func(string) (any, error) {
+		return func(name string) (any, error) {
+			if name == of {
+				return nil, err
+			}
+			return full("bad"), nil
+		}
+	}
+	tests := []struct {
+		name      string
+		opts      Options
+		noGit     bool
+		open      bool // whether a query named a.go
+		answer    func(string) (any, error)
+		asked     string
+		reported  string
+		unsettled string
+		message   string // contained; empty means no message
+		truncated bool
+	}{
+		{name: "changed and untracked, none opened", answer: bad, asked: "b.go,d.go", reported: "b.go,d.go"},
+		{name: "changed first, then what is open", open: true, answer: bad, asked: "b.go,d.go,a.go", reported: "a.go,b.go,d.go"},
+		{name: "a file the server knows nothing of", answer: failing("b.go", &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "file not found"}),
+			asked: "b.go,d.go", reported: "d.go", unsettled: "b.go"},
+		{name: "one given up both times leaves the others", answer: failing("d.go", gone),
+			asked: "b.go,d.go,b.go,d.go", reported: "b.go", unsettled: "d.go"},
+		{name: "past the bound on files", opts: Options{MaxFilesKept: 1}, open: true, answer: bad,
+			asked: "b.go", reported: "b.go", unsettled: "d.go", truncated: true,
+			message: "looks at no more than 1 files at once and left 2, the first of them listed as unsettled"},
+		{name: "without git, what was named", noGit: true, open: true, answer: bad, asked: "a.go", reported: "a.go",
+			message: "could not tell which files changed (no git here, or git did not answer), so it looked only at the files earlier queries named"},
+		{name: "without git, nothing named", noGit: true, answer: bad,
+			message: "and no query has named one, so it looked at no file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, f, asked := changedPlace(t, tt.opts, !tt.noGit, tt.answer)
+			if tt.open {
+				wantAnswer(t, got(t, e.define(tctx(t))))
+			}
+			opened := len(f.calls("textDocument/didOpen"))
+			res, err := e.m.Diagnostics(tctx(t), "")
+			if err != nil || !res.Answered {
+				t.Fatalf("res = %+v, %v", res, err)
+			}
+			if got := strings.Join(asked(), ","); got != tt.asked {
+				t.Errorf("asked %s, want %s", got, tt.asked)
+			}
+			reported, unsettled := reportedFiles(res)
+			if reported != tt.reported || unsettled != tt.unsettled || res.Settled != (tt.unsettled == "") || res.Truncated != tt.truncated {
+				t.Errorf("reported %q, unsettled %q: %+v", reported, unsettled, res)
+			}
+			if tt.message == "" && res.Message != "" || !strings.Contains(res.Message, tt.message) {
+				t.Errorf("message = %q", res.Message)
+			}
+			if n := len(f.calls("textDocument/didOpen")); n != opened {
+				t.Errorf("opened %d files to ask about them", n-opened)
+			}
+		})
+	}
+}
+
+// The files the time bound leaves are unsettled, the unopened ones too.
+func TestPullDiagnosticsChangedFilesBound(t *testing.T) {
+	release := make(chan struct{})
+	e, _, _ := changedPlace(t, Options{SettleTimeout: 100 * time.Millisecond}, true, func(name string) (any, error) {
+		if name == "d.go" {
+			<-release
+		}
+		return full("bad"), nil
+	})
+	t.Cleanup(func() { close(release) })
+	res, err := e.m.Diagnostics(tctx(t), "")
+	reported, unsettled := reportedFiles(res)
+	if err != nil || !res.Answered || res.Settled || reported != "b.go" || unsettled != "d.go" || res.Unsettled[0].Version != 0 {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+}
+
+// A pair that is not pulled from asks about what it holds open, as before.
+func TestDiagnosticsChangedFilesNotPulled(t *testing.T) {
+	e := newLoadingEnv(t, Options{}, nil, goPair)
+	f := e.start()
+	e.ws.write(t, "b.go", "package a\n\nfunc B2() {}\n")
+	res, err := e.m.Diagnostics(tctx(t), "")
+	if err != nil || !res.Answered || !res.Settled || res.Message != "" || len(f.calls("textDocument/didOpen"))+len(f.calls("textDocument/diagnostic")) != 0 {
 		t.Fatalf("res = %+v, %v", res, err)
 	}
 }

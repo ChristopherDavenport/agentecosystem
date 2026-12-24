@@ -157,7 +157,8 @@ type Options struct {
 	MaxDiagnostics int
 	// MaxFilesKept is the most files whose diagnostics the client keeps
 	// for one server. A publish for a new file past it is dropped and
-	// counted. Default 2000.
+	// counted. It is also the most files one call of Diagnostics with no
+	// file asks a server that is pulled from. Default 2000.
 	MaxFilesKept int
 	// MaxItemsKept is the most diagnostics kept for one file, errors
 	// first. The rest are dropped and counted. Default 200.

@@ -17,6 +17,8 @@ type asked struct {
 	// doubtful is set by a query's body when a warning of the server's
 	// bears on its answer: it holds nothing, or it is diagnostics.
 	doubtful bool
+	// again is set for the second try of a body that is run twice.
+	again bool
 }
 
 // ask runs one query against the pair that covers file. It finds the

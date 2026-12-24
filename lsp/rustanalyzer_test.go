@@ -23,7 +23,10 @@ var rustFiles = map[string]string{
 	".gitignore":         "/target\n",
 	"Cargo.toml":         "[workspace]\nmembers = [\"greeter\", \"app\"]\nresolver = \"2\"\n",
 	"greeter/Cargo.toml": "[package]\nname = \"greeter\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-	"greeter/src/lib.rs": "/// Says hello.\npub fn greet(name: &str) -> String {\n    format!(\"hello {name}\")\n}\n\npub fn twice() -> String {\n    greet(\"a\") + &greet(\"b\")\n}\n\npub fn answer() -> u32 {\n    42\n}\n",
+	"scripts/stray.rs":   "fn main() {}\n", // in no crate
+	"greeter/src/one.rs": "pub fn one() -> u32 {\n    1\n}\n",
+	"greeter/src/two.rs": "pub fn two() -> u32 {\n    2\n}\n",
+	"greeter/src/lib.rs": "/// Says hello.\npub fn greet(name: &str) -> String {\n    format!(\"hello {name}\")\n}\n\npub fn twice() -> String {\n    greet(\"a\") + &greet(\"b\")\n}\n\npub fn answer() -> u32 {\n    42\n}\n\nmod one;\nmod two;\n",
 	"app/Cargo.toml":     "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ngreeter = { path = \"../greeter\" }\n",
 	"app/src/main.rs":    "use greeter::greet;\n\nfn main() {\n    let s = greet(\"x\");\n    println!(\"{s}\");\n}\n",
 }
@@ -233,6 +236,44 @@ func TestRustAnalyzer(t *testing.T) {
 	if err != nil || !def.Answered || len(def.Locations) != 1 || def.Locations[0].File != "third/src/lib.rs" {
 		t.Errorf("definition after a reload = %+v, %v", def, err)
 	}
+
+	// Errors in two files no query has named are found with no file named.
+	const one, two = "greeter/src/one.rs", "greeter/src/two.rs"
+	write := func(name, content string) {
+		if err := ws.WriteFile(ctx, name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{one, two} {
+		write(name, "pub fn broken() -> u32 {\n    true\n}\n")
+	}
+	diags, err = m.Diagnostics(ctx, "")
+	var reported []string
+	for _, d := range diags.Diagnostics {
+		if d.Severity == "error" && d.Line == 2 {
+			reported = append(reported, d.File)
+		}
+	}
+	if err != nil || !diags.Answered || !diags.Settled || !slices.Equal(reported, []string{one, two}) || diags.Total != 2 {
+		t.Errorf("diagnostics with no file = %+v, %v", diags, err)
+	}
+	// Fixed, and still changed since the commit, so still looked at.
+	for _, name := range []string{one, two} {
+		write(name, "pub fn mended() -> u32 {\n    3\n}\n")
+	}
+	diags, err = m.Diagnostics(ctx, "")
+	if err != nil || !diags.Answered || !diags.Settled || len(diags.Diagnostics) != 0 {
+		t.Errorf("diagnostics with no file after the fix = %+v, %v", diags, err)
+	}
+	// A changed file in no crate, about which rust-analyzer may say
+	// anything or fail, does not cost the answer about the others.
+	write("scripts/stray.rs", "fn main() {\n    let _x = 1;\n}\n")
+	write(one, "pub fn broken() -> u32 {\n    false\n}\n")
+	diags, err = m.Diagnostics(ctx, "")
+	if err != nil || !diags.Answered || !slices.ContainsFunc(diags.Diagnostics, func(d Diagnostic) bool { return d.File == one && d.Severity == "error" }) {
+		t.Errorf("diagnostics beside a file in no crate = %+v, %v", diags, err)
+	}
+	t.Logf("beside a file in no crate: settled=%v unsettled=%v of %d diagnostics", diags.Settled, diags.Unsettled, diags.Total)
 
 	if st := m.Status()[0]; st.State != StateReady || st.Starts != 1 {
 		t.Errorf("status = %+v", st)

@@ -233,7 +233,7 @@ func (s *server) consult(ctx context.Context, sess session, meta *Meta, noWait b
 			return "", err
 		}
 		*meta = before
-		q.doubtful = false
+		q.doubtful, q.again = false, again
 		err = fn(ctx, q)
 		reloaded := l.reloadCount() != reloads
 		if !reloaded && !superseded(err) {
