@@ -52,7 +52,10 @@ import "encoding/json"
 // Diagnostics are TypeScript's own, errors and unused-code hints, of one
 // file at a time: a .js file is type-checked only where the project turns
 // on checkJs, and an error that only the whole build finds, or a linter's,
-// comes from the ecosystem's check.
+// comes from the ecosystem's check. A package of a workspace that others
+// import through built files (types in dist) is not traced back to its
+// source unless it was built with declarationMap, so references and renames
+// from that source do not reach those uses; the answer says so.
 func Shipped() map[string]Pair {
 	return map[string]Pair{
 		"go": {

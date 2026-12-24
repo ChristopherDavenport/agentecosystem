@@ -1,10 +1,13 @@
 package lsp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
+	"strings"
 )
 
 // What TypeScript answers is true of what it can see. These say, beside an
@@ -93,4 +96,114 @@ func (s *server) tsCaution(t *tsState, file string) string {
 		note = beside(note, fmt.Sprintf("%s lists dependencies and there is no node_modules, so imports of them are not resolved: what is said of them is empty or wrong until they are installed (npm install, or pnpm install)", missing))
 	}
 	return note
+}
+
+// builtPath says whether a package's entry point is build output, which
+// TypeScript does not trace back to the source it was made from.
+func builtPath(p string) bool {
+	p = strings.TrimPrefix(p, "./")
+	first, _, _ := strings.Cut(p, "/")
+	if first == "dist" || first == "build" || first == "out" {
+		return true
+	}
+	return strings.HasSuffix(p, ".d.ts") || strings.HasSuffix(p, ".d.mts") || strings.HasSuffix(p, ".d.cts")
+}
+
+// exportPaths lists the paths an exports field names.
+func exportPaths(raw json.RawMessage, into *[]string) {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return
+	}
+	var walk func(v any, depth int)
+	walk = func(v any, depth int) {
+		if depth > 8 {
+			return
+		}
+		switch v := v.(type) {
+		case string:
+			*into = append(*into, v)
+		case []any:
+			for _, x := range v {
+				walk(x, depth+1)
+			}
+		case map[string]any:
+			for _, x := range v {
+				walk(x, depth+1)
+			}
+		}
+	}
+	walk(v, 0)
+}
+
+// builtEntry is the entry point through which a package is imported when
+// that is build output, and empty when some entry is a source.
+func (p tsPackage) builtEntry() string {
+	entries := []string{p.Types, p.Typings, p.Main, p.Module}
+	exportPaths(p.Exports, &entries)
+	built := ""
+	for _, e := range entries {
+		switch ext := path.Ext(e); {
+		case e == "":
+		case builtPath(e):
+			if built == "" {
+				built = e
+			}
+		case ext == ".ts" || ext == ".tsx" || ext == ".mts" || ext == ".cts":
+			return ""
+		}
+	}
+	return built
+}
+
+// tsBuiltCaution says, for a search from a file of a package that others in
+// the project import through its build output, that their uses are not
+// found.
+func (q *asked) tsBuiltCaution(ctx context.Context, file string) {
+	s := q.s
+	if q.sess.ts == nil {
+		return
+	}
+	var own tsPackage
+	ownFile := ""
+	for _, dir := range s.tsAbove(file) {
+		if p, ok := s.readPackage(path.Join(dir, "package.json")); ok && p.Name != "" {
+			own, ownFile = p, path.Join(dir, "package.json")
+			break
+		}
+	}
+	entry := own.builtEntry()
+	if entry == "" {
+		return
+	}
+	l, err := s.tsFiles(ctx)
+	if err != nil {
+		return
+	}
+	others := l.packages[:min(len(l.packages), maxTSConfigs)]
+	if slices.ContainsFunc(others, func(rel string) bool {
+		if rel == ownFile {
+			return false
+		}
+		p, ok := s.readPackage(rel)
+		return ok && (p.Dependencies[own.Name] != "" || p.DevDependencies[own.Name] != "")
+	}) {
+		q.meta.Message = beside(q.meta.Message, fmt.Sprintf("other packages import %s through its built files (%s), which TypeScript does not trace back to this source, so uses in them may be missing", gist(own.Name), gist(entry)))
+	}
+}
+
+// tsAliasCaution says that a rename stops at an import or export: TypeScript
+// renames the local name there and keeps the one others use.
+func (q *asked) tsAliasCaution(files []FileEdits) {
+	if q.sess.ts == nil {
+		return
+	}
+	for _, f := range files {
+		for _, e := range f.Edits {
+			if strings.Contains(e.NewText, " as ") {
+				q.meta.Message = beside(q.meta.Message, "only a local name is renamed where the symbol is imported or re-exported, which keeps the name it is known by elsewhere; to rename it everywhere, ask at its declaration")
+				return
+			}
+		}
+	}
 }

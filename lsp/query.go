@@ -273,6 +273,7 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 			if err != nil {
 				return err
 			}
+			q.tsBuiltCaution(ctx, p.File)
 		}
 		var raw json.RawMessage
 		if err := q.sess.conn.Call(ctx, method, params, &raw); err != nil {
@@ -633,6 +634,7 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 		if err != nil {
 			return err
 		}
+		q.tsBuiltCaution(ctx, p.File)
 		var edit *rawWorkspaceEdit
 		q.doubtful = true // until there are edits: a refusal is doubted too
 		if err := q.sess.conn.Call(ctx, "textDocument/rename", map[string]any{
@@ -751,6 +753,7 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			}
 		}
 		q.doubtful = len(res.Files) == 0 && len(res.Unsupported) == 0
+		q.tsAliasCaution(res.Files)
 		return nil
 	})
 	res.Meta = meta
