@@ -54,8 +54,9 @@ import "encoding/json"
 // on checkJs, and an error that only the whole build finds, or a linter's,
 // comes from the ecosystem's check. A package of a workspace that others
 // import through built files (types in dist) is not traced back to its
-// source unless it was built with declarationMap, so references and renames
-// from that source do not reach those uses; the answer says so.
+// source, so references and renames from that source do not reach those
+// uses; the answer says so. Building with declarationMap takes a query from
+// the importing side to the source, but not one from the source to them.
 func Shipped() map[string]Pair {
 	return map[string]Pair{
 		"go": {
