@@ -133,6 +133,7 @@ type cargoReader struct {
 	// The line was cut at cargo's error line, after which a blank line came
 	// that may be cargo's too.
 	cutByError, blank bool
+	finished          bool // cargo's "Finished" line has come
 	compileFailed     map[string]bool
 	diag              tail   // what was printed since cargo's last progress line
 	diagBefore        string // and before that line
@@ -248,6 +249,9 @@ func (c *cargoReader) whole(line string, cut bool) {
 	text := clean(line) + "\n"
 	c.all.write(text)
 	if !cut {
+		if strings.HasPrefix(line, "    Finished ") {
+			c.sawFinished(line)
+		}
 		if h := parseCargoHeader(line); h != nil {
 			c.header(h)
 			return
@@ -605,11 +609,17 @@ func (c *cargoReader) blockLine(line, text string, cut bool) {
 }
 
 // isStderrLine reports whether a line is one cargo writes to stderr, which
-// can land among the lines of a test binary.
+// can land among the lines of a test binary, and is not the rest of a line
+// that was cut. A diagnostic's word counts with its colon and space, or its
+// code: what is left of a test's name can be "error::case ... ok".
 func isStderrLine(line string) bool {
-	return isCargoStatus(line) || strings.HasPrefix(line, "warning:") || strings.HasPrefix(line, "error:") ||
-		line == "Caused by:" || strings.HasPrefix(line, "  process didn't exit successfully") ||
-		strings.HasPrefix(line, "    `") // the targets cargo counts as failed
+	for _, start := range []string{"error: ", "error[", "warning: ", "warning[", cargoFutureNote,
+		"  process didn't exit successfully", "    `"} { // and the targets cargo counts as failed
+		if strings.HasPrefix(line, start) {
+			return true
+		}
+	}
+	return isCargoStatus(line) || line == "Caused by:"
 }
 
 // endResult is the result a line of a test's own output ends with, or "".

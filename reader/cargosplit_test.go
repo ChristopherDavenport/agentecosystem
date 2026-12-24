@@ -158,6 +158,87 @@ func TestCargoTestHoldsNoMoreThanALine(t *testing.T) {
 	}
 }
 
+const (
+	finished = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s\n"
+	future   = "warning: the following packages contain code that will be rejected by a future version of Rust: dep v0.1.0 (file:///d#fcc6b8b8)\n"
+	seeWhat  = "note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`\n"
+)
+
+// What cargo writes between its last message and its first header can
+// still be on its way when the first binary prints.
+func TestCargoTestSplitByCargosLateLines(t *testing.T) {
+	// The recorded run whose unit tests end their process, with cargo's
+	// Finished line late enough to cut the line that says they began.
+	exit0 := recordedCargo(t, "exit0")
+	const (
+		header  = "     Running unittests src/lib.rs (target/debug/deps/m-81c9f5d764ef8bf2)\n"
+		recFin  = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.35s\n"
+		running = "\nrunning 2 tests\n"
+	)
+	if !strings.Contains(exit0, recFin+header+running) {
+		t.Fatal("the recording is not as it was")
+	}
+	const (
+		passed = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;\n"
+		one    = "\nrunning 1 test\ntest one ... ok\n\n" + passed
+	)
+	messages := artifact("pkg", "lib", "a", "a-1111") + builtTwo
+	whole := cargoWant{passed: 1, ran: []string{"pkg|one|pass"}}
+	// cut is a run whose line "running 1 test" one of cargo's lines cuts.
+	cut := func(late string) string {
+		return messages + "\nrunni" + late + headerA + "ng 1 test\ntest one ... ok\n\n" + passed
+	}
+	tests := []struct {
+		name string
+		in   string
+		want cargoWant
+	}{
+		{"a binary that ended early", strings.Replace(exit0, recFin+header+running, "\nrunni"+recFin+header+"ng 2 tests\n", 1),
+			cargoWant{passed: 1, failed: 1, failures: []string{"m|"}, ran: []string{"m::it|after|pass"}}},
+		{"Finished", cut(finished), whole},
+		{"Finished, of a custom profile, after minutes", cut("    Finished `ci-test` profile [optimized] target(s) in 2m 05s\n"), whole},
+		{"Finished, as older cargo has it", cut("    Finished test [unoptimized + debuginfo] target(s) in 0.58s\n"), whole},
+		{"a report of future incompatibilities", cut(future), whole},
+		{"its note", cut(seeWhat), whole},
+		{"all of them", messages + "\nrunni" + finished + future + seeWhat + headerA + "ng 1 test\ntest one ... ok\n\n" + passed, whole},
+		{"each cutting a line", messages + "\nr" + finished + "unn" + future + "ing" + seeWhat + " 1 " + headerA + "test\ntest one ... ok\n\n" + passed, whole},
+		{"a count of warnings", cut("warning: `pkg` (lib test) generated 2 warnings (run `cargo fix --lib -p pkg --tests` to apply 1 suggestion)\n"), whole},
+		{"a count of warnings of a test target", cut("warning: `pkg` (test \"it\") generated 1 warning (1 duplicate)\n"), whole},
+		{"a package being compiled", cut("   Compiling pkg v0.1.0 (/w/a b)\n"), whole},
+		{"a wait for a lock", cut("    Blocking waiting for file lock on artifact directory\n"), whole},
+		// Once a binary has a header, or cargo has said it finished, or no
+		// message names what was built, the words are a test's.
+		{"Finished after a header", messages + headerA + "\nrunning 1 test\ntest one ... ok\nsaid" + finished + "\n" + passed,
+			cargoWant{passed: 1, unparsed: 1, ran: whole.ran}},
+		{"Finished a second time", messages + finished + "\nrunni" + finished + "ng 1 test\n" + headerA + one,
+			cargoWant{passed: 1, ran: whole.ran}},
+		{"Finished with more after it", messages + "\nrunni" + strings.TrimSuffix(finished, "\n") + " or so\n" + headerA + "ng 1 test\n", cargoWant{}},
+		{"Finished with no messages", builtTwo + "\nrunni" + finished + headerA + "ng 1 test\n", cargoWant{}},
+		// The rest of a cut name can begin with the word of a diagnostic.
+		// The unit tests' header comes after their empty block, and merged
+		// doc tests have two blocks, so the counts settle nothing.
+		{"a header after an empty block, and two blocks of doc tests",
+			artifact("pkg", "lib", "a", "a-1111") + artifact("pkg", "test", "b", "b-2222") + builtTwo +
+				"\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured;\n" + headerA +
+				"\nrunning 1 test\ntest src/lib.rs - f (line 3) ... ok\n\n   Doc-tests a\n" + passed +
+				"\nrunning 1 test\ntest src/lib.rs - g (line 9) ... ok\n\n" + passed,
+			cargoWant{passed: 2, ran: []string{"pkg (doc-tests)|src/lib.rs - f (line 3)|pass", "pkg (doc-tests)|src/lib.rs - g (line 9)|pass"}}},
+		{"a name that goes on with error::", messages + headerA + "\nrunning 1 test\ntest my::" + headerA + "error::case ... ok\n\n" + passed,
+			cargoWant{passed: 1, ran: []string{"pkg|my::error::case|pass"}}},
+		{"a name that goes on with warning::", messages + headerA + "\nrunning 1 test\ntest my::" + headerA + "warning::case ... ok\n\n" + passed,
+			cargoWant{passed: 1, ran: []string{"pkg|my::warning::case|pass"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := Read("cargo-test", strings.NewReader(tt.in), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkCargo(t, s, tt.want)
+		})
+	}
+}
+
 // A piece of a merged output: a line of cargo's on stderr, with what follows
 // it there as one write, and how much of stdout was written before it.
 type cargoWrite struct {
@@ -195,14 +276,24 @@ func apartOutput(merged string) (stdout string, stderr []cargoWrite) {
 	return out.String(), stderr
 }
 
-// overtaking merges the streams again with each write of cargo's moved a
-// random way earlier into stdout, never past the write before it.
-func overtaking(r *rand.Rand, stdout string, stderr []cargoWrite) string {
+// lateness is how far behind stdout one of cargo's lines is taken to arrive.
+const lateness = 600
+
+// moved merges the streams again with each write of cargo's moved a random
+// way, the writes kept in their order: none passes another, and a late one
+// holds back those after it. A write can come earlier into stdout, as far as
+// it likes, or, once the build is done, later.
+func moved(r *rand.Rand, stdout string, stderr []cargoWrite) string {
+	built := strings.Index(stdout, `"build-finished"`)
 	var out strings.Builder
 	done := 0
 	for _, w := range stderr {
-		far := []int{2, 16, 100, 600, len(stdout) + 1}[r.IntN(5)]
-		at := max(done, w.after-r.IntN(far))
+		far := []int{2, 16, 100, lateness, len(stdout) + 1}[r.IntN(5)]
+		at := w.after - r.IntN(far)
+		if built >= 0 && w.after > built && r.IntN(2) == 0 {
+			at = min(w.after+r.IntN(min(far, lateness)+1), len(stdout))
+		}
+		at = max(done, at)
 		out.WriteString(stdout[done:at])
 		out.WriteString(w.text)
 		done = at
@@ -265,8 +356,8 @@ func manyBinaries() string {
 	return head.String() + run.String()
 }
 
-// Wherever cargo's lines land in what the binaries print, a run reads as it
-// does with them in their places.
+// Wherever cargo's lines land in what the binaries print, early or late, a
+// run reads as it does with them in their places.
 func TestCargoTestReadsOvertakenHeaders(t *testing.T) {
 	seeds := 2000
 	if testing.Short() {
@@ -311,15 +402,15 @@ func TestCargoTestReadsOvertakenHeaders(t *testing.T) {
 				t.Fatalf("%d writes on stderr", len(stderr))
 			}
 			for seed := range seeds {
-				moved := overtaking(rand.New(rand.NewPCG(uint64(seed), 1)), stdout, stderr)
-				got, err := Read("cargo-test", strings.NewReader(moved), Options{})
+				shuffled := moved(rand.New(rand.NewPCG(uint64(seed), 1)), stdout, stderr)
+				got, err := Read("cargo-test", strings.NewReader(shuffled), Options{})
 				if err != nil {
 					t.Fatal(err)
 				}
 				var bad bool
 				switch {
 				case want.Failed > 0 && got.Failed == 0:
-					t.Fatalf("seed %d: passes: %s\n%s", seed, verdict(got), moved)
+					t.Fatalf("seed %d: passes: %s\n%s", seed, verdict(got), shuffled)
 				case holds[name] == same:
 					bad = verdict(got) != verdict(want)
 				case holds[name] == results:
@@ -328,7 +419,7 @@ func TestCargoTestReadsOvertakenHeaders(t *testing.T) {
 					bad = got.Passed != want.Passed || got.Failed < want.Failed || got.Skipped != want.Skipped
 				}
 				if bad {
-					t.Fatalf("seed %d:\n%s\nwant:\n%s\n%s", seed, verdict(got), verdict(want), moved)
+					t.Fatalf("seed %d:\n%s\nwant:\n%s\n%s", seed, verdict(got), verdict(want), shuffled)
 				}
 			}
 		})

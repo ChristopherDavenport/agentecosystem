@@ -350,6 +350,8 @@ func FuzzCargoTest(f *testing.F) {
 	}
 	f.Add([]byte(artifact("p", "lib", "a", "a-1111") + "{\"reason\":\"x\",   Compiling y\n\"z\":1}\n" + builtTwo +
 		"running 1 test\ntest a ... " + headerA + "ok\nerror: test failed, to rerun pass `--lib`\n\nCaused by:\n"))
+	f.Add([]byte(artifact("p", "lib", "a", "a-1111") + builtTwo + "runni    Finished `test` profile [x] target(s) in 0.35s\n" +
+		"ng 1 testwarning: `p` (lib) generated 1 warning\n\ntest a ... ok\n"))
 	f.Add([]byte(headerA + "running 2 tests\ntest a ... x\nok\nfailures:\n---- a stdout ----\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		o := Options{MaxFailures: 3, MaxFailureBytes: 64, MaxLineBytes: 256, MaxRan: 4}

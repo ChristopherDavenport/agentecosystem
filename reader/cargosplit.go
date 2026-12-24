@@ -15,7 +15,8 @@ import (
 //
 // Cargo's line is taken out and the two halves joined, where it can be told
 // from what a test printed: a header names a binary or a library that a
-// message of cargo's named.
+// message of cargo's named, and the lines of late.go have their whole form
+// and their place.
 
 const (
 	maxCargoTries  = 1000     // lines tried as the rest of a cut message
@@ -42,6 +43,9 @@ func (c *cargoReader) takeApart(line string) bool {
 		c.hold(line[:i])
 		c.all.write(clean(line[i:]) + "\n")
 		c.header(h)
+		return true
+	}
+	if c.takeLate(line) {
 		return true
 	}
 	// After other text, the words are taken as cargo's wherever they are:
@@ -119,7 +123,7 @@ func (c *cargoReader) cutMessage(line string) bool {
 		return false
 	}
 	// A line that begins with cargo's own words is none of the message's.
-	if held > 0 && (isStderrLine(line) || strings.HasPrefix(line, "warning[") || strings.HasPrefix(line, "error[")) {
+	if held > 0 && isStderrLine(line) {
 		return false
 	}
 	piece, rest := line, ""

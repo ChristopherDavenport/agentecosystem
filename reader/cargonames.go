@@ -128,6 +128,10 @@ func (c *cargoReader) settle() {
 		h := b.header
 		var own *cargoHeader
 		switch {
+		// With one doc-tests header, a block of doc tests is its, however
+		// the headers came.
+		case b.kind == blockDoc && len(c.docs) == 1 && !c.unpaired:
+			own = c.docs[0]
 		case units < 0:
 		case i < units:
 			own = c.runs[i]
