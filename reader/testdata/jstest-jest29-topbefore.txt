@@ -1,0 +1,32 @@
+FAIL test/b.test.js
+  ✕ a (1 ms)
+  ○ skipped s
+
+  ● a
+
+    top boom
+
+    > 1 | beforeAll(()=>{throw new Error('top boom')})
+        |                      ^
+      2 | test('a',()=>{}); test.skip('s',()=>{})
+      3 |
+
+      at Object.<anonymous> (test/b.test.js:1:22)
+
+  ● s
+
+    top boom
+
+    > 1 | beforeAll(()=>{throw new Error('top boom')})
+        |                      ^
+      2 | test('a',()=>{}); test.skip('s',()=>{})
+      3 |
+
+      at Object.<anonymous> (test/b.test.js:1:22)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 1 skipped, 2 total
+Snapshots:   0 total
+Time:        0.427 s
+Ran all test suites.
+{"numFailedTestSuites":1,"numFailedTests":1,"numPassedTestSuites":0,"numPassedTests":0,"numPendingTestSuites":0,"numPendingTests":1,"numRuntimeErrorTestSuites":0,"numTodoTests":0,"numTotalTestSuites":1,"numTotalTests":2,"openHandles":[],"snapshot":{"added":0,"didUpdate":false,"failure":false,"filesAdded":0,"filesRemoved":0,"filesRemovedList":[],"filesUnmatched":0,"filesUpdated":0,"matched":0,"total":0,"unchecked":0,"uncheckedKeysByFile":[],"unmatched":0,"updated":0},"startTime":1798151525925,"success":false,"testResults":[{"assertionResults":[{"ancestorTitles":[],"duration":1,"failureDetails":[{}],"failureMessages":["Error: top boom\n    at Object.<anonymous> (/w/test/b.test.js:1:22)\n    at Promise.then.completed (/w/node_modules/jest-circus/build/utils.js:298:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/w/node_modules/jest-circus/build/utils.js:231:10)\n    at _callCircusHook (/w/node_modules/jest-circus/build/run.js:281:40)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/run.js:95:7)\n    at run (/w/node_modules/jest-circus/build/run.js:71:3)\n    at runAndTransformResultsToJestFormat (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)\n    at jestAdapter (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)\n    at runTestInternal (/w/node_modules/jest-runner/build/runTest.js:367:16)\n    at runTest (/w/node_modules/jest-runner/build/runTest.js:444:34)"],"fullName":"a","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"failed","title":"a"},{"ancestorTitles":[],"duration":null,"failureDetails":[{}],"failureMessages":["Error: top boom\n    at Object.<anonymous> (/w/test/b.test.js:1:22)\n    at Promise.then.completed (/w/node_modules/jest-circus/build/utils.js:298:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/w/node_modules/jest-circus/build/utils.js:231:10)\n    at _callCircusHook (/w/node_modules/jest-circus/build/run.js:281:40)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/run.js:95:7)\n    at run (/w/node_modules/jest-circus/build/run.js:71:3)\n    at runAndTransformResultsToJestFormat (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)\n    at jestAdapter (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)\n    at runTestInternal (/w/node_modules/jest-runner/build/runTest.js:367:16)\n    at runTest (/w/node_modules/jest-runner/build/runTest.js:444:34)"],"fullName":"s","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"pending","title":"s"}],"endTime":1798151526345,"message":"  ● a\n\n    top boom\n\n    > 1 | beforeAll(()=>{throw new Error('top boom')})\n        |                      ^\n      2 | test('a',()=>{}); test.skip('s',()=>{})\n      3 |\n\n      at Object.<anonymous> (test/b.test.js:1:22)\n\n  ● s\n\n    top boom\n\n    > 1 | beforeAll(()=>{throw new Error('top boom')})\n        |                      ^\n      2 | test('a',()=>{}); test.skip('s',()=>{})\n      3 |\n\n      at Object.<anonymous> (test/b.test.js:1:22)\n","name":"/w/test/b.test.js","startTime":1798151525985,"status":"failed","summary":""}],"wasInterrupted":false}

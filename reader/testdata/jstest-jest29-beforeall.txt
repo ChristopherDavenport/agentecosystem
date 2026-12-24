@@ -1,0 +1,46 @@
+FAIL test/b.test.js
+  ✓ outside
+  db
+    ✕ one (1 ms)
+    ✕ two (1 ms)
+    ○ skipped sk
+
+  ● db › one
+
+    no db
+
+    > 1 | describe('db',()=>{ beforeAll(()=>{throw new Error('no db')}); it('one',()=>{}); it('two',()=>{}); it.skip('sk',()=>{}) })
+        |                                          ^
+      2 | test('outside',()=>{})
+      3 |
+
+      at Object.<anonymous> (test/b.test.js:1:42)
+
+  ● db › two
+
+    no db
+
+    > 1 | describe('db',()=>{ beforeAll(()=>{throw new Error('no db')}); it('one',()=>{}); it('two',()=>{}); it.skip('sk',()=>{}) })
+        |                                          ^
+      2 | test('outside',()=>{})
+      3 |
+
+      at Object.<anonymous> (test/b.test.js:1:42)
+
+  ● db › sk
+
+    no db
+
+    > 1 | describe('db',()=>{ beforeAll(()=>{throw new Error('no db')}); it('one',()=>{}); it('two',()=>{}); it.skip('sk',()=>{}) })
+        |                                          ^
+      2 | test('outside',()=>{})
+      3 |
+
+      at Object.<anonymous> (test/b.test.js:1:42)
+
+Test Suites: 1 failed, 1 total
+Tests:       2 failed, 1 skipped, 1 passed, 4 total
+Snapshots:   0 total
+Time:        0.416 s
+Ran all test suites.
+{"numFailedTestSuites":1,"numFailedTests":2,"numPassedTestSuites":0,"numPassedTests":1,"numPendingTestSuites":0,"numPendingTests":1,"numRuntimeErrorTestSuites":0,"numTodoTests":0,"numTotalTestSuites":1,"numTotalTests":4,"openHandles":[],"snapshot":{"added":0,"didUpdate":false,"failure":false,"filesAdded":0,"filesRemoved":0,"filesRemovedList":[],"filesUnmatched":0,"filesUpdated":0,"matched":0,"total":0,"unchecked":0,"uncheckedKeysByFile":[],"unmatched":0,"updated":0},"startTime":1798151531851,"success":false,"testResults":[{"assertionResults":[{"ancestorTitles":["db"],"duration":1,"failureDetails":[{}],"failureMessages":["Error: no db\n    at Object.<anonymous> (/w/test/b.test.js:1:42)\n    at Promise.then.completed (/w/node_modules/jest-circus/build/utils.js:298:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/w/node_modules/jest-circus/build/utils.js:231:10)\n    at _callCircusHook (/w/node_modules/jest-circus/build/run.js:281:40)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/run.js:95:7)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/run.js:121:9)\n    at run (/w/node_modules/jest-circus/build/run.js:71:3)\n    at runAndTransformResultsToJestFormat (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)\n    at jestAdapter (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)\n    at runTestInternal (/w/node_modules/jest-runner/build/runTest.js:367:16)\n    at runTest (/w/node_modules/jest-runner/build/runTest.js:444:34)"],"fullName":"db one","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"failed","title":"one"},{"ancestorTitles":["db"],"duration":1,"failureDetails":[{}],"failureMessages":["Error: no db\n    at Object.<anonymous> (/w/test/b.test.js:1:42)\n    at Promise.then.completed (/w/node_modules/jest-circus/build/utils.js:298:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/w/node_modules/jest-circus/build/utils.js:231:10)\n    at _callCircusHook (/w/node_modules/jest-circus/build/run.js:281:40)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/run.js:95:7)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/run.js:121:9)\n    at run (/w/node_modules/jest-circus/build/run.js:71:3)\n    at runAndTransformResultsToJestFormat (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)\n    at jestAdapter (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)\n    at runTestInternal (/w/node_modules/jest-runner/build/runTest.js:367:16)\n    at runTest (/w/node_modules/jest-runner/build/runTest.js:444:34)"],"fullName":"db two","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"failed","title":"two"},{"ancestorTitles":["db"],"duration":null,"failureDetails":[{}],"failureMessages":["Error: no db\n    at Object.<anonymous> (/w/test/b.test.js:1:42)\n    at Promise.then.completed (/w/node_modules/jest-circus/build/utils.js:298:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/w/node_modules/jest-circus/build/utils.js:231:10)\n    at _callCircusHook (/w/node_modules/jest-circus/build/run.js:281:40)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/run.js:95:7)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/run.js:121:9)\n    at run (/w/node_modules/jest-circus/build/run.js:71:3)\n    at runAndTransformResultsToJestFormat (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)\n    at jestAdapter (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)\n    at runTestInternal (/w/node_modules/jest-runner/build/runTest.js:367:16)\n    at runTest (/w/node_modules/jest-runner/build/runTest.js:444:34)"],"fullName":"db sk","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"pending","title":"sk"},{"ancestorTitles":[],"duration":0,"failureDetails":[],"failureMessages":[],"fullName":"outside","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"passed","title":"outside"}],"endTime":1798151532261,"message":"  ● db › one\n\n    no db\n\n    > 1 | describe('db',()=>{ beforeAll(()=>{throw new Error('no db')}); it('one',()=>{}); it('two',()=>{}); it.skip('sk',()=>{}) })\n        |                                          ^\n      2 | test('outside',()=>{})\n      3 |\n\n      at Object.<anonymous> (test/b.test.js:1:42)\n\n  ● db › two\n\n    no db\n\n    > 1 | describe('db',()=>{ beforeAll(()=>{throw new Error('no db')}); it('one',()=>{}); it('two',()=>{}); it.skip('sk',()=>{}) })\n        |                                          ^\n      2 | test('outside',()=>{})\n      3 |\n\n      at Object.<anonymous> (test/b.test.js:1:42)\n\n  ● db › sk\n\n    no db\n\n    > 1 | describe('db',()=>{ beforeAll(()=>{throw new Error('no db')}); it('one',()=>{}); it('two',()=>{}); it.skip('sk',()=>{}) })\n        |                                          ^\n      2 | test('outside',()=>{})\n      3 |\n\n      at Object.<anonymous> (test/b.test.js:1:42)\n","name":"/w/test/b.test.js","startTime":1798151531909,"status":"failed","summary":""}],"wasInterrupted":false}

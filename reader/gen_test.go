@@ -2,12 +2,14 @@ package reader
 
 import (
 	"bytes"
+	"context"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // goCases are small Go modules whose `go test -json` output is recorded
@@ -287,6 +289,152 @@ func TestGenerateCargo(t *testing.T) {
 		recording := strings.ReplaceAll(out.String(), dir, "/w")
 		if err := os.WriteFile(target, []byte(recording), 0o644); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// A jsCase is the test files of one project. The runners take the same
+// bodies; each gets the imports it needs, and IMPORT is its way to load.
+type jsCase struct {
+	files map[string]string // by name in test/
+	node  map[string]string // instead of files, for node
+}
+
+const (
+	jsGood   = "test('good',()=>{})\n"
+	jsFailed = `describe('math > ops',()=>{
+  it('adds',()=>{console.log('ok 99 - printed');process.stdout.write('raw no newline')})
+  it('fails, "q" <x>',()=>{console.error('to stderr');throw new Error('one is not two')})
+  it.skip('sk',()=>{})
+  it.todo('td')
+  for (const n of [1,2]) it('each '+n,()=>{})
+  describe('inner',()=>{ it('deep',()=>{}) })
+})
+test('top',()=>{})
+test('dup',()=>{}); test('dup',()=>{throw new Error('second dup')})
+`
+)
+
+var jsCases = map[string]jsCase{
+	"mixed": {files: map[string]string{"a.test.js": jsFailed},
+		node: map[string]string{"a.test.js": jsFailed + `test('subtests',async t=>{await t.test('sub',()=>{}); await t.test('sub2',async t2=>{await t2.test('leaf',()=>{})})})
+test('parent fails',async t=>{await t.test('bad sub',()=>{throw new Error('bad')})})
+`}},
+	"good":      {files: map[string]string{"good.test.js": jsGood}},
+	"import":    {files: map[string]string{"good.test.js": jsGood, "imp.test.js": "IMPORT './nope.js';\ntest('never',()=>{})\n"}},
+	"beforeall": {files: map[string]string{"b.test.js": "describe('db',()=>{ beforeAll(()=>{throw new Error('no db')}); it('one',()=>{}); it('two',()=>{}); it.skip('sk',()=>{}) })\ntest('outside',()=>{})\n"}},
+	"topbefore": {files: map[string]string{"b.test.js": "beforeAll(()=>{throw new Error('top boom')})\ntest('a',()=>{}); test.skip('s',()=>{})\n"}},
+	"afterall":  {files: map[string]string{"x.test.js": "describe('d',()=>{ afterAll(()=>{throw new Error('after boom')}); it('one',()=>{}); it.skip('sk',()=>{}) })\ntest('outside',()=>{})\n"}},
+	"descthrow": {files: map[string]string{"x.test.js": "test('a',()=>{})\ndescribe('d',()=>{ throw new Error('collect boom') })\n"}},
+	"exit0":     {files: map[string]string{"good.test.js": jsGood, "exit.test.js": "test('one',()=>{}); test('exits',()=>{process.exit(0)}); test('after',()=>{})\n"}},
+	"only":      {files: map[string]string{"o.test.js": "describe('d',()=>{ it.only('chosen',()=>{}); it('other',()=>{}); it.skip('sk',()=>{}); it.todo('td') })\ntest('outer',()=>{})\n"}},
+	"allskip":   {files: map[string]string{"x.test.js": "test.skip('a',()=>{}); test.todo('b'); describe.skip('s',()=>{ it('c',()=>{}) })\n"}},
+	"unhandled": {files: map[string]string{"u.test.js": "test('good',async()=>{ setTimeout(()=>{throw new Error('late boom')},0); Promise.reject(new Error('floating')) })\ntest('next',async()=>{await new Promise(r=>setTimeout(r,50))})\n"}},
+	"nofiles":   {files: map[string]string{}},
+	"killed":    {files: map[string]string{"good.test.js": jsGood, "k.test.js": "test('first',()=>{}); test('killed',()=>{process.kill(process.pid,'SIGKILL')}); test('after',()=>{})\n"}},
+}
+
+// jsSource is a case's file as a runner takes it.
+func jsSource(runner, body string) string {
+	imports := ""
+	switch runner {
+	case "vitest":
+		imports = "import {describe,it,test,expect,beforeAll,afterAll} from 'vitest';\n"
+	case "node":
+		imports = "import {describe,it,test,before as beforeAll,after as afterAll} from 'node:test';\n"
+	}
+	load := "import "
+	if runner == "jest" {
+		load = "require("
+		body = strings.ReplaceAll(body, "IMPORT './nope.js';", "require('./nope.js');")
+	}
+	return imports + strings.ReplaceAll(body, "IMPORT ", load)
+}
+
+// TestGenerateJS records the outputs of vitest, jest and node --test, with
+// the temporary directory written as /w. node is the one on PATH. vitest
+// and jest are those installed in JSTEST_LAB/<runner><major>, such as
+// JSTEST_LAB/vitest3/node_modules; nothing is installed here.
+func TestGenerateJS(t *testing.T) {
+	if os.Getenv("GENERATE_TESTDATA") == "" {
+		t.Skip("set GENERATE_TESTDATA to record the outputs of the JavaScript runners")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not on PATH")
+	}
+	version, err := exec.Command(node, "--version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	major, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(string(version)), "v"), ".")
+	runners := map[string]string{"node" + major: ""}
+	if lab := os.Getenv("JSTEST_LAB"); lab != "" {
+		for _, r := range []string{"vitest2", "vitest3", "vitest4", "vitest5", "jest29", "jest30"} {
+			if _, err := os.Stat(filepath.Join(lab, r, "node_modules")); err == nil {
+				runners[r] = filepath.Join(lab, r)
+			}
+		}
+	}
+	for runner, installed := range runners {
+		kind := strings.TrimRight(runner, "0123456789")
+		for name, c := range jsCases {
+			target := filepath.Join("testdata", "jstest-"+runner+"-"+name+".txt")
+			if _, err := os.Stat(target); err == nil && os.Getenv("GENERATE_TESTDATA") != "all" {
+				continue // keep the recording; GENERATE_TESTDATA=all rewrites it
+			}
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			files := c.files
+			if kind == "node" && c.node != nil {
+				files = c.node
+			}
+			if err := os.Mkdir(filepath.Join(dir, "test"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range files {
+				if err := os.WriteFile(filepath.Join(dir, "test", k), []byte(jsSource(kind, v)), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var args []string
+			manifest := []byte(`{"type":"module"}`)
+			switch kind {
+			case "node":
+				args = []string{"--test", "--test-reporter=" + JSTestNodeReporter}
+			case "vitest":
+				args = []string{"node_modules/vitest/vitest.mjs", "run", "--reporter=json", "--outputFile=/dev/stdout"}
+			case "jest":
+				args = []string{"node_modules/jest/bin/jest.js", "--json"}
+			}
+			if installed != "" {
+				if manifest, err = os.ReadFile(filepath.Join(installed, "package.json")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(installed, "node_modules"), filepath.Join(dir, "node_modules")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "package.json"), manifest, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			cmd := exec.CommandContext(ctx, node, args...)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "NO_COLOR=1", "FORCE_COLOR=0")
+			var out bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &out // one writer: merged as it was printed
+			_ = cmd.Run()                       // a failing run exits non-zero
+			cancel()
+			recording := strings.ReplaceAll(out.String(), dir, "/w")
+			if installed != "" {
+				recording = strings.ReplaceAll(recording, installed, "/w")
+			}
+			if err := os.WriteFile(target, []byte(recording), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

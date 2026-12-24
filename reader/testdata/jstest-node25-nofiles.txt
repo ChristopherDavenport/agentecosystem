@@ -1,0 +1,10 @@
+agentecosystem-node-test {"type":"test:diagnostic","message":"tests 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"suites 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"pass 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"fail 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"cancelled 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"skipped 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"todo 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"duration_ms 21.686274\n"}
+agentecosystem-node-test {"type":"test:summary","self":false,"skip":false,"todo":false,"counts":{"tests":0,"failed":0,"passed":0,"cancelled":0,"skipped":0,"todo":0,"topLevel":0,"suites":0},"success":true}
+agentecosystem-node-test {"type":"end","counts":{"tests":0,"suites":0}}

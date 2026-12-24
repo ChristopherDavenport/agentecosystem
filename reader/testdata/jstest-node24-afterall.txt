@@ -1,0 +1,15 @@
+agentecosystem-node-test {"type":"test:pass","file":"/w/test/x.test.js","name":"one","nesting":1,"self":false,"skip":false,"todo":false,"kind":"test"}
+agentecosystem-node-test {"type":"test:pass","file":"/w/test/x.test.js","name":"sk","nesting":1,"self":false,"skip":true,"todo":false,"kind":"test"}
+agentecosystem-node-test {"type":"test:fail","file":"/w/test/x.test.js","name":"d","nesting":0,"self":false,"skip":false,"todo":false,"kind":"suite","failure":"hookFailed","error":"Error: after boom\n    at SuiteContext.<anonymous> (file:///w/test/x.test.js:2:40)\n    at TestHook.runInAsyncScope (node:internal/test_runner/test:882:14)\n    at TestHook.run (node:internal/test_runner/test:1432:25)\n    at TestHook.run (node:internal/test_runner/test:1787:18)\n    at TestHook.run (node:internal/util:581:20)\n    at Suite.runHook (node:internal/test_runner/test:1319:20)\n    at node:internal/test_runner/test:1913:38\n    at node:internal/util:581:20\n    at Suite.run (node:internal/test_runner/test:1936:13)\n    at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3)"}
+agentecosystem-node-test {"type":"test:pass","file":"/w/test/x.test.js","name":"outside","nesting":0,"self":false,"skip":false,"todo":false,"kind":"test"}
+agentecosystem-node-test {"type":"test:summary","file":"/w/test/x.test.js","self":false,"skip":false,"todo":false,"counts":{"tests":3,"failed":0,"passed":2,"cancelled":0,"skipped":1,"todo":0,"topLevel":2,"suites":1},"success":false}
+agentecosystem-node-test {"type":"test:diagnostic","message":"tests 3\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"suites 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"pass 2\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"fail 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"cancelled 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"skipped 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"todo 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"duration_ms 153.755488\n"}
+agentecosystem-node-test {"type":"test:summary","self":false,"skip":false,"todo":false,"counts":{"tests":3,"failed":0,"passed":2,"cancelled":0,"skipped":1,"todo":0,"topLevel":2,"suites":1},"success":false}
+agentecosystem-node-test {"type":"end","counts":{"tests":3,"suites":1}}

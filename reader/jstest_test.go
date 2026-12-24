@@ -1,0 +1,528 @@
+package reader
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/iotest"
+)
+
+var jsRunners = []string{"vitest2", "vitest3", "vitest4", "vitest5", "jest29", "jest30", "node18", "node20", "node22", "node24", "node25"}
+
+func jsRecorded(t testing.TB, runner, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile("testdata/jstest-" + runner + "-" + name + ".txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func jsRead(t testing.TB, data []byte) Summary {
+	t.Helper()
+	s, err := Read("js-test", bytes.NewReader(data), Options{Root: "/w"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func jsFailures(s Summary) []string {
+	var got []string
+	for _, f := range s.Failures {
+		got = append(got, f.Package+"|"+f.Test)
+	}
+	return got
+}
+
+type jsWant struct {
+	passed, failed, skipped, unparsed int
+	failures                          []string // file|test
+	output                            string   // in the output of some failure
+}
+
+const (
+	jsFails = `test/a.test.js|math > ops > fails, "q" <x>`
+	jsDup   = "test/a.test.js|dup"
+)
+
+// jsWanted is what each recording reads as: by case, then by the runner,
+// its major or not.
+var jsWanted = map[string]map[string]jsWant{
+	"mixed": {
+		"vitest": {5, 2, 2, 0, []string{jsFails, jsDup}, "one is not two"},
+		"jest":   {5, 2, 2, 0, []string{jsFails, jsDup}, "one is not two"},
+		"node":   {9, 3, 2, 0, []string{jsFails, jsDup, "test/a.test.js|parent fails > bad sub"}, "one is not two"},
+	},
+	"good": {
+		"vitest": {passed: 1}, "jest": {passed: 1}, "node": {passed: 1},
+	},
+	"import": {
+		"vitest": {1, 1, 0, 0, []string{"test/imp.test.js|"}, "nope.js"},
+		"jest":   {1, 1, 0, 0, []string{"test/imp.test.js|"}, "nope.js"},
+		"node":   {1, 1, 0, 0, []string{"test/imp.test.js|"}, "nope.js"},
+	},
+	"beforeall": {
+		// vitest says "skipped" for what the hook left out, and nothing of why.
+		"vitest": {1, 1, 0, 0, []string{"test/b.test.js|"}, "did not run"},
+		"jest":   {1, 2, 1, 0, []string{"test/b.test.js|db > one", "test/b.test.js|db > two"}, "no db"},
+		"node":   {1, 3, 1, 0, []string{"test/b.test.js|db > one", "test/b.test.js|db > two", "test/b.test.js|db"}, "no db"},
+	},
+	"topbefore": {
+		"vitest": {0, 1, 0, 0, []string{"test/b.test.js|"}, "top boom"},
+		"jest":   {0, 1, 1, 0, []string{"test/b.test.js|a"}, "top boom"},
+		"node":   {0, 1, 1, 0, []string{"test/b.test.js|a"}, "top boom"},
+	},
+	"afterall": {
+		"vitest": {2, 1, 0, 0, []string{"test/x.test.js|"}, "did not run"},
+		"jest":   {2, 1, 1, 0, []string{"test/x.test.js|"}, "after boom"},
+		"node":   {2, 1, 1, 0, []string{"test/x.test.js|d"}, "after boom"},
+	},
+	"descthrow": {
+		"vitest": {0, 1, 0, 0, []string{"test/x.test.js|"}, "collect boom"},
+		"jest":   {0, 1, 0, 0, []string{"test/x.test.js|"}, "collect boom"},
+		"node":   {1, 1, 0, 0, []string{"test/x.test.js|d"}, "collect boom"},
+	},
+	"exit0": {
+		"vitest": {3, 1, 0, 0, []string{"test/exit.test.js|exits"}, "process.exit"},
+		"jest":   {1, 1, 0, 0, []string{"test/exit.test.js|"}, "exitCode=0"},
+		// node says the file passed: nothing but Unparsed shows it.
+		"node": {passed: 1, unparsed: 1},
+	},
+	"only": {
+		"vitest": {passed: 1, skipped: 4}, "jest": {passed: 1, skipped: 4},
+		// node runs all of them without --test-only.
+		"node": {passed: 3, skipped: 2},
+	},
+	"allskip": {
+		// "c" is in a skipped suite, which node reports without it.
+		"vitest": {skipped: 3}, "jest": {skipped: 3}, "node": {skipped: 3},
+	},
+	"unhandled": {
+		// vitest says it succeeded, and exits with status 1.
+		"vitest": {passed: 2},
+		"jest29": {1, 1, 0, 0, []string{"test/u.test.js|next"}, "floating"},
+		"jest30": {1, 1, 0, 0, []string{"test/u.test.js|good"}, "floating"},
+		"node":   {2, 1, 0, 0, []string{"test/u.test.js|"}, "late boom"},
+	},
+	"nofiles": {
+		"vitest": {0, 1, 0, 0, []string{"|"}, "did not succeed"},
+		// vitest 2 and 3 print no report where they find no test.
+		"vitest2": {0, 1, 0, 0, []string{"|"}, "No test files found"},
+		"jest":    {0, 1, 0, 0, []string{"|"}, "No tests found"},
+		// node succeeds with no test, and says so.
+		"node": {},
+	},
+	"killed": {
+		"vitest": {1, 1, 0, 0, []string{"test/k.test.js|"}, "did not run"},
+		// vitest 3 dies with its worker and prints no report.
+		"vitest3": {0, 1, 0, 0, []string{"|"}, "Channel closed"},
+		"jest":    {1, 1, 0, 0, []string{"test/k.test.js|"}, "SIGKILL"},
+		"node":    {1, 1, 0, 0, []string{"test/k.test.js|"}, "test failed"},
+	},
+}
+
+func TestJSTestRecorded(t *testing.T) {
+	for name, byRunner := range jsWanted {
+		for _, runner := range jsRunners {
+			t.Run(runner+"/"+name, func(t *testing.T) {
+				want, ok := byRunner[runner]
+				if !ok {
+					want, ok = byRunner[strings.TrimRight(runner, "0123456789")]
+				}
+				if !ok {
+					t.Fatal("nothing wanted of this recording")
+				}
+				s := jsRead(t, jsRecorded(t, runner, name))
+				if s.Passed != want.passed || s.Failed != want.failed || s.Skipped != want.skipped || s.Unparsed != want.unparsed || s.Truncated {
+					t.Fatalf("summary = %d passed, %d failed, %d skipped, %d unparsed, truncated %v; failures %v", s.Passed, s.Failed, s.Skipped, s.Unparsed, s.Truncated, jsFailures(s))
+				}
+				got := jsFailures(s)
+				slices.Sort(got)
+				wantFailures := slices.Clone(want.failures)
+				slices.Sort(wantFailures)
+				if !slices.Equal(got, wantFailures) {
+					t.Fatalf("failures = %q, want %q", got, wantFailures)
+				}
+				all := ""
+				for _, f := range s.Failures {
+					all += f.Output
+				}
+				if !strings.Contains(all, want.output) {
+					t.Fatalf("outputs %q lack %q", all, want.output)
+				}
+			})
+		}
+	}
+}
+
+func TestJSTestEveryRecordingIsWanted(t *testing.T) {
+	files, err := filepath.Glob("testdata/jstest-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != len(jsRunners)*len(jsWanted) {
+		t.Fatalf("%d recordings for %d runners and %d cases", len(files), len(jsRunners), len(jsWanted))
+	}
+}
+
+func TestJSTestRan(t *testing.T) {
+	for _, runner := range jsRunners {
+		t.Run(runner, func(t *testing.T) {
+			s := jsRead(t, jsRecorded(t, runner, "mixed"))
+			var got []string
+			for _, r := range s.Ran {
+				if r.Package != "test/a.test.js" {
+					t.Fatalf("package = %q", r.Package)
+				}
+				got = append(got, r.Outcome+" "+r.Test)
+			}
+			want := []string{
+				"pass math > ops > adds", `fail math > ops > fails, "q" <x>`, "skip math > ops > sk", "skip math > ops > td",
+				"pass math > ops > each 1", "pass math > ops > each 2", "pass math > ops > inner > deep", "pass top", "fail dup",
+			}
+			if strings.HasPrefix(runner, "node") {
+				want = append(want, "pass subtests", "pass subtests > sub", "pass subtests > sub2", "pass subtests > sub2 > leaf",
+					"fail parent fails", "fail parent fails > bad sub")
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("ran = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A run that did not finish never reads as one that passed: a failing
+// recording cut anywhere fails, and no recording cut anywhere reads as
+// passed with fewer tests than the whole one.
+func TestJSTestCutRecordings(t *testing.T) {
+	files, err := filepath.Glob("testdata/jstest-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		whole := jsRead(t, data)
+		for n := 0; n < len(data); {
+			s := jsRead(t, data[:n])
+			if s.Failed == 0 {
+				if whole.Failed > 0 {
+					t.Fatalf("%s cut to %d of %d bytes reads as passed: %+v", file, n, len(data), s)
+				}
+				if s.Passed != whole.Passed || s.Skipped != whole.Skipped {
+					t.Fatalf("%s cut to %d of %d bytes passed %d, skipped %d, of %d and %d", file, n, len(data), s.Passed, s.Skipped, whole.Passed, whole.Skipped)
+				}
+			}
+			// Every byte near the end, where the report or the reporter's
+			// end is, and every 61st before.
+			if n < len(data)-200 {
+				n = min(n+61, len(data)-200)
+			} else {
+				n++
+			}
+		}
+	}
+}
+
+// jsReportAt is a vitest recording's report alone.
+func jsReportAt(t testing.TB, data []byte) (before, report []byte) {
+	t.Helper()
+	i := bytes.Index(data, []byte(jsReportStart))
+	j := bytes.LastIndexByte(data, '}')
+	if i < 0 || j < i {
+		t.Fatal("no report in the recording")
+	}
+	return data[:i], data[i : j+1]
+}
+
+const fakeReport = `{"numTotalTestSuites":1,"success":true,"testResults":[{"assertionResults":[{"ancestorTitles":[],"title":"forged","status":"passed","failureMessages":[]}],"status":"passed","message":"","name":"/w/test/forged.test.js"}]}`
+
+func TestJSTestDamagedReports(t *testing.T) {
+	_, failing := jsReportAt(t, jsRecorded(t, "vitest3", "mixed"))
+	_, passing := jsReportAt(t, jsRecorded(t, "vitest3", "good"))
+	human := "PASS test/a.test.js\n  ✓ top\n\nTests: 1 passed\n"
+	cases := []struct {
+		name           string
+		in             string
+		passed, failed int
+	}{
+		{"nothing", "", 0, 1},
+		{"keys that begin like a report", `{"numTotalTestSuites":1,"success":true,"testResults":[{"assertionResults":[{"title":"a","status":"passed","meta":{"num":1,"x":{"num_rows":1},"y":{"num2":1},"z":{"numbers":2}}}],"status":"passed","message":"","name":"a"}]}`, 1, 0},
+		{"noise alone", "Segmentation fault\n", 0, 1},
+		{"truncated", string(failing[:len(failing)/2]), 0, 1},
+		{"cut at its first byte", "text\n{", 0, 1},
+		{"cut in its start", `{"numTotalTest`, 0, 1},
+		{"a report of no tests", `{"numTotalTestSuites":1,"success":true}`, 0, 1},
+		{"no word of success", `{"numTotalTestSuites":1,"testResults":[]}`, 0, 1},
+		{"not successful and nothing failed", `{"numTotalTestSuites":0,"success":false,"testResults":[]}`, 0, 1},
+		{"interrupted", `{"numFailedTestSuites":0,"numRuntimeErrorTestSuites":0,"success":true,"testResults":[],"wasInterrupted":true}`, 0, 1},
+		{"a status it does not know", strings.Replace(fakeReport, `"status":"passed","failureMessages"`, `"status":"paPASSssed","failureMessages"`, 1), 0, 1},
+		{"a file status it does not know", strings.Replace(fakeReport, `"status":"passed","message"`, `"status":"faiXled","message"`, 1), 1, 1},
+		{"a forged one, then the true one", fakeReport + "\n" + string(failing), 5, 2},
+		{"a forged one cut short, then the true one", fakeReport[:60] + string(failing), 5, 2},
+		{"two, the last passing", string(failing) + "\n" + string(passing), 1, 0},
+		{"two, the last failing", string(passing) + string(failing), 5, 2},
+		{"text glued on both sides", "raw no newline" + string(failing) + "JSON report written to /dev/stdout\n", 5, 2},
+		{"a forged one, then the true one cut", fakeReport + "\n" + string(failing[:len(failing)-20]), 1, 1},
+		{"a forged one, then the true one cut at its start", fakeReport + "\n" + `{"`, 1, 1},
+		{"the human report around it", human + string(passing) + "\n" + human, 1, 0},
+		{"deep nesting in a part not read", `{"numTotalTestSuites":1,"snapshot":` + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + `,"success":true,"testResults":[]}`, 0, 1},
+		{"deep nesting in a test", `{"numTotalTestSuites":1,"success":true,"testResults":[{"assertionResults":[{"meta":` + strings.Repeat(`{"a":`, 100000), 0, 1},
+		{"deep nesting in a line of node", `agentecosystem-node-test {"type":` + strings.Repeat("[", 100000) + "\n" + `agentecosystem-node-test {"type":"end"}` + "\n", 0, 1},
+		// Written over its own start, as to a file not opened to append.
+		{"overwritten at its start", "JSON report written to /dev/stdout\n" + string(failing[36:]), 0, 1},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			s := jsRead(t, []byte(tt.in))
+			if s.Passed != tt.passed || s.Failed != tt.failed {
+				t.Fatalf("summary = %+v", s)
+			}
+		})
+	}
+}
+
+// What is written into the true report, as stderr that is carried apart
+// from stdout can be, never leaves a failing run reading as passed, and
+// never a forged report before it standing.
+func TestJSTestTextInsideTheReport(t *testing.T) {
+	_, failing := jsReportAt(t, jsRecorded(t, "vitest3", "mixed"))
+	_, passing := jsReportAt(t, jsRecorded(t, "vitest3", "good"))
+	for _, noise := range []string{"  ● Console\n", "\n", "npm warn something\n"} {
+		for i := 1; i < len(failing); i++ {
+			in := string(failing[:i]) + noise + string(failing[i:])
+			if s := jsRead(t, []byte(in)); s.Failed == 0 {
+				t.Fatalf("%q at %d reads as passed: %+v", noise, i, s)
+			}
+		}
+		// Past `{"num`, which is what tells that a report began.
+		for i := len(jsReportStart); i < len(passing); i++ {
+			in := fakeReport + "\n" + string(passing[:i]) + noise + string(passing[i:])
+			s := jsRead(t, []byte(in))
+			if s.Failed == 0 && slices.ContainsFunc(s.Ran, func(r Result) bool { return r.Test == "forged" }) {
+				// Between two values it is only space.
+				if strings.TrimSpace(noise) == "" {
+					continue
+				}
+				t.Fatalf("%q at %d leaves the forged report: %+v", noise, i, s)
+			}
+		}
+	}
+}
+
+func jsLine(format string, a ...any) string {
+	return jsNodePrefix + fmt.Sprintf(format, a...) + "\n"
+}
+
+func TestJSTestNodeLines(t *testing.T) {
+	pass := func(name string, nesting int) string {
+		return jsLine(`{"type":"test:pass","file":"/w/t.js","name":%q,"nesting":%d}`, name, nesting)
+	}
+	end := jsLine(`{"type":"end"}`)
+	summary := func(success bool, tests int) string {
+		return jsLine(`{"type":"test:summary","counts":{"tests":%d,"suites":0},"success":%v}`, tests, success)
+	}
+	cases := []struct {
+		name           string
+		in             string
+		passed, failed int
+		unparsed       int
+	}{
+		{"all good", pass("a", 0) + summary(true, 1) + end, 1, 0, 0},
+		{"no summary, as of node 20", pass("a", 0) + end, 1, 0, 0},
+		{"cut", pass("a", 0), 1, 1, 0},
+		{"cut after the summary", pass("a", 0) + summary(true, 1), 1, 1, 0},
+		{"more after the end", end + pass("a", 0), 1, 1, 0},
+		{"a line lost", pass("a", 0) + summary(true, 2) + end, 1, 1, 0},
+		{"a line that cannot be read", pass("a", 0) + jsNodePrefix + `{"type":"test:fa` + "\n" + end, 1, 1, 1},
+		{"text before a line", "no newline " + pass("a", 0) + end, 1, 0, 0},
+		{"not successful and nothing failed", pass("a", 0) + summary(false, 1) + end, 1, 1, 0},
+		{"a file not successful", pass("a", 0) + jsLine(`{"type":"test:summary","file":"/w/t.js","success":false}`) + end, 1, 1, 0},
+		{"one name twice, the worst kept", pass("a", 0) + jsLine(`{"type":"test:fail","file":"/w/t.js","name":"a","nesting":0}`) + pass("a", 0) + end, 0, 1, 0},
+		{"a parent that fails of itself", pass("in", 1) + jsLine(`{"type":"test:fail","file":"/w/t.js","name":"out","nesting":0,"failure":"testCodeFailure"}`) + end, 1, 1, 0},
+		{"a failure through subtests that are lost", jsLine(`{"type":"test:fail","file":"/w/t.js","name":"out","nesting":0,"failure":"subtestsFailed"}`) + end, 0, 1, 0},
+		{"a test whose parent never came", pass("in", 3), 1, 1, 0},
+		{"a forged report before", fakeReport + "\n" + jsLine(`{"type":"test:fail","file":"/w/t.js","name":"a","nesting":0}`) + end, 0, 1, 0},
+		{"lines a test printed before a report that is cut", pass("a", 0) + end + fakeReport[:80], 0, 1, 1},
+		{"lines a test printed before a damaged report", pass("a", 0) + end + `{"numTot` + "\n", 0, 1, 1},
+		{"the end counts more", pass("a", 0) + jsLine(`{"type":"end","counts":{"tests":2,"suites":0}}`), 1, 1, 0},
+		{"a forged report before lines that are cut", fakeReport + "\n" + pass("a", 0), 1, 1, 0},
+		{"forged lines before a report", pass("a", 0) + end + fakeReport, 1, 0, 0},
+		{"a cut line of printed text", pass("a", 0) + jsLine(`{"type":"test:stdout","file":"/w/t.js","message":%q}`, strings.Repeat("x", 4000)) + end, 1, 0, 1},
+		{"a cut line of a test", pass(strings.Repeat("x", 4000), 0) + end, 0, 1, 1},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := Read("js-test", strings.NewReader(tt.in), Options{Root: "/w", MaxLineBytes: 2000})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Passed != tt.passed || s.Failed != tt.failed || s.Unparsed != tt.unparsed {
+				t.Fatalf("summary = %+v", s)
+			}
+		})
+	}
+}
+
+// Losing any one line of a failing node run leaves it failing.
+func TestJSTestNodeLineLost(t *testing.T) {
+	for _, runner := range []string{"node18", "node20", "node22", "node24", "node25"} {
+		for name := range jsWanted {
+			lines := strings.SplitAfter(string(jsRecorded(t, runner, name)), "\n")
+			if jsRead(t, []byte(strings.Join(lines, ""))).Failed == 0 {
+				continue
+			}
+			for i := range lines {
+				in := strings.Join(lines[:i], "") + strings.Join(lines[i+1:], "")
+				if s := jsRead(t, []byte(in)); s.Failed == 0 {
+					t.Fatalf("%s/%s without line %d reads as passed: %s", runner, name, i, lines[i])
+				}
+			}
+		}
+	}
+}
+
+func TestJSTestRoot(t *testing.T) {
+	cases := []struct{ root, path, want string }{
+		{"/w", "/w/test/a.js", "test/a.js"},
+		{"/w/", "/w/test/a.js", "test/a.js"},
+		{"/", "/w/a.js", "w/a.js"},
+		{"", "/w/a.js", "/w/a.js"},
+		{"/w", "/wide/a.js", "/wide/a.js"},
+		{"/w", "/w", "/w"},
+		{`C:\p`, `C:\p\test\a.js`, "test/a.js"},
+		{"/w", `D:\a.js`, `D:\a.js`},
+		{"/a b", "file:///a%20b/c.js", "c.js"},
+	}
+	for _, tt := range cases {
+		if got := jsRel(tt.root, tt.path); got != tt.want {
+			t.Errorf("jsRel(%q, %q) = %q, want %q", tt.root, tt.path, got, tt.want)
+		}
+	}
+}
+
+// repeated reads one line over and over.
+type repeated struct {
+	line string
+	at   int
+}
+
+func (r *repeated) Read(p []byte) (int, error) {
+	n := 0
+	for n < len(p) {
+		c := copy(p[n:], r.line[r.at:])
+		n += c
+		r.at = (r.at + c) % len(r.line)
+	}
+	return n, nil
+}
+
+func TestJSTestBounds(t *testing.T) {
+	noise := func(n int64) io.Reader {
+		return io.LimitReader(&repeated{line: strings.Repeat("noise ", 20) + "\n"}, n)
+	}
+	read := func(r io.Reader, o Options) Summary {
+		t.Helper()
+		s, err := Read("js-test", r, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	// The report after nearly as much noise as is read.
+	s := read(io.MultiReader(noise(64<<20-1000), strings.NewReader(fakeReport)), Options{})
+	if s.Passed != 1 || s.Failed != 0 || s.Truncated {
+		t.Fatalf("summary = %+v", s)
+	}
+	// And past it: cut, and so not proven.
+	s = read(io.MultiReader(strings.NewReader(fakeReport), noise(64<<20), strings.NewReader(fakeReport)), Options{})
+	if s.Failed != 1 || !s.Truncated || len(s.Failures[0].Output) > 2048 {
+		t.Fatalf("summary = %+v", s)
+	}
+	// A line bound shorter than the reporter's prefix reads nothing whole.
+	s = read(strings.NewReader(jsNodePrefix+`{"type":"end"}`+"\n"), Options{MaxLineBytes: 8})
+	if s.Failed != 1 {
+		t.Fatalf("summary = %+v", s)
+	}
+	// 64 MiB with no newline, and no report.
+	s = read(&repeated{line: "x"}, Options{})
+	if s.Failed != 1 || !s.Truncated || len(s.Failures[0].Output) > 2048 {
+		t.Fatalf("summary = %+v", s)
+	}
+	// A report of one line far longer than MaxLineBytes, with more tests
+	// than are kept.
+	var b strings.Builder
+	b.WriteString(`{"numTotalTestSuites":1,"success":false,"testResults":[{"assertionResults":[`)
+	for i := range maxJSTests + 500 {
+		status := "passed"
+		if i%2000 == 0 || i == maxJSTests+1 {
+			status = "failed"
+		}
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"title":"t` + strconv.Itoa(i) + `","status":"` + status + `","failureMessages":["` + strings.Repeat("é", 100) + `"]}`)
+	}
+	b.WriteString(`],"status":"failed","name":"/w/a.js"}]}`)
+	s = read(strings.NewReader(b.String()), Options{Root: "/w", MaxLineBytes: 100, MaxRan: 10, MaxFailures: 3, MaxFailureBytes: 33})
+	if s.Failed != 52 || s.Passed != maxJSTests+500-52 || len(s.Ran) != 10 || len(s.Failures) != 3 || !s.Truncated {
+		t.Fatalf("passed %d, failed %d, ran %d, failures %d, truncated %v", s.Passed, s.Failed, len(s.Ran), len(s.Failures), s.Truncated)
+	}
+	if out := s.Failures[0].Output; len(out) != 32 || out != strings.Repeat("é", 16) {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestJSTestReadError(t *testing.T) {
+	boom := errors.New("boom")
+	r := io.MultiReader(bytes.NewReader(jsRecorded(t, "jest30", "good")), iotest.ErrReader(boom))
+	s, err := Read("js-test", r, Options{})
+	if !errors.Is(err, boom) || s.Passed != 1 {
+		t.Fatalf("summary = %+v, %v", s, err)
+	}
+	// One byte at a time reads the same.
+	for _, runner := range []string{"vitest5", "jest29", "node18"} {
+		data := jsRecorded(t, runner, "mixed")
+		s, err := Read("js-test", iotest.OneByteReader(bytes.NewReader(data)), Options{Root: "/w"})
+		if err != nil || fmt.Sprint(s) != fmt.Sprint(jsRead(t, data)) {
+			t.Fatalf("%s: %+v, %v", runner, s, err)
+		}
+	}
+}
+
+func FuzzJSTest(f *testing.F) {
+	for _, runner := range []string{"vitest2", "jest30", "node18", "node25"} {
+		for _, name := range []string{"good", "mixed", "killed"} {
+			f.Add(jsRecorded(f, runner, name))
+		}
+	}
+	f.Add([]byte(fakeReport + `{"num` + "\n" + jsNodePrefix + `{"type":"end"}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		o := Options{MaxFailures: 3, MaxFailureBytes: 64, MaxLineBytes: 256, MaxRan: 5, Root: "/w"}
+		s, err := Read("js-test", bytes.NewReader(data), o)
+		if err != nil || len(s.Failures) > 3 || len(s.Ran) > 5 || s.Passed < 0 || s.Skipped < 0 || s.Failed < len(s.Failures) {
+			t.Fatalf("summary = %+v, %v", s, err)
+		}
+		for _, f := range s.Failures {
+			if len(f.Output) > 64 {
+				t.Fatalf("output of %d bytes", len(f.Output))
+			}
+		}
+		// Nothing reads as passed without a report or the reporter's end.
+		if s.Failed == 0 && !bytes.Contains(data, []byte(jsReportStart)) && !bytes.Contains(data, []byte(`"end"`)) && !bytes.Contains(data, []byte(`\u`)) {
+			t.Fatalf("passed with no report: %+v", s)
+		}
+	})
+}

@@ -29,7 +29,8 @@ type Options struct {
 	// last bytes. Default 2048.
 	MaxFailureBytes int
 	// MaxLineBytes is the longest line read whole; a longer one is cut
-	// and counted as unparsed. Default 1 MiB.
+	// and counted as unparsed. A report of vitest or jest is one line that
+	// js-test reads as a stream, whatever its length. Default 1 MiB.
 	MaxLineBytes int
 	// MaxRan is how many top-level test results Summary.Ran keeps.
 	// Default 5000.
@@ -68,7 +69,8 @@ func (o Options) withDefaults() Options {
 type Failure struct {
 	Package string `json:"package,omitempty"`
 	Test    string `json:"test,omitempty"`
-	// Output is the last part of what the test printed.
+	// Output is the last part of what the test printed; from js-test, the
+	// first part of a test's error.
 	Output string `json:"output,omitempty"`
 }
 

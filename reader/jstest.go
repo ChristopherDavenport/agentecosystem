@@ -14,19 +14,23 @@ import (
 
 // JSTestNodeReporter is the value for node's --test-reporter that the
 // js-test reader reads: a module that prints one line for each test that
-// passed or failed, for each summary and for each piece a test printed,
-// and one line when the run's events end. Every line is the word
-// "agentecosystem-node-test", a space and a JSON object. What a test
-// printed is inside a JSON string, so it cannot be taken for a line of its
-// own. The argument holds no character that a data URL reads as anything
-// else.
+// passed or failed, for each summary and for each piece a test printed or
+// node says of a file, and one line when the run's events end. Every line
+// is the word "agentecosystem-node-test", a space and a JSON object. What a
+// test printed is inside a JSON string, so it cannot be taken for a line of
+// its own. The argument holds no character that a data URL reads as
+// anything else. It works from node 18.
 const JSTestNodeReporter = "data:text/javascript," +
 	`import{resolve}from'node:path';` +
-	`export default async function*(s){` +
+	`export default async function*(s){let n=0,m=0;` +
 	`for await(const{type:t,data:d}of s){let o;` +
 	`if(t==='test:stdout'||t==='test:stderr')o={type:t,file:d.file,message:String(d.message).slice(-8192)};` +
+	// Why a file failed after its tests is said only here; node 18 and 20
+	// do not say of which file.
+	`else if(t==='test:diagnostic')o={type:t,file:d.file,message:String(d.message).slice(0,4096)+'\n'};` +
 	`else if(t==='test:pass'||t==='test:fail'||t==='test:summary'){` +
 	`const x=d.details,e=x&&x.error,c=e&&e.cause;` +
+	`if(t!=='test:summary'){if(x&&x.type==='suite')m++;else n++}` +
 	`o={type:t,file:d.file,name:d.name,nesting:d.nesting,` +
 	`self:d.nesting===0&&!!d.file&&resolve(String(d.name))===d.file,` +
 	`skip:d.skip!==undefined&&d.skip!==false,todo:d.todo!==undefined&&d.todo!==false,` +
@@ -34,7 +38,8 @@ const JSTestNodeReporter = "data:text/javascript," +
 	`counts:d.counts,success:d.success}}` +
 	`else continue;` +
 	`yield 'agentecosystem-node-test '+JSON.stringify(o)+'\n'}` +
-	`yield 'agentecosystem-node-test {"type":"end"}\n'}`
+	// The end says how many results were printed, so that a lost one shows.
+	`yield 'agentecosystem-node-test {"type":"end","counts":{"tests":'+n+',"suites":'+m+'}}\n'}`
 
 const (
 	// jsNodeMark starts a line of the reporter. It has a quote with no
@@ -77,7 +82,10 @@ const (
 // into the true report cannot leave an earlier, printed one to stand.
 //
 // node: the reporter's lines. A run whose last line is not the reporter's
-// end was cut and fails.
+// end was cut and fails, as does one with fewer results than the end, or
+// node's summary (node 22 on), counts. Its exit status and summary do not
+// tell of a suite that failed in a hook or its own body (node 22 and 25
+// succeed), so the suite's event is a failure.
 //
 // Ran holds every test, not suites, named by the titles from the outermost
 // down, joined by " > ", with Package the file. A test with subtests that
@@ -105,36 +113,42 @@ const (
 // after the true one. The exit status is the caller's to judge: vitest
 // reports success with status 1 for an error outside any test. A node run
 // without isolation between files lets a test print the reporter's lines.
+// The output is of one command: of two runs of node in one output, a second
+// cut before its first line does not show.
 func readJSTest(r io.Reader, o Options) (Summary, error) {
 	in := newLimited(r, o.MaxInputBytes)
 	node := newJSNode(o)
-	sc := &jsScan{r: in, buf: make([]byte, 0, 128<<10), printed: tail{max: o.MaxFailureBytes}}
+	sc := newJSScan(in, o)
 	sc.lines.node = node
 
 	var report *jsResults
-	var reportEnd int64
+	var after int64 // where the latest report ended, or one started
 	broken := false // the latest report that started could not be read
 	unread := 0
-	for sc.seek() {
+	for found := sc.seek(); found != jsNone; found = sc.seek() {
 		start := sc.off
-		res, n, err := jsReport(&jsSegment{sc: sc, start: start}, o)
-		if err != nil {
-			broken = true
-			unread++
-			// Get past the start of the report that failed.
-			if sc.off == start {
-				sc.consume(1)
+		if found == jsStart {
+			res, n, err := jsReport(&jsSegment{sc: sc, start: start}, o)
+			if err == nil {
+				report, after, broken = res, start+n, false
+				continue
 			}
-			continue
 		}
-		report, reportEnd, broken = res, start+n, false
+		broken, after = true, start
+		unread++
+		// Get past the start of the report that failed.
+		if sc.off == start {
+			sc.consume(1)
+		}
 	}
 	sc.lines.end()
 
 	var res *jsResults
 	why := func(text string) string { return jsNote(sc.printed.String(), text, o.MaxFailureBytes) }
 	switch {
-	case node.lines > 0 && node.at >= reportEnd:
+	// node's lines are the run's where no report comes after them, so
+	// that lines a test printed cannot stand for a report that was cut.
+	case node.lines > 0 && node.at >= after:
 		res = node.finish(why)
 	case report != nil:
 		res = report
@@ -169,7 +183,10 @@ func readJSTest(r io.Reader, o Options) (Summary, error) {
 func jsNote(printed, note string, max int) string {
 	t := tail{max: max}
 	t.write(printed)
-	t.write("\n[" + note + "]")
+	if printed != "" && !strings.HasSuffix(printed, "\n") {
+		t.write("\n")
+	}
+	t.write("[" + note + "]")
 	return t.String()
 }
 
@@ -209,11 +226,17 @@ func jsRel(root, p string) string {
 // tail of what was printed as it is used, and to the reader of reports.
 type jsScan struct {
 	r       io.Reader
+	mem     []byte // what buf is a part of
 	buf     []byte // read and not used
 	off     int64  // of buf[0] in the input
 	err     error  // what ended r
 	lines   jsLines
 	printed tail
+}
+
+func newJSScan(r io.Reader, o Options) *jsScan {
+	mem := make([]byte, 128<<10)
+	return &jsScan{r: r, mem: mem, buf: mem[:0], printed: tail{max: o.MaxFailureBytes}}
 }
 
 func (s *jsScan) consume(n int) {
@@ -225,11 +248,14 @@ func (s *jsScan) consume(n int) {
 	}
 	s.printed.write(string(b))
 	s.off += int64(n)
-	s.buf = s.buf[:copy(s.buf, s.buf[n:])]
+	s.buf = s.buf[n:]
 }
 
 // fill reads more into buf, and reports whether it got any.
 func (s *jsScan) fill() bool {
+	if cap(s.buf)-len(s.buf) < len(s.mem)/4 {
+		s.buf = s.mem[:copy(s.mem, s.buf)]
+	}
 	for range 100 {
 		if s.err != nil || len(s.buf) == cap(s.buf) {
 			return false
@@ -245,24 +271,31 @@ func (s *jsScan) fill() bool {
 	return false
 }
 
+// What jsMark finds: the start of a report, or of one that is damaged.
+const (
+	jsNone = iota
+	jsStart
+	jsDamaged
+)
+
 // jsMark looks for the start of a report in b. found says that one starts
 // at i; else no report starts before i, and more input is needed to say
 // more. At the end of the input a start that is cut counts as one, down to
 // its first byte, so that a run cut there does not leave an earlier report
 // to stand.
-func jsMark(b []byte, eof bool) (i int, found bool) {
+func jsMark(b []byte, eof bool) (i, found int) {
 	for from := 0; ; {
 		j := bytes.Index(b[from:], []byte(jsReportStart))
 		if j < 0 {
 			if eof {
 				for n := len(jsReportStart) - 1; n > 0; n-- {
 					if bytes.HasSuffix(b[from:], []byte(jsReportStart[:n])) {
-						return len(b) - n, true
+						return len(b) - n, jsDamaged
 					}
 				}
-				return len(b), false
+				return len(b), jsNone
 			}
-			return max(from, len(b)-len(jsReportStart)+1), false
+			return max(from, len(b)-len(jsReportStart)+1), jsNone
 		}
 		at := from + j
 		k := at + len(jsReportStart)
@@ -271,26 +304,34 @@ func jsMark(b []byte, eof bool) (i int, found bool) {
 			n++
 		}
 		if n == len(b) {
-			return at, eof
+			if eof {
+				return at, jsDamaged
+			}
+			return at, jsNone
 		}
-		if b[n] == '"' && bytes.HasSuffix(b[k:n], []byte(jsReportEnd)) {
-			return at, true
+		// Letters that no quote ends are a start that something was
+		// written into; but a key such as "num_rows" or "num2", as an
+		// object in a report can have, is not.
+		if c := b[n]; c != '"' && c != '_' && c != '-' && (c < '0' || c > '9') {
+			return at, jsDamaged
+		}
+		if bytes.HasSuffix(b[k:n], []byte(jsReportEnd)) {
+			return at, jsStart
 		}
 		from = at + 1
 	}
 }
 
-// seek uses the input up to the next report, and reports whether there is
-// one.
-func (s *jsScan) seek() bool {
+// seek uses the input up to the next report, and says what is there.
+func (s *jsScan) seek() int {
 	for {
 		i, found := jsMark(s.buf, s.err != nil)
 		s.consume(i)
-		if found {
-			return true
+		if found != jsNone {
+			return found
 		}
 		if !s.fill() && len(s.buf) == 0 {
-			return false
+			return jsNone
 		}
 	}
 }
@@ -318,9 +359,10 @@ func (g *jsSegment) Read(p []byte) (int, error) {
 			s.consume(n)
 			return n, nil
 		}
-		if found || !s.fill() {
+		if found != jsNone || s.err != nil {
 			return 0, io.EOF
 		}
+		s.fill() // and look again, as it may have ended the input
 	}
 }
 
@@ -563,7 +605,7 @@ type jsResults struct {
 }
 
 func newJSResults(o Options) *jsResults {
-	return &jsResults{o: o, index: map[jsKey]int{}}
+	return &jsResults{o: o}
 }
 
 func (r *jsResults) add(k testKey, rec jsRec) {
@@ -589,6 +631,9 @@ func (r *jsResults) add(k testKey, rec jsRec) {
 			r.more.Skipped++
 		}
 		return
+	}
+	if r.index == nil {
+		r.index = map[jsKey]int{}
 	}
 	r.index[key] = len(r.recs)
 	r.keys = append(r.keys, key)
@@ -707,6 +752,11 @@ func (l *jsLines) end() {
 	l.line, l.found, l.cut = l.line[:0], false, false
 }
 
+// jsPrinted says whether a line is of text, not of a result.
+func jsPrinted(body []byte) bool {
+	return bytes.HasPrefix(body, []byte(`{"type":"test:std`)) || bytes.HasPrefix(body, []byte(`{"type":"test:diagnostic"`))
+}
+
 type jsCounts struct {
 	Tests  int `json:"tests"`
 	Suites int `json:"suites"`
@@ -752,10 +802,12 @@ type jsNode struct {
 	waiting int
 	printed map[string]*tail
 	// bad are the files whose summary says they did not succeed.
-	bad           []string
-	lost          int
-	seen, summed  jsCounts
-	finalSaidFail bool
+	bad  []string
+	lost int
+	// seen counts the results read, ran those the reporter says it
+	// printed, and summed those node's summary counts.
+	seen, ran, summed jsCounts
+	finalSaidFail     bool
 }
 
 func newJSNode(o Options) *jsNode {
@@ -766,12 +818,12 @@ func (n *jsNode) read(line []byte, at int64, cut bool) {
 	n.lines++
 	n.at = at
 	n.ended = false
-	body := line[len(jsNodePrefix):]
+	body := line[min(len(jsNodePrefix), len(line)):]
 	var ev jsEvent
 	if cut || json.Unmarshal(bytes.TrimSpace(body), &ev) != nil {
 		n.res.unparsed++
 		// A cut line of what a test printed loses no result.
-		if !cut || !bytes.HasPrefix(body, []byte(`{"type":"test:std`)) {
+		if !cut || !jsPrinted(body) {
 			n.lost++
 		}
 		return
@@ -779,7 +831,11 @@ func (n *jsNode) read(line []byte, at int64, cut bool) {
 	switch ev.Type {
 	case "end":
 		n.ended = true
-	case "test:stdout", "test:stderr":
+		if ev.Counts != nil {
+			n.ran.Tests += ev.Counts.Tests
+			n.ran.Suites += ev.Counts.Suites
+		}
+	case "test:stdout", "test:stderr", "test:diagnostic":
 		file := jsRel(n.o.Root, ev.File)
 		t := n.printed[file]
 		if t == nil {
@@ -826,8 +882,11 @@ func (n *jsNode) test(ev jsEvent) {
 			return
 		}
 		out := ""
-		if t := n.printed[file]; t != nil {
-			out = t.String()
+		// What was said of no file first: it may be of this one.
+		for _, of := range []string{"", file} {
+			if t := n.printed[of]; t != nil {
+				out += t.String()
+			}
 		}
 		n.res.fail(testKey{pkg: file}, jsNote(out, ev.Error, n.o.MaxFailureBytes))
 		return
@@ -918,13 +977,17 @@ func (n *jsNode) finish(why func(string) string) *jsResults {
 	if !n.ended {
 		res.fail(testKey{}, why("the run was cut off: the reporter did not end"))
 	}
-	if n.seen.Tests < n.summed.Tests || n.seen.Suites < n.summed.Suites {
-		res.fail(testKey{}, why("the summary counts more tests than were reported"))
+	if n.seen.Tests < max(n.ran.Tests, n.summed.Tests) || n.seen.Suites < max(n.ran.Suites, n.summed.Suites) {
+		res.fail(testKey{}, why("more tests ran than were read"))
+	}
+	failing := map[string]bool{}
+	for i, k := range res.keys {
+		if res.recs[i].outcome == jsFail {
+			failing[k.pkg] = true
+		}
 	}
 	for _, file := range n.bad {
-		if !slices.ContainsFunc(res.keys, func(k jsKey) bool {
-			return k.pkg == file && res.recs[res.index[k]].outcome == jsFail
-		}) {
+		if !failing[file] {
 			res.fail(testKey{pkg: file}, why("the file did not succeed and names no failure"))
 		}
 	}

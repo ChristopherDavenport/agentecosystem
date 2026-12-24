@@ -1,0 +1,13 @@
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/x.test.js","name":"one","nesting":1,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/x.test.js","name":"sk","nesting":1,"self":false,"skip":true,"todo":false}
+agentecosystem-node-test {"type":"test:fail","file":"file:///w/test/x.test.js","name":"d","nesting":0,"self":false,"skip":false,"todo":false,"kind":"suite","failure":"hookFailed","error":"Error: after boom\n    at SuiteContext.<anonymous> (file:///w/test/x.test.js:2:40)\n    at TestHook.runInAsyncScope (node:async_hooks:203:9)\n    at TestHook.run (node:internal/test_runner/test:631:25)\n    at TestHook.run (node:internal/test_runner/test:856:18)\n    at TestHook.run (node:internal/util:530:12)\n    at node:internal/test_runner/test:565:20\n    at async Suite.runHook (node:internal/test_runner/test:563:7)\n    at async Suite.run (node:internal/test_runner/test:949:7)\n    at async startSubtest (node:internal/test_runner/harness:214:3)"}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/x.test.js","name":"outside","nesting":0,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:diagnostic","message":"tests 3\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"suites 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"pass 2\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"fail 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"cancelled 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"skipped 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"todo 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"duration_ms 150.071073\n"}
+agentecosystem-node-test {"type":"end","counts":{"tests":3,"suites":1}}

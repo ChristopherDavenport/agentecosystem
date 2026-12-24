@@ -1,0 +1,19 @@
+FAIL test/x.test.js
+  ● Test suite failed to run
+
+    collect boom
+
+      1 | test('a',()=>{})
+    > 2 | describe('d',()=>{ throw new Error('collect boom') })
+        |                          ^
+      3 |
+
+      at test/x.test.js:2:26
+      at Object.describe (test/x.test.js:2:1)
+
+Test Suites: 1 failed, 1 total
+Tests:       0 total
+Snapshots:   0 total
+Time:        0.415 s
+Ran all test suites.
+{"numFailedTestSuites":1,"numFailedTests":0,"numPassedTestSuites":0,"numPassedTests":0,"numPendingTestSuites":0,"numPendingTests":0,"numRuntimeErrorTestSuites":1,"numTodoTests":0,"numTotalTestSuites":1,"numTotalTests":0,"openHandles":[],"snapshot":{"added":0,"didUpdate":false,"failure":false,"filesAdded":0,"filesRemoved":0,"filesRemovedList":[],"filesUnmatched":0,"filesUpdated":0,"matched":0,"total":0,"unchecked":0,"uncheckedKeysByFile":[],"unmatched":0,"updated":0},"startTime":1798151525525,"success":false,"testResults":[{"assertionResults":[],"coverage":{},"endTime":1798151525941,"message":"  ● Test suite failed to run\n\n    collect boom\n\n      1 | test('a',()=>{})\n    > 2 | describe('d',()=>{ throw new Error('collect boom') })\n        |                          ^\n      3 |\n\n      at test/x.test.js:2:26\n      at Object.describe (test/x.test.js:2:1)\n","name":"/w/test/x.test.js","startTime":1798151525941,"status":"failed","summary":""}],"wasInterrupted":false}

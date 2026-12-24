@@ -1,0 +1,64 @@
+  console.log
+    ok 99 - printed
+
+      at Object.log (test/a.test.js:2:26)
+
+raw no newline  console.error
+    to stderr
+
+      1 | describe('math > ops',()=>{
+      2 |   it('adds',()=>{console.log('ok 99 - printed');process.stdout.write('raw no newline')})
+    > 3 |   it('fails, "q" <x>',()=>{console.error('to stderr');throw new Error('one is not two')})
+        |                                    ^
+      4 |   it.skip('sk',()=>{})
+      5 |   it.todo('td')
+      6 |   for (const n of [1,2]) it('each '+n,()=>{})
+
+      at Object.error (test/a.test.js:3:36)
+
+FAIL test/a.test.js
+  ✓ top (1 ms)
+  ✓ dup
+  ✕ dup (1 ms)
+  math > ops
+    ✓ adds (22 ms)
+    ✕ fails, "q" <x> (5 ms)
+    ✓ each 1
+    ✓ each 2
+    ○ skipped sk
+    ✎ todo td
+    inner
+      ✓ deep
+
+  ● math > ops › fails, "q" <x>
+
+    one is not two
+
+      1 | describe('math > ops',()=>{
+      2 |   it('adds',()=>{console.log('ok 99 - printed');process.stdout.write('raw no newline')})
+    > 3 |   it('fails, "q" <x>',()=>{console.error('to stderr');throw new Error('one is not two')})
+        |                                                             ^
+      4 |   it.skip('sk',()=>{})
+      5 |   it.todo('td')
+      6 |   for (const n of [1,2]) it('each '+n,()=>{})
+
+      at Object.<anonymous> (test/a.test.js:3:61)
+
+  ● dup
+
+    second dup
+
+       8 | })
+       9 | test('top',()=>{})
+    > 10 | test('dup',()=>{}); test('dup',()=>{throw new Error('second dup')})
+         |                                           ^
+      11 |
+
+      at Object.<anonymous> (test/a.test.js:10:43)
+
+Test Suites: 1 failed, 1 total
+Tests:       2 failed, 1 skipped, 1 todo, 6 passed, 10 total
+Snapshots:   0 total
+Time:        0.495 s
+Ran all test suites.
+{"numFailedTestSuites":1,"numFailedTests":2,"numPassedTestSuites":0,"numPassedTests":6,"numPendingTestSuites":0,"numPendingTests":1,"numRuntimeErrorTestSuites":0,"numTodoTests":1,"numTotalTestSuites":1,"numTotalTests":10,"openHandles":[],"snapshot":{"added":0,"didUpdate":false,"failure":false,"filesAdded":0,"filesRemoved":0,"filesRemovedList":[],"filesUnmatched":0,"filesUpdated":0,"matched":0,"total":0,"unchecked":0,"uncheckedKeysByFile":[],"unmatched":0,"updated":0},"startTime":1798151543389,"success":false,"testResults":[{"assertionResults":[{"ancestorTitles":["math > ops"],"duration":22,"failing":false,"failureDetails":[],"failureMessages":[],"fullName":"math > ops adds","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"passed","title":"adds","startAt":1798151543834},{"ancestorTitles":["math > ops"],"duration":5,"failing":false,"failureDetails":[{}],"failureMessages":["Error: one is not two\n    at Object.<anonymous> (/w/test/a.test.js:3:61)\n    at Promise.finally.completed (/w/node_modules/jest-circus/build/jestAdapterInit.js:1834:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/w/node_modules/jest-circus/build/jestAdapterInit.js:1774:10)\n    at _callCircusTest (/w/node_modules/jest-circus/build/jestAdapterInit.js:1167:40)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at _runTestInContext (/w/node_modules/jest-circus/build/jestAdapterInit.js:1103:3)\n    at runTestWithContext (/w/node_modules/jest-circus/build/jestAdapterInit.js:996:5)\n    at _runTestsForDescribeBlockOnce (/w/node_modules/jest-circus/build/jestAdapterInit.js:1008:11)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/jestAdapterInit.js:824:5)\n    at _runTestsForDescribeBlockOnce (/w/node_modules/jest-circus/build/jestAdapterInit.js:1003:11)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/jestAdapterInit.js:824:5)\n    at run (/w/node_modules/jest-circus/build/jestAdapterInit.js:789:3)\n    at runAndTransformResultsToJestFormat (/w/node_modules/jest-circus/build/jestAdapterInit.js:2300:21)\n    at jestAdapter (/w/node_modules/jest-circus/build/runner.js:111:19)\n    at runTestInternal (/w/node_modules/jest-runner/build/index.js:247:16)\n    at runTest (/w/node_modules/jest-runner/build/index.js:315:7)"],"fullName":"math > ops fails, \"q\" <x>","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"failed","title":"fails, \"q\" <x>","startAt":1798151543857},{"ancestorTitles":["math > ops"],"duration":null,"failing":false,"failureDetails":[],"failureMessages":[],"fullName":"math > ops sk","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"pending","title":"sk","startAt":1798151543863},{"ancestorTitles":["math > ops"],"duration":null,"failing":false,"failureDetails":[],"failureMessages":[],"fullName":"math > ops td","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"todo","title":"td","startAt":1798151543863},{"ancestorTitles":["math > ops"],"duration":0,"failing":false,"failureDetails":[],"failureMessages":[],"fullName":"math > ops each 1","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"passed","title":"each 1","startAt":1798151543864},{"ancestorTitles":["math > ops"],"duration":0,"failing":false,"failureDetails":[],"failureMessages":[],"fullName":"math > ops each 2","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"passed","title":"each 2","startAt":1798151543864},{"ancestorTitles":["math > ops","inner"],"duration":0,"failing":false,"failureDetails":[],"failureMessages":[],"fullName":"math > ops inner deep","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"passed","title":"deep","startAt":1798151543865},{"ancestorTitles":[],"duration":1,"failing":false,"failureDetails":[],"failureMessages":[],"fullName":"top","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"passed","title":"top","startAt":1798151543865},{"ancestorTitles":[],"duration":0,"failing":false,"failureDetails":[],"failureMessages":[],"fullName":"dup","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"passed","title":"dup","startAt":1798151543866},{"ancestorTitles":[],"duration":1,"failing":false,"failureDetails":[{}],"failureMessages":["Error: second dup\n    at Object.<anonymous> (/w/test/a.test.js:10:43)\n    at Promise.finally.completed (/w/node_modules/jest-circus/build/jestAdapterInit.js:1834:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/w/node_modules/jest-circus/build/jestAdapterInit.js:1774:10)\n    at _callCircusTest (/w/node_modules/jest-circus/build/jestAdapterInit.js:1167:40)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at _runTestInContext (/w/node_modules/jest-circus/build/jestAdapterInit.js:1103:3)\n    at runTestWithContext (/w/node_modules/jest-circus/build/jestAdapterInit.js:996:5)\n    at _runTestsForDescribeBlockOnce (/w/node_modules/jest-circus/build/jestAdapterInit.js:1008:11)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/jestAdapterInit.js:824:5)\n    at run (/w/node_modules/jest-circus/build/jestAdapterInit.js:789:3)\n    at runAndTransformResultsToJestFormat (/w/node_modules/jest-circus/build/jestAdapterInit.js:2300:21)\n    at jestAdapter (/w/node_modules/jest-circus/build/runner.js:111:19)\n    at runTestInternal (/w/node_modules/jest-runner/build/index.js:247:16)\n    at runTest (/w/node_modules/jest-runner/build/index.js:315:7)"],"fullName":"dup","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"failed","title":"dup","startAt":1798151543866}],"endTime":1798151543877,"message":"  ● math > ops › fails, \"q\" <x>\n\n    one is not two\n\n      1 | describe('math > ops',()=>{\n      2 |   it('adds',()=>{console.log('ok 99 - printed');process.stdout.write('raw no newline')})\n    > 3 |   it('fails, \"q\" <x>',()=>{console.error('to stderr');throw new Error('one is not two')})\n        |                                                             ^\n      4 |   it.skip('sk',()=>{})\n      5 |   it.todo('td')\n      6 |   for (const n of [1,2]) it('each '+n,()=>{})\n\n      at Object.<anonymous> (test/a.test.js:3:61)\n\n  ● dup\n\n    second dup\n\n       8 | })\n       9 | test('top',()=>{})\n    > 10 | test('dup',()=>{}); test('dup',()=>{throw new Error('second dup')})\n         |                                           ^\n      11 |\n\n      at Object.<anonymous> (test/a.test.js:10:43)\n","name":"/w/test/a.test.js","startTime":1798151543553,"status":"failed","summary":""}],"wasInterrupted":false}

@@ -1,0 +1,12 @@
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/x.test.js","name":"a","nesting":0,"self":false,"skip":true,"todo":false}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/x.test.js","name":"b","nesting":0,"self":false,"skip":false,"todo":true}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/x.test.js","name":"s","nesting":0,"self":false,"skip":true,"todo":false,"kind":"suite"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"tests 2\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"suites 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"pass 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"fail 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"cancelled 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"skipped 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"todo 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"duration_ms 156.246101\n"}
+agentecosystem-node-test {"type":"end","counts":{"tests":2,"suites":1}}

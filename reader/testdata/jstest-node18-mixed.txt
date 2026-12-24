@@ -1,0 +1,30 @@
+agentecosystem-node-test {"type":"test:stdout","file":"/w/test/a.test.js","message":"ok 99 - printed\n"}
+agentecosystem-node-test {"type":"test:stdout","file":"/w/test/a.test.js","message":"raw no newline"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/a.test.js","message":"to stderr\n"}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"adds","nesting":1,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:fail","file":"file:///w/test/a.test.js","name":"fails, \"q\" <x>","nesting":1,"self":false,"skip":false,"todo":false,"failure":"testCodeFailure","error":"Error: one is not two\n    at TestContext.<anonymous> (file:///w/test/a.test.js:4:61)\n    at Test.runInAsyncScope (node:async_hooks:203:9)\n    at Test.run (node:internal/test_runner/test:631:25)\n    at Suite.processPendingSubtests (node:internal/test_runner/test:374:18)\n    at Test.postRun (node:internal/test_runner/test:715:19)\n    at Test.run (node:internal/test_runner/test:673:12)\n    at async Promise.all (index 0)\n    at async Suite.run (node:internal/test_runner/test:948:7)\n    at async startSubtest (node:internal/test_runner/harness:214:3)"}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"sk","nesting":1,"self":false,"skip":true,"todo":false}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"td","nesting":1,"self":false,"skip":false,"todo":true}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"each 1","nesting":1,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"each 2","nesting":1,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"deep","nesting":2,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"inner","nesting":1,"self":false,"skip":false,"todo":false,"kind":"suite"}
+agentecosystem-node-test {"type":"test:fail","file":"file:///w/test/a.test.js","name":"math > ops","nesting":0,"self":false,"skip":false,"todo":false,"kind":"suite","failure":"subtestsFailed","error":"1 subtest failed"}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"top","nesting":0,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"dup","nesting":0,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:fail","file":"file:///w/test/a.test.js","name":"dup","nesting":0,"self":false,"skip":false,"todo":false,"failure":"testCodeFailure","error":"Error: second dup\n    at TestContext.<anonymous> (file:///w/test/a.test.js:11:43)\n    at Test.runInAsyncScope (node:async_hooks:203:9)\n    at Test.run (node:internal/test_runner/test:631:25)\n    at Test.processPendingSubtests (node:internal/test_runner/test:374:18)\n    at Test.postRun (node:internal/test_runner/test:715:19)\n    at Test.run (node:internal/test_runner/test:673:12)\n    at async Test.processPendingSubtests (node:internal/test_runner/test:374:7)"}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"sub","nesting":1,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"leaf","nesting":2,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"sub2","nesting":1,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/a.test.js","name":"subtests","nesting":0,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:fail","file":"file:///w/test/a.test.js","name":"bad sub","nesting":1,"self":false,"skip":false,"todo":false,"failure":"testCodeFailure","error":"Error: bad\n    at TestContext.<anonymous> (file:///w/test/a.test.js:13:65)\n    at Test.runInAsyncScope (node:async_hooks:203:9)\n    at Test.run (node:internal/test_runner/test:631:25)\n    at Test.start (node:internal/test_runner/test:542:17)\n    at TestContext.test (node:internal/test_runner/test:167:20)\n    at TestContext.<anonymous> (file:///w/test/a.test.js:13:39)\n    at Test.runInAsyncScope (node:async_hooks:203:9)\n    at Test.run (node:internal/test_runner/test:631:25)\n    at Test.processPendingSubtests (node:internal/test_runner/test:374:18)\n    at Test.postRun (node:internal/test_runner/test:715:19)"}
+agentecosystem-node-test {"type":"test:fail","file":"file:///w/test/a.test.js","name":"parent fails","nesting":0,"self":false,"skip":false,"todo":false,"failure":"subtestsFailed","error":"1 subtest failed"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"tests 16\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"suites 2\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"pass 10\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"fail 4\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"cancelled 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"skipped 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"todo 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"duration_ms 177.893577\n"}
+agentecosystem-node-test {"type":"end","counts":{"tests":16,"suites":2}}
