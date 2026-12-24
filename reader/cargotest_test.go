@@ -345,6 +345,11 @@ func FuzzCargoTest(f *testing.F) {
 	for name := range cargoCases {
 		f.Add([]byte(recordedCargo(f, name)))
 	}
+	for _, name := range []string{"split-name", "split-result", "split-newline"} {
+		f.Add([]byte(recordedCargo(f, name)))
+	}
+	f.Add([]byte(artifact("p", "lib", "a", "a-1111") + "{\"reason\":\"x\",   Compiling y\n\"z\":1}\n" + builtTwo +
+		"running 1 test\ntest a ... " + headerA + "ok\nerror: test failed, to rerun pass `--lib`\n\nCaused by:\n"))
 	f.Add([]byte(headerA + "running 2 tests\ntest a ... x\nok\nfailures:\n---- a stdout ----\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		o := Options{MaxFailures: 3, MaxFailureBytes: 64, MaxLineBytes: 256, MaxRan: 4}

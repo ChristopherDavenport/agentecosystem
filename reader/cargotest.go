@@ -126,11 +126,18 @@ type cargoReader struct {
 	unpaired   bool // a bound was passed: the names stand as they are
 	merges     bool // a library of an edition whose doc tests are merged
 
-	compileFailed    map[string]bool
-	diag             tail   // what was printed since cargo's last progress line
-	diagBefore       string // and before that line
-	all              tail
-	errorLine, began bool
+	held    []byte // the start of a line that cargo's cut (cargosplit.go)
+	partial []byte // the start of a JSON message that cargo's cut
+	tries   int    // lines tried as the rest of it
+	joined  int    // bytes checked so far in joining messages
+	// The line was cut at cargo's error line, after which a blank line came
+	// that may be cargo's too.
+	cutByError, blank bool
+	compileFailed     map[string]bool
+	diag              tail   // what was printed since cargo's last progress line
+	diagBefore        string // and before that line
+	all               tail
+	errorLine, began  bool
 }
 
 // readCargoTest reads the merged output of `cargo test --workspace
@@ -161,6 +168,11 @@ type cargoReader struct {
 // overtakes the lines of the binary before it, as can happen where stdout
 // and stderr are carried apart, misnames that binary's tests.
 //
+// Where stdout and stderr are carried apart, a whole line of cargo's can
+// land in the middle of one of a binary's. A header or cargo's error line
+// after other text is taken out and the line joined again, for the binaries
+// and libraries cargo's messages named; in plain output it is not.
+//
 // The output is written by project code and can be forged like any test
 // output; the reader is for the summary.
 func readCargoTest(r io.Reader, o Options) (Summary, error) {
@@ -188,6 +200,7 @@ func readCargoTest(r io.Reader, o Options) (Summary, error) {
 	if in.Cut {
 		c.s.Truncated = true
 	}
+	c.release()
 	c.end()
 	return c.s, readErr
 }
@@ -199,6 +212,34 @@ func (c *cargoReader) line(line string, cut bool) {
 	if cut {
 		c.s.Unparsed++
 	}
+	// Cargo's error line can bring a blank line and "Caused by:" with it. A
+	// blank line with something else after it ends the line that was cut,
+	// which is settled before that something is read.
+	switch {
+	case c.blank:
+		c.blank = false
+		if line != "Caused by:" {
+			c.release()
+		}
+	case c.cutByError && line == "" && len(c.held) > 0:
+		c.blank = true
+		return
+	case len(c.held) > 0 && rerunRE.MatchString(line):
+		c.cutByError = true // between the halves of a line
+	}
+	if !cut && (c.cutMessage(line) || c.takeApart(line)) {
+		return
+	}
+	// The rest of a line that was cut: cargo's own lines in between are
+	// not it.
+	if len(c.held) > 0 && (cut || !isStderrLine(line)) {
+		line, c.held, c.cutByError = string(c.held)+line, c.held[:0], false
+	}
+	c.whole(line, cut)
+}
+
+// whole takes a line as it was written.
+func (c *cargoReader) whole(line string, cut bool) {
 	// Every message of cargo comes before it runs a test, so a test cannot
 	// print one that counts.
 	if !cut && !c.built && c.block == nil && strings.HasPrefix(line, "{") && c.message(line) {
@@ -554,9 +595,10 @@ func (c *cargoReader) blockLine(line, text string, cut bool) {
 	case !b.isOpen && c.gluedLine(line):
 	case strings.HasPrefix(line, "test ") && strings.Contains(line, " ... "):
 		c.testLine(line)
-	case b.errored || isStderrLine(line):
+	case isStderrLine(line):
 	case b.isOpen:
 		b.seen = endResult(line)
+	case b.errored:
 	default:
 		c.s.Unparsed++
 	}
@@ -566,7 +608,8 @@ func (c *cargoReader) blockLine(line, text string, cut bool) {
 // can land among the lines of a test binary.
 func isStderrLine(line string) bool {
 	return isCargoStatus(line) || strings.HasPrefix(line, "warning:") || strings.HasPrefix(line, "error:") ||
-		line == "Caused by:" || strings.HasPrefix(line, "  process didn't exit successfully")
+		line == "Caused by:" || strings.HasPrefix(line, "  process didn't exit successfully") ||
+		strings.HasPrefix(line, "    `") // the targets cargo counts as failed
 }
 
 // endResult is the result a line of a test's own output ends with, or "".

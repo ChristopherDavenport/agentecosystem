@@ -1,0 +1,34 @@
+{"reason":"compiler-artifact","package_id":"path+file:///w#r@0.1.0","manifest_path":"/w/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"r","src_path":"/w/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":false},"features":[],"filenames":["/w/target/debug/deps/libr-04f1e18811fd8c9d.rlib","/w/target/debug/deps/libr-04f1e18811fd8c9d.rmeta"],"executable":null,"fresh":true}
+{"reason":"compiler-artifact","package_id":"path+file:///w#r@0.1.0","manifest_path":"/w/Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"t37","src_path":"/w/tests/t37.rs","edition":"2021","doc":false,"doctest":false,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/w/target/debug/deps/t37-e6fb2927ad837a8c"],"executable":"/w/target/debug/deps/t37-e6fb2927ad837a8c","fresh":true}
+{"reason":"compiler-artifact","package_id":"path+file:///w#r@0.1.0","manifest_path":"/w/Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"t39","src_path":"/w/tests/t39.rs","edition":"2021","doc":false,"doctest":false,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/w/target/debug/deps/t39-1af95309fb6bb55b"],"executable":"/w/target/debug/deps/t39-1af95309fb6bb55b","fresh":true}
+{"reason":"compiler-artifact","package_id":"path+file:///w#r@0.1.0","manifest_path":"/w/Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"t38","src_path":"/w/tests/t38.rs","edition":"2021","doc":false,"doctest":false,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/w/target/debug/deps/t38-e0181d2388cc8f51"],"executable":"/w/target/debug/deps/t38-e0181d2388cc8f51","fresh":true}
+{"reason":"compiler-artifact","package_id":"path+file:///w#r@0.1.0","manifest_path":"/w/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"r","src_path":"/w/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/w/target/debug/deps/r-2eeb798e46b18181"],"executable":"/w/target/debug/deps/r-2eeb798e46b18181","fresh":true}
+{"reason":"build-finished","success":true}
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running tests/t37.rs (target/debug/deps/t37-e6fb2927ad837a8c)
+
+running 1 test
+test t37_a ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out     Running tests/t38.rs (target/debug/deps/t38-e0181d2388cc8f51)
+; finished in 0.00s
+
+
+running 1 test
+test t38_a ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/t39.rs (target/debug/deps/t39-1af95309fb6bb55b)
+
+running 1 test
+test t39_a ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests r
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
