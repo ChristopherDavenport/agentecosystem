@@ -36,12 +36,12 @@ type tsState struct {
 	warning string // what the server warned about the project's TypeScript
 
 	// Guarded by the server's turn.
-	listed  string             // the listing of files the projects were loaded for; empty to load again
-	dirty   bool               // a source has changed since what the projects list was asked
-	stamps  map[string]tsStamp // what a place without git last held
-	configs []string           // the tsconfig.json and jsconfig.json files held loaded
-	loose   []string           // the sources no configured project lists
-	missed  []string           // what may make a search of the whole project short
+	listed   string                   // the listing at the last search; empty before one
+	held     []string                 // the configs whose projects are held loaded
+	info     map[string]tsProject     // what they list; cleared when a source changes
+	configs  map[string]*tsConfigFile // what was read; cleared at a reload
+	packages map[string]tsPackage     // the same
+	stamps   map[string]tsStamp       // what a place without git last held
 }
 
 // hears records what the server says of its TypeScript, and reports
@@ -256,6 +256,9 @@ func (s *server) tsReport(sess session, note func(string)) reportFunc {
 			}
 			return nil, false, err
 		}
+		if text := s.tsUnaliased(info, rel); text != "" {
+			note(text)
+		}
 		args := map[string]any{"file": abs}
 		var all []rawDiagnostic
 		for _, command := range []string{"syntacticDiagnosticsSync", "semanticDiagnosticsSync", "suggestionDiagnosticsSync"} {
@@ -277,12 +280,19 @@ func (s *server) tsReport(sess session, note func(string)) reportFunc {
 	}
 }
 
+// tsConfigDiagnostics asks what is wrong with a project's config file.
+func (s *server) tsConfigDiagnostics(ctx context.Context, sess session, config string) ([]tsDiagnostic, error) {
+	var list []tsDiagnostic
+	err := tsRequest(ctx, sess.conn, "semanticDiagnosticsSync", map[string]any{"file": config, "projectFileName": config}, &list)
+	return list, err
+}
+
 // tsConfigErrors says what is wrong with a project's config file, which is
 // not among the diagnostics of its sources. tsserver goes on with what it
 // could read of it, so those may not be the compiler's.
 func (s *server) tsConfigErrors(ctx context.Context, sess session, config string) string {
-	var list []tsDiagnostic
-	if tsRequest(ctx, sess.conn, "semanticDiagnosticsSync", map[string]any{"file": config, "projectFileName": config}, &list) != nil || len(list) == 0 {
+	list, err := s.tsConfigDiagnostics(ctx, sess, config)
+	if err != nil || len(list) == 0 {
 		return ""
 	}
 	name, _ := placeFile(s.m.ws.Root(), config)

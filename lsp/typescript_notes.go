@@ -1,7 +1,6 @@
 package lsp
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -98,6 +97,30 @@ func (s *server) tsCaution(t *tsState, file string) string {
 	return note
 }
 
+// tsUnaliased says, of a file tsserver has in no project of a config file,
+// that the path aliases a config above it gives are not applied to it, as
+// for a file only a tsconfig.test.json that nothing references names.
+func (s *server) tsUnaliased(info tsProjectInfo, file string) string {
+	if !strings.HasPrefix(info.ConfigFileName, "/dev/null/") {
+		return ""
+	}
+	for _, dir := range s.tsAbove(file) {
+		entries, err := fs.ReadDir(s.m.ws.FS(), dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !tsConfigName(e.Name()) {
+				continue
+			}
+			if c := s.readConfig(path.Join(dir, e.Name())); len(c.paths) > 0 || c.baseURL != nil {
+				return fmt.Sprintf("%s is in no project TypeScript loads for it, so outside a search it is read without the path aliases of %s: imports through them are not resolved, and are reported as not found", file, c.rel)
+			}
+		}
+	}
+	return ""
+}
+
 // builtPath says whether a package's entry point is build output, which
 // TypeScript does not trace back to the source it was made from.
 func builtPath(p string) bool {
@@ -158,8 +181,8 @@ func (p tsPackage) builtEntry() string {
 
 // tsBuiltCaution says, for a search from a file of a package that others in
 // the project import through its build output, that their uses are not
-// found.
-func (q *asked) tsBuiltCaution(ctx context.Context, file string) {
+// found. l is what the search listed.
+func (q *asked) tsBuiltCaution(l tsListing, file string) {
 	s := q.s
 	if q.sess.ts == nil {
 		return
@@ -167,17 +190,15 @@ func (q *asked) tsBuiltCaution(ctx context.Context, file string) {
 	var own tsPackage
 	ownFile := ""
 	for _, dir := range s.tsAbove(file) {
-		if p, ok := s.readPackage(path.Join(dir, "package.json")); ok && p.Name != "" {
-			own, ownFile = p, path.Join(dir, "package.json")
-			break
+		if rel := path.Join(dir, "package.json"); slices.Contains(l.packages, rel) {
+			if p := s.tsPackage(q.sess.ts, rel); p.Name != "" {
+				own, ownFile = p, rel
+				break
+			}
 		}
 	}
 	entry := own.builtEntry()
 	if entry == "" {
-		return
-	}
-	l, err := s.tsFiles(ctx)
-	if err != nil {
 		return
 	}
 	others := l.packages[:min(len(l.packages), maxTSConfigs)]
@@ -185,10 +206,11 @@ func (q *asked) tsBuiltCaution(ctx context.Context, file string) {
 		if rel == ownFile {
 			return false
 		}
-		p, ok := s.readPackage(rel)
-		return ok && (p.Dependencies[own.Name] != "" || p.DevDependencies[own.Name] != "")
+		p := s.tsPackage(q.sess.ts, rel)
+		return p.Dependencies[own.Name] != "" || p.DevDependencies[own.Name] != ""
 	}) {
 		q.meta.Message = beside(q.meta.Message, fmt.Sprintf("other packages import %s through its built files (%s), which TypeScript does not trace back to this source, so uses in them may be missing", gist(own.Name), gist(entry)))
+		q.meta.Truncated = true
 	}
 }
 

@@ -59,8 +59,17 @@ func tsConfigName(base string) bool {
 // sent their new content already. The caller holds the server's turn.
 func (s *server) tsTell(ctx context.Context, sess session, c tsChanges) error {
 	changed := slices.DeleteFunc(slices.Clone(c.changed), func(rel string) bool { return !s.tsReads(rel) })
+	// A config may be extended under any name.
+	extended := func(rel string) bool {
+		for _, config := range sess.ts.configs {
+			if slices.Contains(config.extended, rel) {
+				return true
+			}
+		}
+		return false
+	}
 	again := len(changed) > maxTSReads ||
-		slices.ContainsFunc(changed, func(rel string) bool { return c.gone(rel) || c.made(rel) || tsProjectFile(rel) }) ||
+		slices.ContainsFunc(changed, func(rel string) bool { return c.gone(rel) || c.made(rel) || tsProjectFile(rel) || extended(rel) }) ||
 		slices.ContainsFunc(c.others, func(w watchedChange) bool {
 			abs, ok := uriPath(w.URI)
 			if !ok {
@@ -75,7 +84,7 @@ func (s *server) tsTell(ctx context.Context, sess session, c tsChanges) error {
 	for _, rel := range changed {
 		// An open document is as it was sent; it can change what its
 		// project lists all the same.
-		sess.ts.dirty = true
+		sess.ts.info = nil
 		if _, open := s.docs[fileURI(s.absPath(rel))]; open {
 			continue
 		}
@@ -93,12 +102,12 @@ func (s *server) tsTell(ctx context.Context, sess session, c tsChanges) error {
 // server's turn.
 func (s *server) tsReload(ctx context.Context, sess session) error {
 	t := sess.ts
-	for _, c := range t.configs {
+	for _, c := range t.held {
 		if err := s.tsCloseProject(ctx, sess, s.absPath(c)+tsHeldSuffix); err != nil && !refused(err) {
 			return err
 		}
 	}
-	t.configs, t.listed, t.dirty = nil, "", false
+	t.held, t.info, t.configs, t.packages, t.listed = nil, nil, nil, nil, ""
 	return tsRequest(ctx, sess.conn, "reloadProjects", nil, nil)
 }
 

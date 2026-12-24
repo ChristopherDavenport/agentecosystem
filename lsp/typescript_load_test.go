@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,6 +183,77 @@ func TestTypeScriptLoadsAgainOnlyWhenItMust(t *testing.T) {
 	}
 }
 
+// No more projects are loaded than the bound, those above the asked file
+// and those that depend on it first; the answer says how many were not
+// searched.
+func TestTypeScriptLoadsNoMoreThanTheBound(t *testing.T) {
+	needTypeScript(t)
+	const others = 34
+	files := map[string]string{
+		"lib/lib.ts": tsLib, "lib/tsconfig.json": "{}", "lib/package.json": `{"name":"lib"}`,
+		// Both would be loaded last by their names.
+		"zz-ref/use.ts": tsUse, "zz-ref/tsconfig.json": `{"references":[{"path":"../lib"}]}`,
+		"zz-dep/use.ts": tsUse, "zz-dep/tsconfig.json": "{}", "zz-dep/package.json": `{"name":"dep","dependencies":{"lib":"workspace:*"}}`,
+	}
+	for i := range others {
+		dir := fmt.Sprintf("p%02d/", i)
+		files[dir+"use.ts"], files[dir+"tsconfig.json"] = tsUse, "{}"
+	}
+	ws, _ := tsPlace(t, files, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+	m, asked := tsLogged(ctx, t, ws, Options{QueryTimeout: 60 * time.Second})
+
+	res := refsOf(ctx, t, m)
+	got := placeLines(res.Locations)
+	want := fmt.Sprintf("%d of %d projects were not searched (at most %d are loaded, those nearest lib/lib.ts first)", others+3-maxTSProjects, others+3, maxTSProjects)
+	if !res.Truncated || !strings.Contains(res.Message, want) {
+		t.Errorf("references = %+v, want %q", res.Meta, want)
+	}
+	// The declaration, and two lines in each project loaded but lib's.
+	if len(got) != 1+2*(maxTSProjects-1) || !slices.Contains(got, "zz-ref/use.ts:2") || !slices.Contains(got, "zz-dep/use.ts:2") {
+		t.Errorf("references = %d: %v", len(got), got)
+	}
+	// What is held is kept: a query from elsewhere opens only what it
+	// needs for its own sake.
+	opened := asked("openExternalProject")
+	res2, err := m.References(ctx, Position{File: "p33/use.ts", Line: 2, Symbol: "greet"}, true)
+	if err != nil || !res2.Answered || !slices.Contains(placeLines(res2.Locations), "p33/use.ts:2") {
+		t.Errorf("references from a project that was left out = %+v, %v", res2, err)
+	}
+	if n := asked("openExternalProject"); n != opened+1 {
+		t.Errorf("%d more projects were opened for one more", n-opened)
+	}
+	if n := len(m.servers[0].ts.held); n != maxTSProjects {
+		t.Errorf("%d projects are held", n)
+	}
+}
+
+// Loading ends when it has taken half the query's time.
+func TestTypeScriptLoadsWithinTheTime(t *testing.T) {
+	needTypeScript(t)
+	ws, _ := tsPlace(t, map[string]string{
+		"lib/lib.ts": tsLib, "lib/tsconfig.json": "{}",
+		"a/use.ts": tsUse, "a/tsconfig.json": "{}",
+		"b/use.ts": tsUse, "b/tsconfig.json": "{}",
+	}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	defer cancel()
+	const bound = 62 * time.Second
+	past := make(chan time.Time)
+	close(past)
+	m, _ := tsLogged(ctx, t, ws, Options{QueryTimeout: bound, after: func(d time.Duration) <-chan time.Time {
+		if d == bound/2 {
+			return past
+		}
+		return time.After(d)
+	}})
+	res := refsOf(ctx, t, m)
+	if !res.Truncated || !strings.Contains(res.Message, "loading them took half the query's time") {
+		t.Errorf("references = %v (%+v)", placeLines(res.Locations), res.Meta)
+	}
+}
+
 // Neither the files a change names nor the ones a query names stay open
 // past the bound, since each keeps its project in memory.
 func TestTypeScriptHoldsFewDocumentsOpen(t *testing.T) {
@@ -215,5 +287,147 @@ func TestTypeScriptHoldsFewDocumentsOpen(t *testing.T) {
 	}
 	if open := m.servers[0].syncedDocs(); len(open) != maxTSOpen || slices.Contains(open, fileURI(ws.Root()+"/"+name(0))) {
 		t.Errorf("open = %v", open)
+	}
+}
+
+const tsPaths = `"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","noEmit":true,"paths":{"@/*":["./src/*"]}}`
+
+// A config that a tsconfig.json references, or that lies beside it under
+// another name, is searched, with its path aliases.
+func TestTypeScriptSearchesConfigsOfOtherNames(t *testing.T) {
+	needTypeScript(t)
+	const test = "import { greet } from \"@/lib\";\ngreet(\"t\");\n"
+	base := map[string]string{
+		"package.json": `{"name":"v"}`,
+		"src/lib.ts":   "export const greet = (n: string): string => n;\n",
+		"src/use.ts":   "import { greet } from \"./lib\";\nexport const a = greet(\"a\");\n",
+	}
+	for _, tt := range []struct {
+		name    string
+		files   map[string]string
+		message string // what the diagnostics of the test file say
+	}{
+		{
+			// Vite's layout.
+			name: "referenced",
+			files: map[string]string{
+				"tsconfig.json":      `{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.test.json"}]}`,
+				"tsconfig.app.json":  "{\n  // the app\n  " + tsPaths + `,"include":["src",],}`,
+				"tsconfig.test.json": `{` + tsPaths + `,"include":["test"]}`,
+				"test/lib.test.ts":   test,
+			},
+		},
+		{
+			name: "beside",
+			files: map[string]string{
+				"tsconfig.json":      `{"compilerOptions":{"module":"esnext","moduleResolution":"bundler"},"include":["src"]}`,
+				"tsconfig.base.json": `{` + tsPaths + `}`,
+				"tsconfig.test.json": `{"extends":"./tsconfig.base","include":["test/**/*.test.ts"]}`,
+				"test/lib.test.ts":   test,
+			},
+			message: "test/lib.test.ts is in no project TypeScript loads for it",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			files := maps.Clone(base)
+			maps.Copy(files, tt.files)
+			ws, _ := tsPlace(t, files, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+			defer cancel()
+			m := tsManager(ctx, t, ws)
+			want := []string{"src/lib.ts:1", "src/use.ts:1", "src/use.ts:2", "test/lib.test.ts:1", "test/lib.test.ts:2"}
+			at := Position{File: "src/lib.ts", Line: 1, Symbol: "greet"}
+			refs, err := m.References(ctx, at, true)
+			if err != nil || !refs.Answered || !slices.Equal(placeLines(refs.Locations), want) || refs.Truncated || refs.Message != "" {
+				t.Errorf("references = %v (%+v), %v", placeLines(refs.Locations), refs.Meta, err)
+			}
+			ren, err := m.Rename(ctx, at, "hello")
+			if err != nil || !ren.Answered || !slices.Equal(editedLines(ren.Files), want) || ren.Truncated {
+				t.Errorf("rename = %v (%+v), %v", editedLines(ren.Files), ren.Meta, err)
+			}
+			diags, err := m.Diagnostics(ctx, "test/lib.test.ts")
+			switch {
+			case err != nil || !diags.Answered || !diags.Settled:
+				t.Errorf("diagnostics = %+v, %v", diags, err)
+			case tt.message == "" && (diags.Message != "" || len(diags.Diagnostics) != 0):
+				t.Errorf("diagnostics = %+v", diags)
+			case tt.message != "" && strings.Count(diags.Message, tt.message) != 1:
+				t.Errorf("diagnostics = %q, want %q once", diags.Message, tt.message)
+			}
+		})
+	}
+}
+
+// Files that no project holds, under a config with path aliases, are
+// searched without them, and the answer says so.
+func TestTypeScriptSaysWhenAliasesAreNotFollowed(t *testing.T) {
+	needTypeScript(t)
+	ws, _ := tsPlace(t, map[string]string{
+		"tsconfig.json": `{` + tsPaths + `,"include":["src"]}`,
+		"src/lib.ts":    "export const greet = 1;\n",
+		"test/a.ts":     "import { greet } from \"@/lib\";\ngreet;\n",
+	}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	defer cancel()
+	m := tsManager(ctx, t, ws)
+	refs, err := m.References(ctx, Position{File: "src/lib.ts", Line: 1, Symbol: "greet"}, true)
+	const want = "1 files are in no project, so the path aliases of tsconfig.json are not followed in them"
+	if err != nil || !refs.Answered || !refs.Truncated || !strings.Contains(refs.Message, want) {
+		t.Errorf("references = %v (%+v), %v", placeLines(refs.Locations), refs.Meta, err)
+	}
+}
+
+// A config TypeScript cannot read all of is named, since its project may
+// lack files or aliases; an option that is only deprecated is not.
+func TestTypeScriptNamesBadConfigs(t *testing.T) {
+	needTypeScript(t)
+	for _, tt := range []struct{ name, config, want string }{
+		{"syntax", `{ nope`, "w/tsconfig.json (line 1:"},
+		{"extends itself", `{"extends":"./tsconfig.json"}`, "w/tsconfig.json (extends itself)"},
+		{"a cycle", `{"extends":"./other.json"}`, "w/tsconfig.json (extends itself)"},
+		{"no base", `{"extends":"./gone.json"}`, "w/tsconfig.json (extends ./gone.json, which is not there)"},
+		{"wrong type", `{"include":5}`, "w/tsconfig.json (line 1: Compiler option 'include'"},
+		{"no reference", `{"references":[{"path":"../nowhere"}]}`, "w/tsconfig.json (line 1: File"},
+		{"deprecated", `{"compilerOptions":{"baseUrl":".","moduleResolution":"node10"}}`, ""},
+		{"sound", "{/* all */ \"include\": [\".\",],}", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ws, _ := tsPlace(t, map[string]string{
+				"tsconfig.json": `{"include":["src"]}`, "src/lib.ts": "export const greet = 1;\n",
+				"w/tsconfig.json": tt.config, "w/other.json": `{"extends":"./tsconfig.json"}`,
+				"w/w.ts": "import { greet } from \"../src/lib\";\ngreet;\n",
+			}, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+			defer cancel()
+			m := tsManager(ctx, t, ws)
+			refs, err := m.References(ctx, Position{File: "src/lib.ts", Line: 1, Symbol: "greet"}, true)
+			if err != nil || !refs.Answered {
+				t.Fatalf("references = %+v, %v", refs, err)
+			}
+			if bad := tt.want != ""; bad != refs.Truncated || bad != (refs.Message != "") || !strings.Contains(refs.Message, tt.want) {
+				t.Errorf("references = %v (%+v), want %q", placeLines(refs.Locations), refs.Meta, tt.want)
+			}
+		})
+	}
+}
+
+// Without git the build output directories are not searched, and the answer
+// says so.
+func TestTypeScriptWithoutGitSaysWhatIsNotSearched(t *testing.T) {
+	needTypeScript(t)
+	ws, _ := tsFolder(t, map[string]string{
+		"tsconfig.json": `{"include":["src"]}`, "src/lib.ts": "export const greet = 1;\n",
+		"build/gen.ts": "import { greet } from \"../src/lib\";\ngreet;\n",
+		"out/x.js":     "",
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	defer cancel()
+	m := tsManager(ctx, t, ws)
+	for range 2 {
+		refs, err := m.References(ctx, Position{File: "src/lib.ts", Line: 1, Symbol: "greet"}, true)
+		const want = "what is in build/, out/ directories is taken for build output and not searched"
+		if err != nil || !refs.Answered || !refs.Truncated || refs.Behind || !strings.Contains(refs.Message, want) {
+			t.Errorf("references = %v (%+v), %v", placeLines(refs.Locations), refs.Meta, err)
+		}
 	}
 }

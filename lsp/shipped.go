@@ -45,6 +45,14 @@ import "encoding/json"
 // dependencies must be installed (npm install, pnpm install): without them
 // imports of them do not resolve, and an answer says so.
 //
+// Before references, a rename or a search of the workspace's symbols, at
+// most 30 projects are loaded, within half the query's time and a bound on
+// their files: tsserver keeps each in memory, and dies when its heap, which
+// is node's default unless maxTsServerMemory is set in the initialization
+// options, is full. The answer is then Truncated and says how many projects
+// were not searched. A smaller heap, or projects much heavier than these
+// bounds allow for, can still end it.
+//
 // Its pair has TSServer, and turns off the second tsserver that answers
 // while a project loads, which knows only the open files, and the download
 // of types for untyped dependencies, which would use the network.

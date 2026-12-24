@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
@@ -89,8 +90,9 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, noWait 
 	if roomNote != "" {
 		meta.Message = roomNote + trail(note)
 	}
+	var about tsProjectInfo
 	if err == nil && sess.ts != nil && file != "" {
-		_, err = s.tsServes(qctx, sess, file)
+		about, err = s.tsServes(qctx, sess, file)
 	}
 	caution := ""
 	if err == nil {
@@ -98,6 +100,9 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, noWait 
 	}
 	if err == nil {
 		caution = beside(caution, s.tsCaution(sess.ts, file))
+		if u := s.tsUnaliased(about, file); !strings.Contains(meta.Message, u) {
+			caution = beside(caution, u)
+		}
 		meta.Answered = true
 		meta.Message = beside(meta.Message, caution)
 		return finish(), nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -268,12 +269,13 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 			params[k] = v
 		}
 		if method == "textDocument/references" {
-			done, err := q.wholeProject(ctx)
+			file := path.Clean(p.File)
+			done, l, err := q.wholeProject(ctx, file)
 			defer done()
 			if err != nil {
 				return err
 			}
-			q.tsBuiltCaution(ctx, p.File)
+			q.tsBuiltCaution(l, file)
 		}
 		var raw json.RawMessage
 		if err := q.sess.conn.Call(ctx, method, params, &raw); err != nil {
@@ -630,12 +632,13 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 		if err != nil {
 			return err
 		}
-		done, err := q.wholeProject(ctx)
+		file := path.Clean(p.File)
+		done, l, err := q.wholeProject(ctx, file)
 		defer done()
 		if err != nil {
 			return err
 		}
-		q.tsBuiltCaution(ctx, p.File)
+		q.tsBuiltCaution(l, file)
 		var edit *rawWorkspaceEdit
 		q.doubtful = true // until there are edits: a refusal is doubted too
 		if err := q.sess.conn.Call(ctx, "textDocument/rename", map[string]any{
