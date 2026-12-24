@@ -69,7 +69,10 @@ func TestRustExtrasRemoveManifestsAndEnv(t *testing.T) {
 				t.Error(err)
 			}
 			run := d.Plan.Run[0]
-			if run.Dir != tt.dir || !maps.Equal(run.Env, map[string]string{"CARGO_TERM_COLOR": "never"}) {
+			if run.Dir != tt.dir || !maps.Equal(run.Env, map[string]string{
+				"CARGO_TERM_COLOR": "never", "CARGO_TERM_QUIET": "false", "CARGO_TERM_VERBOSE": "false",
+				"CARGO_TERM_PROGRESS_WHEN": "never", "RUST_TEST_NOCAPTURE": "0",
+			}) {
 				t.Errorf("run = %+v", run)
 			}
 			if len(d.Expect) != 0 || len(d.ExpectNotes) == 0 || !strings.HasPrefix(d.ExpectNotes[0], "the guard that the person's tests ran is off: ") {
@@ -99,13 +102,15 @@ func cargoTree(t *testing.T, files map[string]string) string {
 }
 
 // runCargo runs a derived check's Run command as a process, offline, and
-// reads the merged output with the check's reader.
+// reads the merged output with the check's reader. The target directory is
+// the project's to set, not this process's.
 func runCargo(t *testing.T, root string, d Default) (reader.Summary, error) {
 	t.Helper()
 	run := d.Plan.Run[0]
 	cmd := exec.Command(run.Argv[0], run.Argv[1:]...)
 	cmd.Dir = filepath.Join(root, run.Dir)
-	cmd.Env = append(os.Environ(), "CARGO_NET_OFFLINE=true", "CARGO_TARGET_DIR="+filepath.Join(root, "target"))
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "CARGO_TARGET_DIR=") })
+	cmd.Env = append(cmd.Env, "CARGO_NET_OFFLINE=true")
 	for k, v := range run.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
@@ -186,5 +191,64 @@ func TestCargoRunnerIsKeptOut(t *testing.T) {
 	s, runErr = runCargo(t, root, ds[0].Default)
 	if runErr == nil || s.Failed != 1 || len(s.Failures) != 1 || s.Failures[0].Package != "m::it" {
 		t.Fatalf("without it: %v, %+v", runErr, s)
+	}
+}
+
+// TestCargoOutputSettingsDoNotFailAGoodRun runs a workspace under each
+// setting of its own that changes what cargo prints or where it builds, and
+// holds the run to the tests expected of it.
+func TestCargoOutputSettingsDoNotFailAGoodRun(t *testing.T) {
+	root := cargoTree(t, map[string]string{
+		"Cargo.toml":  rustManifest("m"),
+		"src/lib.rs":  "",
+		"tests/it.rs": "#[test]\nfn loud() {\n    print!(\"no newline\");\n    eprintln!(\"noise\");\n}\n\n#[test]\nfn quiet() {}\n",
+		// Enough of a build for a progress bar to be drawn.
+		"build.rs": "fn main() {\n    std::thread::sleep(std::time::Duration::from_secs(1));\n}\n",
+	})
+	host, err := exec.Command("rustc", "-vV").Output()
+	if err != nil {
+		t.Skip("rustc does not run")
+	}
+	_, triple, _ := strings.Cut(string(host), "\nhost: ")
+	triple, _, _ = strings.Cut(triple, "\n")
+	for name, config := range map[string]string{
+		"none":       "",
+		"quiet":      "[term]\nquiet = true\n",
+		"verbose":    "[term]\nverbose = true\n",
+		"colour":     "[term]\ncolor = \"always\"\n",
+		"progress":   "[term]\nprogress.when = \"always\"\nprogress.width = 80\n",
+		"links":      "[term]\nhyperlinks = true\nunicode = true\n",
+		"no capture": "[env]\nRUST_TEST_NOCAPTURE = \"1\"\n",
+		// This one is not overridden, and the reader reads it all the same.
+		"forced":     "[env]\nRUST_TEST_NOCAPTURE = { value = \"1\", force = true }\n",
+		"target":     "[build]\ntarget = \"" + triple + "\"\n",
+		"target dir": "[build]\ntarget-dir = \"elsewhere\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, dir := range []string{"target", "elsewhere", ".cargo"} {
+				if err := os.RemoveAll(filepath.Join(root, dir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if config != "" {
+				if err := os.MkdirAll(filepath.Join(root, ".cargo"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, ".cargo/config.toml"), []byte(config), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The config is the person's: derived from a tree that has it.
+			ds, _, err := Discover(context.Background(), os.DirFS(root), Options{Kinds: []string{"test"}})
+			if err != nil || len(ds) != 1 {
+				t.Fatalf("checks = %+v, %v", ds, err)
+			}
+			d := ds[0].Default
+			s, runErr := runCargo(t, root, d)
+			missing, failed, skipped := Judge(d.Expect, s)
+			if runErr != nil || len(d.Expect) != 1 || missing != nil || failed != nil || skipped != nil || s.Passed != 2 {
+				t.Fatalf("%v: missing %v, failed %v, skipped %v; %+v", runErr, missing, failed, skipped, s)
+			}
+		})
 	}
 }

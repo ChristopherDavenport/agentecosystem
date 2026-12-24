@@ -15,7 +15,11 @@ import (
 const (
 	maxTomlDepth   = 16   // arrays and inline tables inside each other
 	maxTomlStrings = 1000 // strings kept of one array
+	maxTomlTargets = 1000 // [[test]] tables kept
 )
+
+// A cargoTarget is one [[test]] table: the name and path it gives.
+type cargoTarget struct{ name, path string }
 
 // A cargoManifest is what is read of a Cargo.toml.
 type cargoManifest struct {
@@ -23,7 +27,14 @@ type cargoManifest struct {
 	hasProject   bool // the old name of [package]
 	name         string
 	autotestsOff bool // autotests is given, and is not true
-	hasTest      bool // a test target is declared
+
+	edition          string // package.edition, when it is a string
+	editionInherited bool   // edition.workspace = true
+	editionUnread    bool
+	workspaceEdition string // workspace.package.edition
+
+	tests       []cargoTarget // the [[test]] tables
+	testsUnread bool          // test targets are declared in a way not read
 
 	hasWorkspace     bool
 	members, exclude []string
@@ -54,6 +65,7 @@ func parseCargoManifest(src []byte) (cargoManifest, error) {
 	}
 	t := &tomlScanner{s: strings.TrimPrefix(string(src), "\uFEFF")}
 	var table []string
+	target := false // the table is one of [[test]]
 	for {
 		t.blank()
 		if t.i >= len(t.s) {
@@ -75,6 +87,14 @@ func parseCargoManifest(src []byte) (cargoManifest, error) {
 			}
 			table = key
 			m.sawTable(key)
+			target = false
+			if key[0] == "test" {
+				if array && len(key) == 1 && len(m.tests) < maxTomlTargets {
+					m.tests, target = append(m.tests, cargoTarget{}), true
+				} else {
+					m.testsUnread = true
+				}
+			}
 			continue
 		}
 		key, err := t.key()
@@ -93,7 +113,14 @@ func parseCargoManifest(src []byte) (cargoManifest, error) {
 		if err := t.endLine(); err != nil {
 			return m, err
 		}
-		m.set(slices.Concat(table, key), v)
+		switch {
+		case target:
+			m.setTarget(key, v)
+		case len(table) == 0 && key[0] == "test":
+			m.testsUnread = true // "test = [...]", or dotted keys
+		default:
+			m.set(slices.Concat(table, key), v)
+		}
 	}
 }
 
@@ -104,35 +131,52 @@ func (m *cargoManifest) sawTable(key []string) {
 		m.hasPackage = true
 	case "project":
 		m.hasProject = true
-	case "test":
-		m.hasTest = true
 	case "workspace":
 		m.hasWorkspace = true
 	}
 }
 
+// setTarget takes a key of a [[test]] table. Only name and path are read.
+func (m *cargoManifest) setTarget(key []string, v tomlValue) {
+	t := &m.tests[len(m.tests)-1]
+	var field *string
+	switch key[0] {
+	case "name":
+		field = &t.name
+	case "path":
+		field = &t.path
+	default:
+		return
+	}
+	if len(key) != 1 || !v.isString || v.str == "" {
+		m.testsUnread = true
+		return
+	}
+	*field = v.str
+}
+
 func (m *cargoManifest) set(key []string, v tomlValue) {
 	m.sawTable(key)
-	if len(key) == 1 {
-		// The whole table as an inline table is not read.
-		switch key[0] {
-		case "package":
-			m.packageUnread = true
-		case "workspace":
-			m.workspaceUnread = true
-		}
+	if slices.ContainsFunc(key, func(k string) bool { return strings.Contains(k, ".") }) {
 		return
 	}
-	if len(key) != 2 {
-		return
-	}
-	switch key[0] + "." + key[1] {
+	switch strings.Join(key, ".") {
+	case "package":
+		m.packageUnread = true // the whole table as an inline table is not read
+	case "workspace":
+		m.workspaceUnread = true
 	case "package.name":
 		if v.isString {
 			m.name = v.str
 		}
 	case "package.autotests":
 		m.autotestsOff = !v.isTrue
+	case "package.edition":
+		m.edition, m.editionUnread = v.str, !v.isString
+	case "package.edition.workspace":
+		m.editionInherited, m.editionUnread = v.isTrue, !v.isTrue
+	case "workspace.package.edition":
+		m.workspaceEdition = v.str
 	case "workspace.members":
 		m.members, m.membersUnread = v.strings, !v.isStrings
 	case "workspace.exclude":

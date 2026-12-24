@@ -92,6 +92,21 @@ func goCmd(argv ...string) agentworkspace.PlanCommand {
 //   - CARGO_TERM_COLOR=never: no colour codes, whatever the project or the
 //     place sets.
 //
+// The rest keep the person's own output settings (.cargo/config.toml, or
+// the place's environment) from failing a good run, by changing what the
+// reader reads:
+//
+//   - CARGO_TERM_QUIET=false: quiet drops the headers and has libtest print
+//     dots for names.
+//   - CARGO_TERM_VERBOSE=false: verbose prints another "Running" line.
+//   - CARGO_TERM_PROGRESS_WHEN=never: a progress bar shares the line of the
+//     message printed after it, which is then lost.
+//   - RUST_TEST_NOCAPTURE=0: what tests print stays out of the result
+//     lines.
+//
+// A config [env] entry with force = true is not overridden by these, and
+// --config cannot do it for an entry written either way.
+//
 // RUSTFLAGS is not set: an empty one would undo a project's own rustflags.
 // --locked is not given: it fails a library that does not commit its
 // Cargo.lock. CARGO_TARGET_DIR is not set: target/ is written in the run's
@@ -99,7 +114,13 @@ func goCmd(argv ...string) agentworkspace.PlanCommand {
 // agentworkspace's ecosystems.json) and are not repeated here.
 func cargoTestCmd() agentworkspace.PlanCommand {
 	c := cmd("", "cargo", "test", "--workspace", "--no-fail-fast", "--message-format", "json-render-diagnostics")
-	c.Env = map[string]string{"CARGO_TERM_COLOR": "never"}
+	c.Env = map[string]string{
+		"CARGO_TERM_COLOR":         "never",
+		"CARGO_TERM_QUIET":         "false",
+		"CARGO_TERM_VERBOSE":       "false",
+		"CARGO_TERM_PROGRESS_WHEN": "never",
+		"RUST_TEST_NOCAPTURE":      "0",
+	}
 	return c
 }
 

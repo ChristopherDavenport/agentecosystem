@@ -33,11 +33,15 @@ type rustListing struct {
 	total                int
 	stop                 string // why no list can be made
 
+	edition string                     // [workspace.package] edition of the project's manifest
 	tests   map[string]map[string]bool // package id -> test -> ignored
 	dropped int
 	sample  string // a test left out, with its file
 	outside string // a module in another file, with the file it is in
-	left    []string
+
+	declared      int    // test targets left out as [[test]] declares them
+	declaredFirst string // one of them
+	left          []string
 }
 
 func (l *rustListing) note(format string, args ...any) {
@@ -121,6 +125,7 @@ func rustExpectedTests(fsys fs.FS, dir string) (expect []Expected, manifests, no
 	if err != nil {
 		return nil, nil, off("Cargo.toml cannot be read: " + err.Error())
 	}
+	l.edition = root.workspaceEdition
 	isPackage := root.hasPackage || root.hasProject || root.packageUnread
 	if !isPackage && !root.hasWorkspace && !root.workspaceUnread {
 		return nil, nil, off("Cargo.toml has neither [package] nor [workspace]")
@@ -164,6 +169,9 @@ func rustExpectedTests(fsys fs.FS, dir string) (expect []Expected, manifests, no
 
 	// The counts go ahead of the single cases, which the bound may cut.
 	var counts []string
+	if l.declared > 0 {
+		counts = append(counts, fmt.Sprintf("%d test targets declared with [[test]] are not expected, such as %s", l.declared, l.declaredFirst))
+	}
 	if l.dropped > 0 {
 		counts = append(counts, fmt.Sprintf("%d tests are not expected, since an attribute, an import or their name may keep them out of a run or have them printed otherwise, such as %s", l.dropped, l.sample))
 	}
@@ -198,14 +206,29 @@ func (l *rustListing) pkg(d string, m cargoManifest) {
 		why = "its Cargo.toml has no [package]"
 	case !isPackageName(m.name):
 		why = "its package name cannot be read"
-	case m.hasTest:
-		why = "its Cargo.toml declares test targets with [[test]]"
 	case m.autotestsOff:
 		why = "its Cargo.toml turns autotests off"
+	}
+	declares := len(m.tests) > 0 || m.testsUnread
+	var named, paths map[string]bool
+	if why == "" && declares {
+		named, paths, why = l.declaredTargets(d, m)
 	}
 	if why != "" {
 		l.note("the package in %s is left out: %s", where, why)
 		return
+	}
+	for _, t := range m.tests {
+		if l.declared++; l.declaredFirst == "" {
+			l.declaredFirst = m.name + "::" + t.name
+		}
+	}
+	add := func(name, file string) {
+		// Cargo finds no target of its own where a declared one has the
+		// name or the path.
+		if !named[name] && !paths[file] {
+			l.target(m.name+"::"+name, file)
+		}
 	}
 	e := l.entry(d, "tests")
 	if e == nil {
@@ -222,11 +245,11 @@ func (l *rustListing) pkg(d string, m cargoManifest) {
 		case strings.HasPrefix(n, "."): // cargo passes these over
 		case e.IsDir():
 			if sub := path.Join(tests, n); l.isFile(sub, "main.rs") {
-				l.target(m.name+"::"+n, path.Join(sub, "main.rs"))
+				add(n, path.Join(sub, "main.rs"))
 			}
 		case !strings.HasSuffix(n, ".rs"):
 		case e.Type().IsRegular():
-			l.target(m.name+"::"+strings.TrimSuffix(n, ".rs"), path.Join(tests, n))
+			add(strings.TrimSuffix(n, ".rs"), path.Join(tests, n))
 		default:
 			l.note("%s is not a regular file, and is not followed", path.Join(tests, n))
 		}
@@ -234,6 +257,40 @@ func (l *rustListing) pkg(d string, m cargoManifest) {
 			return
 		}
 	}
+}
+
+// declaredTargets are the names and files of a package's [[test]] tables,
+// or why they do not tell which of the files in tests/ cargo still finds by
+// itself: it does that from the 2018 edition on, where one is declared.
+func (l *rustListing) declaredTargets(d string, m cargoManifest) (named, paths map[string]bool, why string) {
+	edition := m.edition
+	if m.editionInherited {
+		edition = l.edition
+	}
+	if m.editionUnread || len(edition) != 4 || strings.Trim(edition, "0123456789") != "" || edition < "2018" {
+		return nil, nil, "its Cargo.toml declares test targets with [[test]] and its edition is not known to be 2018 or later"
+	}
+	const unread = "its [[test]] targets cannot be read"
+	if m.testsUnread {
+		return nil, nil, unread
+	}
+	named, paths = map[string]bool{}, map[string]bool{}
+	for _, t := range m.tests {
+		if t.name == "" {
+			return nil, nil, unread
+		}
+		named[t.name] = true
+		if t.path == "" {
+			continue
+		}
+		// A path relative to the package, which may go up and back in.
+		file := path.Join(d, t.path)
+		if strings.HasPrefix(t.path, "/") || strings.Contains(t.path, `\`) || file == ".." || strings.HasPrefix(file, "../") {
+			return nil, nil, unread
+		}
+		paths[file] = true
+	}
+	return named, paths, ""
 }
 
 func isPackageName(name string) bool {

@@ -104,12 +104,21 @@ func TestParseCargoManifest(t *testing.T) {
 		want cargoManifest
 	}{
 		{"a package", "[package]\nname = \"m\" # it\nversion.workspace = true\nedition = '2021'\n\n[dependencies]\nserde = { version = \"1\", features = [\"a\", \"}\"] }\n[[bin]]\nname = \"other\"\n",
-			cargoManifest{hasPackage: true, name: "m"}},
+			cargoManifest{hasPackage: true, name: "m", edition: "2021"}},
 		{"dotted keys", "package.name = 'm'\npackage . \"autotests\" = false\n", cargoManifest{hasPackage: true, name: "m", autotestsOff: true}},
 		{"autotests on", "[package]\nname=\"m\"\nautotests=true\r\n", cargoManifest{hasPackage: true, name: "m"}},
-		{"test targets", "[package]\nname = \"m\"\n[[ test ]]\nname = \"a\"\n", cargoManifest{hasPackage: true, name: "m", hasTest: true}},
-		{"test targets quoted", "[[\"test\"]]\n", cargoManifest{hasTest: true}},
-		{"test targets inline", "test = [{ name = \"a\" }]\n", cargoManifest{hasTest: true}},
+		{"test targets", "[package]\nname = \"m\"\n[[ test ]]\nname = \"a\"\nharness = false\nrequired-features = [\"x\"]\n[[test]]\npath = 'tests/b.rs'\nname = \"b\"\n[dependencies]\nname = \"no\"\n",
+			cargoManifest{hasPackage: true, name: "m", tests: []cargoTarget{{name: "a"}, {"b", "tests/b.rs"}}}},
+		{"test targets quoted", "[[\"test\"]]\n", cargoManifest{tests: []cargoTarget{{}}}},
+		{"test targets inline", "test = [{ name = \"a\" }]\n", cargoManifest{testsUnread: true}},
+		{"a single test table", "[test]\nname = \"a\"\n", cargoManifest{testsUnread: true}},
+		{"a test name that is not a string", "[[test]]\nname.workspace = true\npath = 1\n",
+			cargoManifest{tests: []cargoTarget{{}}, testsUnread: true}},
+		{"editions", "[package]\nedition.workspace = true\n[workspace.package]\nedition = \"2024\"\n",
+			cargoManifest{hasPackage: true, hasWorkspace: true, editionInherited: true, workspaceEdition: "2024"}},
+		{"an edition that is not read", "package.edition = { workspace = true }\n",
+			cargoManifest{hasPackage: true, editionUnread: true}},
+		{"a key with a dot in it", "\"package.name\" = \"m\"\n", cargoManifest{}},
 		{"a workspace", "\uFEFF[workspace]\nmembers = [ # the crates\n  \"a\",\n  'crates/*', # more\n]\nexclude = []\n[workspace.package]\nname = \"not this\"\n",
 			cargoManifest{hasWorkspace: true, members: []string{"a", "crates/*"}}},
 		{"a workspace in dotted keys", "workspace.members = [\"a\"]\nworkspace.exclude = [\"b\"]\n",
@@ -219,8 +228,43 @@ func TestRustExpectedTests(t *testing.T) {
 				"d/tests/it.rs": one, "e/tests/it.rs": one, "f/tests/it.rs": one,
 			},
 			manifests: []string{"a/Cargo.toml", "b/Cargo.toml", "c/Cargo.toml", "d/Cargo.toml", "e/Cargo.toml", "f/Cargo.toml"},
-			notes: []string{"is off: no test", "turns autotests off", "[[test]]", "[project]", "inline table", "cannot be read",
+			notes: []string{"is off: no test", "turns autotests off", "edition is not known", "[project]", "inline table", "cannot be read",
 				"its package name cannot be read"},
+		},
+		{
+			name: "declared targets",
+			files: map[string]string{
+				"Cargo.toml": "[workspace]\nmembers = [\"m\", \"n\"]\n[workspace.package]\nedition = \"2021\"\n",
+				"m/Cargo.toml": rustPackage("m", "edition = \"2018\"\n[[test]]\nname = \"a\"\npath = \"tests/a.rs\"\nharness = false\n"+
+					"[[test]]\nname = \"renamed\"\npath = \"./tests/c.rs\"\n[[test]]\nname = \"d\"\npath = \"elsewhere.rs\"\n"+
+					"[[test]]\nname = \"e\"\n[[test]]\nname = \"up\"\npath = \"../m/tests/f/main.rs\"\n"),
+				"m/tests/a.rs": one, "m/tests/b.rs": one, "m/tests/c.rs": one, "m/tests/d.rs": one, "m/tests/e/main.rs": one, "m/tests/f/main.rs": one,
+				"n/Cargo.toml": rustPackage("n", "edition.workspace = true\n[[test]]\nname = \"a\"\n"),
+				"n/tests/a.rs": one, "n/tests/b.rs": one,
+			},
+			expect:    works("m::b", "n::b"),
+			manifests: []string{"m/Cargo.toml", "n/Cargo.toml"},
+			notes:     []string{"6 test targets declared with [[test]] are not expected, such as m::a"},
+		},
+		{
+			name: "declared targets that cannot be placed",
+			files: map[string]string{
+				"Cargo.toml":   "[workspace]\nmembers = [\"*\"]\n",
+				"a/Cargo.toml": rustPackage("a", "[[test]]\nname = \"x\"\n"),
+				"b/Cargo.toml": rustPackage("b", "edition = \"2015\"\nautotests = true\n[[test]]\nname = \"x\"\n"),
+				"c/Cargo.toml": rustPackage("c", "edition.workspace = true\n[[test]]\nname = \"x\"\n"),
+				"d/Cargo.toml": rustPackage("d", "edition = \"2021\"\n[[test]]\npath = \"tests/x.rs\"\n"),
+				"e/Cargo.toml": rustPackage("e", "edition = \"2021\"\n[[test]]\nname = \"x\"\npath = \"../../x.rs\"\n"),
+				"f/Cargo.toml": rustPackage("f", "edition = \"2021\"\n[[test]]\nname = \"x\"\npath = 'tests\\x.rs'\n"),
+				"g/Cargo.toml": rustPackage("g", "edition = \"2021\"\nautotests = false\n[[test]]\nname = \"x\"\n"),
+				"a/tests/b.rs": one, "b/tests/b.rs": one, "c/tests/b.rs": one, "d/tests/b.rs": one, "e/tests/b.rs": one, "f/tests/b.rs": one,
+				"g/tests/b.rs": one,
+			},
+			manifests: []string{"a/Cargo.toml", "b/Cargo.toml", "c/Cargo.toml", "d/Cargo.toml", "e/Cargo.toml", "f/Cargo.toml", "g/Cargo.toml"},
+			notes: []string{"package in a is left out: its Cargo.toml declares", "package in b is left out: its Cargo.toml declares",
+				"package in c is left out: its Cargo.toml declares", "package in d is left out: its [[test]] targets",
+				"package in e is left out: its [[test]] targets", "package in f is left out: its [[test]] targets",
+				"package in g is left out: its Cargo.toml turns autotests off"},
 		},
 		{
 			name:  "members that are not followed",
@@ -444,6 +488,47 @@ fn configured_out() {}
 	}
 }
 
+// TestDeclaredTargetsAgreeWithARealRun holds cargo to what is listed where
+// a manifest declares some of its test targets.
+func TestDeclaredTargetsAgreeWithARealRun(t *testing.T) {
+	const own = "fn main() {}\n"
+	root := cargoTree(t, map[string]string{
+		"Cargo.toml": rustManifest("m") + "\n[[test]]\nname = \"a\"\npath = \"tests/a.rs\"\nharness = false\n" +
+			"\n[[test]]\nname = \"renamed\"\npath = \"tests/c.rs\"\n\n[[test]]\nname = \"dotted\"\npath = \"./tests/d.rs\"\n" +
+			"\n[[test]]\nname = \"e\"\nrequired-features = [\"off\"]\n\n[features]\noff = []\n",
+		"src/lib.rs": "",
+		"tests/a.rs": own,
+		"tests/b.rs": passingRust,
+		"tests/c.rs": passingRust,
+		"tests/d.rs": passingRust,
+		"tests/e.rs": passingRust,
+	})
+	ds, _, err := Discover(context.Background(), os.DirFS(root), Options{Kinds: []string{"test"}})
+	if err != nil || len(ds) != 1 {
+		t.Fatalf("checks = %+v, %v", ds, err)
+	}
+	d := ds[0].Default
+	if fmt.Sprint(d.Expect) != fmt.Sprint([]Expected{{Package: "m::b", Tests: []string{"works"}}}) {
+		t.Fatalf("expect = %v; notes %q", d.Expect, d.ExpectNotes)
+	}
+	s, runErr := runCargo(t, root, d)
+	if runErr != nil || s.Failed != 0 {
+		t.Fatalf("%v: %+v", runErr, s)
+	}
+	if missing, failed, skipped := Judge(d.Expect, s); missing != nil || failed != nil || skipped != nil {
+		t.Fatalf("missing %v, failed %v, skipped %v; %+v", missing, failed, skipped, s)
+	}
+	// What cargo built of its own, and what it did not.
+	var ran []string
+	for _, r := range s.Ran {
+		ran = append(ran, r.Package)
+	}
+	slices.Sort(ran)
+	if !slices.Equal(ran, []string{"m::b", "m::dotted", "m::renamed"}) {
+		t.Fatalf("ran = %q", ran)
+	}
+}
+
 func FuzzScanRustTests(f *testing.F) {
 	f.Add([]byte("#![allow(x)]\nmod a { #[test] fn b() { let _ = ('a', r#\"}\"#); } }\n"))
 	f.Add([]byte("use a::{b as test};\n#[tokio::test(x)] async fn c<'a>() {}\n/* /* */ */"))
@@ -462,6 +547,7 @@ func FuzzParseCargoManifest(f *testing.F) {
 	f.Add([]byte("[package]\nname = \"m\"\nautotests = false\n[[test]]\n"))
 	f.Add([]byte("[workspace]\nmembers = [\n 'a', # x\n]\nexclude = []\na = { b = \"\"\"}\"\"\" }\n"))
 	f.Add([]byte("a.\"b\".c = \"\\U0001F600\""))
+	f.Add([]byte("[package]\nname = \"m\"\nedition = \"2021\"\n[[test]]\nname = \"a\"\npath = \"../x\"\ntest.name = 1\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		m, err := parseCargoManifest(data)
 		if len(m.members) > maxTomlStrings || len(m.exclude) > maxTomlStrings {
