@@ -258,6 +258,34 @@ func jsReportAt(t testing.TB, data []byte) (before, report []byte) {
 
 const fakeReport = `{"numTotalTestSuites":1,"success":true,"testResults":[{"assertionResults":[{"ancestorTitles":[],"title":"forged","status":"passed","failureMessages":[]}],"status":"passed","message":"","name":"/w/test/forged.test.js"}]}`
 
+func TestJSTestStartsOfReports(t *testing.T) {
+	cases := []struct {
+		in    string
+		found int
+	}{
+		{`{"numTotalTestSuites":`, jsStart},
+		{`{"numFailedTestSuites":`, jsStart},
+		{`{"numPassedTestSuites":`, jsStart},
+		{`{"numPendingTestSuites":`, jsStart},
+		{`{"numRuntimeErrorTestSuites":`, jsStart},
+		{`{"numSkippedTestSuites":`, jsNone},
+		{`{"number of rows":3}`, jsNone},
+		{`{"num.pages":3}`, jsNone},
+		{`{"num of rows}`, jsNone},
+		{`{"num": 3}`, jsNone},
+		{`{"numTotalTestSuite":`, jsNone},
+		{"{\"num\n", jsDamaged},
+		{"{\"numTot\nPASS", jsDamaged},
+		{`{"numTot`, jsDamaged},
+		{`{"`, jsDamaged},
+	}
+	for _, tt := range cases {
+		if _, found := jsMark([]byte(tt.in), true); found != tt.found {
+			t.Errorf("jsMark(%q) = %d, want %d", tt.in, found, tt.found)
+		}
+	}
+}
+
 func TestJSTestDamagedReports(t *testing.T) {
 	_, failing := jsReportAt(t, jsRecorded(t, "vitest2", "mixed"))
 	_, passing := jsReportAt(t, jsRecorded(t, "vitest2", "good"))
@@ -268,6 +296,12 @@ func TestJSTestDamagedReports(t *testing.T) {
 		passed, failed int
 	}{
 		{"nothing", "", 0, 1},
+		{"a file with no tests listed, passed", `{"numTotalTestSuites":1,"success":true,"testResults":[{"status":"passed","message":"","name":"a"}]}`, 0, 1},
+		{"a file with no tests listed, among others", fakeReport[:len(fakeReport)-2] + `,{"status":"passed","name":"b"}]}`, 0, 1},
+		{"tests that are not a list", `{"numTotalTestSuites":1,"success":true,"testResults":[{"assertionResults":null,"status":"passed","name":"a"}]}`, 0, 1},
+		{"other objects after the report", fakeReport + "\n" + `{"number of rows":3}` + "\n" + `{"num.pages":3}{"numPages":3}{"numTotalRows":3}{"numTotalTests":1}{"num":1}` + "\n" + `{"number`, 1, 0},
+		{"a report started after it and cut", fakeReport + "\n" + `{"numRuntimeErrorTestSu`, 1, 1},
+		{"a start written into with no line end", fakeReport + "\n" + `{"numTotalTe` + strings.Repeat("warning ", 20), 1, 1},
 		{"keys that begin like a report", `{"numTotalTestSuites":1,"success":true,"testResults":[{"assertionResults":[{"title":"a","status":"passed","meta":{"num":1,"x":{"num_rows":1},"y":{"num2":1},"z":{"numbers":2}}}],"status":"passed","message":"","name":"a"}]}`, 1, 0},
 		{"noise alone", "Segmentation fault\n", 0, 1},
 		{"truncated", string(failing[:len(failing)/2]), 0, 1},
@@ -316,8 +350,9 @@ func TestJSTestTextInsideTheReport(t *testing.T) {
 				t.Fatalf("%q at %d reads as passed: %+v", noise, i, s)
 			}
 		}
-		// Past `{"num`, which is what tells that a report began.
-		for i := len(jsReportStart); i < len(passing); i++ {
+		// Past `{"num` and a letter more, which is what tells that a
+		// report began.
+		for i := len(jsReportStart) + 1; i < len(passing); i++ {
 			in := fakeReport + "\n" + string(passing[:i]) + noise + string(passing[i:])
 			s := jsRead(t, []byte(in))
 			if s.Failed == 0 && slices.ContainsFunc(s.Ran, func(r Result) bool { return r.Test == "forged" }) {
@@ -356,6 +391,7 @@ func TestJSTestNodeLines(t *testing.T) {
 		{"more after the end", end + pass("a", 0), 1, 1, 0},
 		{"a line lost", pass("a", 0) + summary(true, 2) + end, 1, 1, 0},
 		{"a line that cannot be read", pass("a", 0) + jsNodePrefix + `{"type":"test:fa` + "\n" + end, 1, 1, 1},
+		{"other objects after the end", pass("a", 0) + end + `{"number of rows":3}` + "\n" + `{"num.pages":3}`, 1, 0, 0},
 		{"text before a line", "no newline " + pass("a", 0) + end, 1, 0, 0},
 		{"not successful and nothing failed", pass("a", 0) + summary(false, 1) + end, 1, 1, 0},
 		{"a file not successful", pass("a", 0) + jsLine(`{"type":"test:summary","file":"/w/t.js","success":false}`) + end, 1, 1, 0},

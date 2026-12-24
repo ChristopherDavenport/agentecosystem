@@ -48,14 +48,14 @@ const (
 	jsNodeMark   = `agentecosystem-node-test {"`
 	jsNodePrefix = "agentecosystem-node-test "
 
-	// A report starts with `{"num`, letters that end in "TestSuites" and a
-	// quote: vitest's {"numTotalTestSuites" and jest's
+	// A report starts with `{"num`, one of jsReportWords and
+	// `TestSuites"`: vitest's {"numTotalTestSuites" and jest's
 	// {"numFailedTestSuites". Inside a string the quote has a backslash, so
 	// this stands only where a report begins.
 	jsReportStart = `{"num`
-	jsReportEnd   = "TestSuites"
-	jsMarkLetters = 40
-	jsMarkMax     = len(jsReportStart) + jsMarkLetters + 1
+	// jsKeyBytes is how far a quote is looked for where a start breaks off.
+	jsKeyBytes = 64
+	jsMarkMax  = len(jsReportStart) + len("RuntimeErrorTestSuites\"") + jsKeyBytes + 1
 
 	maxJSSilent  = 5      // files that reported no test, named in a failure
 	maxJSTests   = 100000 // tests remembered, to keep one of each name
@@ -81,7 +81,9 @@ const (
 // text on its line and be followed by more. It is read as a stream, so
 // MaxLineBytes does not cut it. The last report counts. A report that
 // starts after it and cannot be read is a failure, so that text written
-// into the true report cannot leave an earlier, printed one to stand.
+// into the true report cannot leave an earlier, printed one to stand. Only
+// what starts as a report of these runners does so: other objects whose
+// first key begins with "num" are text like any other.
 //
 // node: the reporter's lines. A run whose last line is not the reporter's
 // end was cut and fails, as does one with fewer results than the end, or
@@ -293,11 +295,21 @@ const (
 	jsDamaged
 )
 
+var jsReportWords = []string{"Total", "Failed", "Passed", "Pending", "RuntimeError"}
+
+var jsReportStarts = func() [][]byte {
+	var all [][]byte
+	for _, w := range jsReportWords {
+		all = append(all, []byte(jsReportStart+w+`TestSuites"`))
+	}
+	return all
+}()
+
 // jsMark looks for the start of a report in b. found says that one starts
-// at i; else no report starts before i, and more input is needed to say
-// more. At the end of the input a start that is cut counts as one, down to
-// its first byte, so that a run cut there does not leave an earlier report
-// to stand.
+// at i, whole or damaged; with jsNone no report starts before i, and more
+// input is needed to say more. At the end of the input a start that is cut
+// counts as damaged, down to its first byte, so that a run cut there does
+// not leave an earlier report to stand.
 func jsMark(b []byte, eof bool) (i, found int) {
 	for from := 0; ; {
 		j := bytes.Index(b[from:], []byte(jsReportStart))
@@ -313,28 +325,58 @@ func jsMark(b []byte, eof bool) (i, found int) {
 			return max(from, len(b)-len(jsReportStart)+1), jsNone
 		}
 		at := from + j
-		k := at + len(jsReportStart)
-		n := k
-		for n < len(b) && n-k <= jsMarkLetters && (b[n]|0x20 >= 'a' && b[n]|0x20 <= 'z') {
-			n++
-		}
-		if n == len(b) {
-			if eof {
-				return at, jsDamaged
-			}
+		switch found, more := jsStartsAt(b[at:], eof); {
+		case more:
 			return at, jsNone
-		}
-		// Letters that no quote ends are a start that something was
-		// written into; but a key such as "num_rows" or "num2", as an
-		// object in a report can have, is not.
-		if c := b[n]; c != '"' && c != '_' && c != '-' && (c < '0' || c > '9') {
-			return at, jsDamaged
-		}
-		if bytes.HasSuffix(b[k:n], []byte(jsReportEnd)) {
-			return at, jsStart
+		case found != jsNone:
+			return at, found
 		}
 		from = at + 1
 	}
+}
+
+// jsStartsAt says what b, which begins with jsReportStart, is the start of,
+// or that more input is needed to say.
+//
+// A start that breaks off is damaged, as when something was written into
+// it, unless it reads as another object's key, which a quote ends soon:
+// {"number of rows": or {"numTotalRows". One that breaks off right after
+// `{"num` is damaged only where a line ends there, so that other keys which
+// begin so are left alone.
+func jsStartsAt(b []byte, eof bool) (found int, more bool) {
+	n := 0 // how much of a start b has
+	for _, start := range jsReportStarts {
+		k := 0
+		for k < len(start) && k < len(b) && b[k] == start[k] {
+			k++
+		}
+		if k == len(start) {
+			return jsStart, false
+		}
+		n = max(n, k)
+	}
+	if n == len(b) {
+		if eof {
+			return jsDamaged, false
+		}
+		return jsNone, true
+	}
+	if n == len(jsReportStart) && b[n] >= ' ' {
+		return jsNone, false
+	}
+	rest := b[n:min(len(b), n+jsKeyBytes)]
+	for _, c := range rest {
+		switch {
+		case c == '"':
+			return jsNone, false
+		case c < ' ':
+			return jsDamaged, false
+		}
+	}
+	if len(rest) < jsKeyBytes && !eof {
+		return jsNone, true
+	}
+	return jsDamaged, false
 }
 
 // seek uses the input up to the next report, and says what is there.
@@ -432,6 +474,7 @@ func jsReport(r io.Reader, o Options) (*jsResults, int64, error) {
 func jsFile(d *json.Decoder, res *jsResults, jest bool) error {
 	var name, status, message string
 	var tests []jsTest
+	listed := false // the entry has assertionResults
 	count, failed, kept := 0, 0, 0
 	extra := map[string]int{} // statuses of the tests past the bound
 	err := jsObject(d, func(key string) error {
@@ -443,6 +486,7 @@ func jsFile(d *json.Decoder, res *jsResults, jest bool) error {
 		case "message":
 			return d.Decode(&message)
 		case "assertionResults":
+			listed = true
 			return jsArray(d, func() error {
 				var a jsAssertion
 				if err := d.Decode(&a); err != nil {
@@ -470,6 +514,9 @@ func jsFile(d *json.Decoder, res *jsResults, jest bool) error {
 	})
 	if err != nil {
 		return err
+	}
+	if !listed {
+		return errors.New("reader: a file of the report has no tests listed")
 	}
 	pkg := jsRel(res.o.Root, name)
 	// The file failed and no test of it says so.
