@@ -14,8 +14,6 @@ import (
 	"testing/iotest"
 )
 
-var jsRunners = []string{"vitest2", "vitest3", "vitest4", "vitest5", "jest29", "jest30", "node18", "node20", "node22", "node24", "node25"}
-
 func jsRecorded(t testing.TB, runner, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile("testdata/jstest-" + runner + "-" + name + ".txt")
@@ -131,7 +129,7 @@ var jsWanted = map[string]map[string]jsWant{
 
 func TestJSTestRecorded(t *testing.T) {
 	for name, byRunner := range jsWanted {
-		for _, runner := range jsRunners {
+		for _, runner := range strings.Fields(jsRecordings[name]) {
 			t.Run(runner+"/"+name, func(t *testing.T) {
 				want, ok := byRunner[runner]
 				if !ok {
@@ -168,13 +166,24 @@ func TestJSTestEveryRecordingIsWanted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != len(jsRunners)*len(jsWanted) {
-		t.Fatalf("%d recordings for %d runners and %d cases", len(files), len(jsRunners), len(jsWanted))
+	var listed []string
+	for name, runners := range jsRecordings {
+		if jsWanted[name] == nil {
+			t.Errorf("nothing is wanted of %s", name)
+		}
+		for _, runner := range strings.Fields(runners) {
+			listed = append(listed, filepath.Join("testdata", "jstest-"+runner+"-"+name+".txt"))
+		}
+	}
+	slices.Sort(listed)
+	slices.Sort(files)
+	if !slices.Equal(files, listed) || len(jsRecordings) != len(jsWanted) {
+		t.Fatalf("recordings = %q, listed %q", files, listed)
 	}
 }
 
 func TestJSTestRan(t *testing.T) {
-	for _, runner := range jsRunners {
+	for _, runner := range strings.Fields(jsRecordings["mixed"]) {
 		t.Run(runner, func(t *testing.T) {
 			s := jsRead(t, jsRecorded(t, runner, "mixed"))
 			var got []string
@@ -250,8 +259,8 @@ func jsReportAt(t testing.TB, data []byte) (before, report []byte) {
 const fakeReport = `{"numTotalTestSuites":1,"success":true,"testResults":[{"assertionResults":[{"ancestorTitles":[],"title":"forged","status":"passed","failureMessages":[]}],"status":"passed","message":"","name":"/w/test/forged.test.js"}]}`
 
 func TestJSTestDamagedReports(t *testing.T) {
-	_, failing := jsReportAt(t, jsRecorded(t, "vitest3", "mixed"))
-	_, passing := jsReportAt(t, jsRecorded(t, "vitest3", "good"))
+	_, failing := jsReportAt(t, jsRecorded(t, "vitest2", "mixed"))
+	_, passing := jsReportAt(t, jsRecorded(t, "vitest2", "good"))
 	human := "PASS test/a.test.js\n  ✓ top\n\nTests: 1 passed\n"
 	cases := []struct {
 		name           string
@@ -298,8 +307,8 @@ func TestJSTestDamagedReports(t *testing.T) {
 // from stdout can be, never leaves a failing run reading as passed, and
 // never a forged report before it standing.
 func TestJSTestTextInsideTheReport(t *testing.T) {
-	_, failing := jsReportAt(t, jsRecorded(t, "vitest3", "mixed"))
-	_, passing := jsReportAt(t, jsRecorded(t, "vitest3", "good"))
+	_, failing := jsReportAt(t, jsRecorded(t, "vitest2", "mixed"))
+	_, passing := jsReportAt(t, jsRecorded(t, "vitest2", "good"))
 	for _, noise := range []string{"  ● Console\n", "\n", "npm warn something\n"} {
 		for i := 1; i < len(failing); i++ {
 			in := string(failing[:i]) + noise + string(failing[i:])
@@ -413,8 +422,11 @@ func TestJSTestNodeReportsNoTest(t *testing.T) {
 
 // Losing any one line of a failing node run leaves it failing.
 func TestJSTestNodeLineLost(t *testing.T) {
-	for _, runner := range []string{"node18", "node20", "node22", "node24", "node25"} {
-		for name := range jsWanted {
+	for name, runners := range jsRecordings {
+		for _, runner := range strings.Fields(runners) {
+			if !strings.HasPrefix(runner, "node") {
+				continue
+			}
 			lines := strings.SplitAfter(string(jsRecorded(t, runner, name)), "\n")
 			if jsRead(t, []byte(strings.Join(lines, ""))).Failed == 0 {
 				continue
@@ -522,13 +534,13 @@ func TestJSTestBounds(t *testing.T) {
 
 func TestJSTestReadError(t *testing.T) {
 	boom := errors.New("boom")
-	r := io.MultiReader(bytes.NewReader(jsRecorded(t, "jest30", "good")), iotest.ErrReader(boom))
+	r := io.MultiReader(bytes.NewReader(jsRecorded(t, "jest29", "good")), iotest.ErrReader(boom))
 	s, err := Read("js-test", r, Options{})
 	if !errors.Is(err, boom) || s.Passed != 1 {
 		t.Fatalf("summary = %+v, %v", s, err)
 	}
 	// One byte at a time reads the same.
-	for _, runner := range []string{"vitest5", "jest29", "node18"} {
+	for _, runner := range []string{"vitest2", "jest29", "node18"} {
 		data := jsRecorded(t, runner, "mixed")
 		s, err := Read("js-test", iotest.OneByteReader(bytes.NewReader(data)), Options{Root: "/w"})
 		if err != nil || fmt.Sprint(s) != fmt.Sprint(jsRead(t, data)) {
@@ -538,7 +550,7 @@ func TestJSTestReadError(t *testing.T) {
 }
 
 func FuzzJSTest(f *testing.F) {
-	for _, runner := range []string{"vitest2", "jest30", "node18", "node25"} {
+	for _, runner := range []string{"vitest2", "jest29", "node18", "node22"} {
 		for _, name := range []string{"good", "mixed", "killed"} {
 			f.Add(jsRecorded(f, runner, name))
 		}

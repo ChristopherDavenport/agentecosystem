@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -351,8 +352,28 @@ func jsSource(runner, body string) string {
 	return imports + strings.ReplaceAll(body, "IMPORT ", load)
 }
 
-// TestGenerateJS records the outputs of vitest, jest and node --test, with
-// the temporary directory written as /w. node is the one on PATH. vitest
+// jsRecordings lists, by case, the runners whose output is recorded. A
+// version that reads as one already listed, in that case, is left out: such
+// are vitest 3 to 5 where all four agree, and node 24 and 25.
+var jsRecordings = map[string]string{
+	"mixed":     "vitest2 jest29 jest30 node18 node20 node22",
+	"good":      "vitest2 jest29 node18 node20 node22",
+	"import":    "vitest2 vitest3 vitest4 jest29 jest30 node18 node20 node22 node24",
+	"beforeall": "vitest2 jest29 jest30 node18 node20 node22",
+	"topbefore": "vitest2 jest29 node18 node20 node22",
+	"afterall":  "vitest2 jest29 node18 node20 node22 node24",
+	"descthrow": "vitest2 jest29 node18 node20 node22 node24",
+	"exit0":     "vitest2 jest29 node18 node20 node22",
+	"only":      "vitest2 jest29 node18 node20 node22",
+	"allskip":   "vitest2 jest29 node18 node20 node22",
+	"unhandled": "vitest2 jest29 jest30 node18 node20 node22",
+	"nofiles":   "vitest2 vitest3 jest29 jest30 node18 node22",
+	"killed":    "vitest2 vitest3 vitest5 jest29 node18 node20 node22",
+}
+
+// TestGenerateJS records the outputs of vitest, jest and node --test that
+// jsRecordings lists, with the temporary directory written as /w. node is
+// the one on PATH. vitest
 // and jest are those installed in JSTEST_LAB/<runner><major>; nothing is
 // installed here, and a runner that is not there is left out.
 //
@@ -394,6 +415,9 @@ func TestGenerateJS(t *testing.T) {
 	for runner, installed := range runners {
 		kind := strings.TrimRight(runner, "0123456789")
 		for name, c := range jsCases {
+			if !slices.Contains(strings.Fields(jsRecordings[name]), runner) {
+				continue
+			}
 			target := filepath.Join("testdata", "jstest-"+runner+"-"+name+".txt")
 			if _, err := os.Stat(target); err == nil && os.Getenv("GENERATE_TESTDATA") != "all" {
 				continue // keep the recording; GENERATE_TESTDATA=all rewrites it
