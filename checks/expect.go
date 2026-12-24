@@ -20,21 +20,24 @@ import (
 )
 
 // An Expected is the tests a package is expected to report, found by
-// reading the person's test files as the tree had them. Both fields are
+// reading the person's test files as the tree had them. Its fields are
 // untrusted project text.
 type Expected struct {
-	// Package is the import path `go test -json` reports the package
-	// under: the module path of the go.mod joined with the directory. The
-	// external test package of a directory (package x_test) reports under
-	// the same path.
+	// Package is what the run's reader reports the tests under. For Go it
+	// is the import path `go test -json` reports the package under: the
+	// module path of the go.mod joined with the directory, which the
+	// external test package of a directory (package x_test) shares. For
+	// Rust it is one integration test binary, "<package>::<target>".
 	Package string `json:"package"`
-	// Tests are the top-level test functions (func TestXxx(*testing.T))
-	// of the package, sorted.
+	// Tests are the tests of it, sorted. For Go the top-level test
+	// functions (func TestXxx(*testing.T)); for Rust the test functions
+	// by their path in the file, "module::name".
 	Tests []string `json:"tests"`
-	// MaySkip are the tests, a sorted subset of Tests, whose own body
-	// (closures and t.Run subtests inside it included) calls a method
-	// named Skip, Skipf or SkipNow. Only these may be reported skipped
-	// without it being a finding: see Judge. The list is parallel to
+	// MaySkip are the tests, a sorted subset of Tests, that may be
+	// reported skipped without it being a finding: see Judge. For Go,
+	// those whose own body (closures and t.Run subtests inside it
+	// included) calls a method named Skip, Skipf or SkipNow. For Rust,
+	// those whose own attributes say ignore. The list is parallel to
 	// Tests, which keeps its shape.
 	MaySkip []string `json:"maySkip,omitempty"`
 }
@@ -371,7 +374,8 @@ func readBounded(fsys fs.FS, name string) ([]byte, error) {
 // accepted. A test the person wrote to skip through a helper is therefore
 // a visible false finding, by design: the helper cannot be told from
 // source that was changed, so such a test has to say Skip in its own body
-// to be trusted when it skips.
+// to be trusted when it skips. For Rust a test may be reported skipped
+// only if its own attributes say ignore.
 //
 // Only top-level tests are compared, as the reader lists only those. A
 // summary whose Ran was cut (Truncated) may name tests missing that did

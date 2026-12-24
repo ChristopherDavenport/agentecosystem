@@ -111,10 +111,8 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 	for _, eco := range want {
 		base := shipped[eco]
 		for _, dir := range found[eco] {
-			p := base
+			p := base.clone()
 			p.Dir = dir
-			p.Command = slices.Clone(base.Command)
-			p.Globs = slices.Clone(base.Globs)
 			if o := opts.Overrides[eco]; len(o) > 0 {
 				p.Command = slices.Clone(o)
 			}

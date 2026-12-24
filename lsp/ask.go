@@ -14,6 +14,11 @@ type asked struct {
 	s    *server
 	sess session
 	meta *Meta
+	// doubtful is set by a query's body when a warning of the server's
+	// bears on its answer: it holds nothing, or it is diagnostics.
+	doubtful bool
+	// again is set for the second try of a body that is run twice.
+	again bool
 }
 
 // ask runs one query against the pair that covers file. It finds the
@@ -38,11 +43,12 @@ func (m *Manager) ask(ctx context.Context, file string, fn func(ctx context.Cont
 			Pairs:   m.Status(),
 		}, nil
 	}
-	return m.askServer(ctx, s, name, fn)
+	return m.askServer(ctx, s, name, false, fn)
 }
 
-// askServer runs a query against one server. file may be empty.
-func (m *Manager) askServer(ctx context.Context, s *server, file string, fn func(ctx context.Context, q *asked) error) (Meta, error) {
+// askServer runs a query against one server. file may be empty. With
+// noWait a server that is loading is not waited for.
+func (m *Manager) askServer(ctx context.Context, s *server, file string, noWait bool, fn func(ctx context.Context, q *asked) error) (Meta, error) {
 	meta := Meta{}
 	finish := func() Meta {
 		st := s.status()
@@ -76,11 +82,13 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, fn func
 	if roomNote != "" {
 		meta.Message = roomNote + trail(note)
 	}
+	caution := ""
 	if err == nil {
-		err = fn(qctx, &asked{s: s, sess: sess, meta: &meta})
+		caution, err = s.consult(qctx, sess, &meta, noWait, fn)
 	}
 	if err == nil {
 		meta.Answered = true
+		meta.Message = beside(meta.Message, caution)
 		return finish(), nil
 	}
 	if r, ok := m.refusal(ctx, s, sess, qctx, err); ok {
@@ -89,9 +97,19 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, fn func
 		if roomNote != "" {
 			meta.Message = roomNote + ". " + r
 		}
+		meta.Message = beside(meta.Message, caution)
 		return finish(), nil
 	}
 	return Meta{}, err
+}
+
+// beside joins a further sentence to a message, either of which may be
+// empty.
+func beside(msg, more string) string {
+	if msg == "" {
+		return more
+	}
+	return msg + trail(more)
 }
 
 // refusal says, in words, why a query was not answered, when the cause

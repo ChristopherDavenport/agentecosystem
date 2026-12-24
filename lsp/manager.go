@@ -2,11 +2,11 @@ package lsp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"path"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -48,8 +48,10 @@ func NewManager(ws agentworkspace.Starter, pairs []Pair, opts Options) (*Manager
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	seen := map[[2]string]bool{}
 	for _, p := range pairs {
-		p.Command = slices.Clone(p.Command)
-		p.Globs = slices.Clone(p.Globs)
+		p = p.clone()
+		if len(p.InitializationOptions) > 0 && !json.Valid(p.InitializationOptions) {
+			return nil, fmt.Errorf("lsp: the %s pair's initialization options are not JSON", p.Ecosystem)
+		}
 		if len(p.Command) == 0 {
 			return nil, fmt.Errorf("lsp: the %s pair has no command", p.Ecosystem)
 		}
@@ -79,10 +81,7 @@ func NewManager(ws agentworkspace.Starter, pairs []Pair, opts Options) (*Manager
 func (m *Manager) Pairs() []Pair {
 	out := make([]Pair, 0, len(m.servers))
 	for _, s := range m.servers {
-		p := s.pair
-		p.Command = slices.Clone(p.Command)
-		p.Globs = slices.Clone(p.Globs)
-		out = append(out, p)
+		out = append(out, s.pair.clone())
 	}
 	return out
 }

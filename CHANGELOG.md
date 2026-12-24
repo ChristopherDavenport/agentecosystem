@@ -5,6 +5,68 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- `reader`: `cargo-test` reads what `cargo test --message-format
+  json-render-diagnostics` prints (and plain `cargo test`, with poorer
+  package names) into counts, failures and `Summary.Ran`. A binary that ends
+  before it reports its result, as when a test calls
+  `std::process::exit(0)`, is a failure even where cargo exits 0; so are a
+  package that does not compile and a failed binary with its own harness.
+  Where a container carries stdout and stderr apart and a line of cargo's
+  lands inside one of a test binary's, the line is put together again. A
+  header of cargo's that is itself cut in two is not, and a good run can then
+  be judged failed; a container that merges the two streams has neither.
+- `checks`: a Rust project's `Expect` lists the tests its packages' `tests`
+  directories declare, so `Judge` finds one that did not run. What is not
+  sure to run (an attribute that is not known, a `[[test]]` target, a module
+  in another file) is left out and noted. Unit tests in source files are not
+  expected, since they cannot be restored; a project with no others has the
+  guard off, and says so in `ExpectNotes`.
+- `lsp.Pair` gains `AwaitQuiescent` (a query waits, within its bound, until
+  the server says through `experimental/serverStatus` that it has loaded the
+  project, and is unanswered when it has not; diagnostics are pulled where
+  the server offers that) and `InitializationOptions`.
+
+### Changed
+
+- `checks`: the Rust `test` check runs `cargo test --workspace`, where a
+  root that is itself a package had only its own tests run, and is judged by
+  the `cargo-test` reader, not by the exit status alone. `.cargo/config.toml`,
+  `.cargo/config`, `rust-toolchain.toml` and `rust-toolchain`, in the project
+  and the directories above it, and a `Cargo.toml` and `Cargo.lock` above it,
+  are removed for the run when the person's tree has none, and are manifests
+  when it has. `target` is always removed for the run, since cargo can take
+  an old test binary in it for up to date, and the check always builds in the
+  project's own `target`, whatever a config's `target-dir` says. Every `Cargo.toml` of the project
+  is a manifest, and so is the `build.rs` beside it, there or not: a build
+  script can rewrite the tests before they are compiled, which is shown and
+  not prevented. The check is `Tested`.
+- `lsp`: the Rust pair works with the real rust-analyzer. Before, a query
+  made while it was loading was answered empty as if that were true, and a
+  type error was a settled empty list. The pair turns `checkOnSave` off, so
+  its diagnostics are rust-analyzer's own and the compiler's come from the
+  check, and searches workspace symbols of every kind. What rust-analyzer
+  says of its health is in the answer's `Message`: an error on every answer,
+  a warning on diagnostics and on answers that hold nothing.
+- `lsp`: a search of every server's symbols, and diagnostics with no file,
+  no longer wait for a server that is loading once another has answered; the
+  message names it.
+
+### Fixed
+
+- `checks`: in a location that holds several repositories, the Go checks
+  named `go.work` at the location, outside every repository, and a maker
+  refused the whole plan. Nothing above a project's repository is named now,
+  and `go.work` is looked for in each directory from the project up to the
+  repository's top, as go does; one the person's tree has is a manifest.
+- `checks`: a symbolic link called `vendor` is removed for a Go run too when
+  the person's tree has no `vendor`.
+- `lsp`: `Diagnostics` with no file is `Settled` only when every running
+  server answered.
+
 ## v0.0.5 - 2026-12-24
 
 ### Changed

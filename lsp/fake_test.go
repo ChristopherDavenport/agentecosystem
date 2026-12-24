@@ -116,6 +116,12 @@ func (f *fakeServer) log(msg string) {
 	_ = f.conn.Notify(context.Background(), "window/logMessage", map[string]any{"type": 3, "message": msg})
 }
 
+// status sends an experimental/serverStatus notification, as
+// rust-analyzer does.
+func (f *fakeServer) status(quiescent bool, health, message string) {
+	_ = f.conn.Notify(context.Background(), "experimental/serverStatus", map[string]any{"health": health, "quiescent": quiescent, "message": message})
+}
+
 // die ends the server's output, as a crash does.
 func (f *fakeServer) die() {
 	f.srvW.Close()

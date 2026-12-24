@@ -1,0 +1,17 @@
+   Compiling p-a v0.1.0 (/w/a)
+   Compiling p-b v0.1.0 (/w/b)
+{"reason":"compiler-artifact","package_id":"path+file:///w/b#p-b@0.1.0","manifest_path":"/w/b/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"p_b","src_path":"/w/b/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":false},"features":[],"filenames":["/w/target/debug/deps/libp_b-97f944dcab830796.rlib","/w/target/debug/deps/libp_b-97f944dcab830796.rmeta"],"executable":null,"fresh":false}
+error[E0308]: mismatched types
+ --> a/src/lib.rs:2:5
+  |
+1 | pub fn f() -> i32 {
+  |               --- expected `i32` because of return type
+2 |     "text"
+  |     ^^^^^^ expected `i32`, found `&str`
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `p-a` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `p-a` (lib test) due to 1 previous error
+{"reason":"compiler-artifact","package_id":"path+file:///w/b#p-b@0.1.0","manifest_path":"/w/b/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"p_b","src_path":"/w/b/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/w/target/debug/deps/p_b-8a80efdef4713d42"],"executable":"/w/target/debug/deps/p_b-8a80efdef4713d42","fresh":false}
+{"reason":"build-finished","success":false}

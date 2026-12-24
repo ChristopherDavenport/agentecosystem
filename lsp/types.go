@@ -20,7 +20,9 @@ package lsp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -58,6 +60,27 @@ type Pair struct {
 	Globs []string `json:"globs"`
 	// LanguageID is the languageId sent in didOpen, such as "go".
 	LanguageID string `json:"languageId"`
+	// AwaitQuiescent says that the server answers initialize before it
+	// has loaded the project, and says through experimental/serverStatus
+	// when it has. A query waits for that, within its own bound, and is
+	// unanswered when the bound passes first. A server that never says so
+	// is never taken to be loaded. The health it reports with that is said
+	// in an answer's Message: an error on every answer, a warning on
+	// diagnostics and on answers that hold nothing. When the server offers
+	// pull diagnostics, Diagnostics asks for them: such a server publishes
+	// only what changed, so no publish need follow an edit.
+	AwaitQuiescent bool `json:"awaitQuiescent,omitempty"`
+	// InitializationOptions, when not empty, is sent as initialize's
+	// initializationOptions. It must be JSON.
+	InitializationOptions json.RawMessage `json:"initializationOptions,omitempty"`
+}
+
+// clone returns a pair that shares no slice with p.
+func (p Pair) clone() Pair {
+	p.Command = slices.Clone(p.Command)
+	p.Globs = slices.Clone(p.Globs)
+	p.InitializationOptions = slices.Clone(p.InitializationOptions)
+	return p
 }
 
 // A PairStatus is one pair's state, as Status lists it.
@@ -132,9 +155,12 @@ type Options struct {
 	MaxDiagnosticsPerFile int
 	// MaxDiagnostics bounds the diagnostics listed in all. Default 500.
 	MaxDiagnostics int
+	// MaxUnsettled bounds the files listed as unsettled. Default 50.
+	MaxUnsettled int
 	// MaxFilesKept is the most files whose diagnostics the client keeps
 	// for one server. A publish for a new file past it is dropped and
-	// counted. Default 2000.
+	// counted. It is also the most files one call of Diagnostics with no
+	// file asks a server that is pulled from. Default 2000.
 	MaxFilesKept int
 	// MaxItemsKept is the most diagnostics kept for one file, errors
 	// first. The rest are dropped and counted. Default 200.
@@ -183,6 +209,7 @@ func (o Options) withDefaults() Options {
 	num(&o.MaxHoverBytes, 4096)
 	num(&o.MaxDiagnosticsPerFile, 50)
 	num(&o.MaxDiagnostics, 500)
+	num(&o.MaxUnsettled, 50)
 	num(&o.MaxFailureBytes, 2048)
 	num(&o.MaxFilesKept, 2000)
 	num(&o.MaxItemsKept, 200)

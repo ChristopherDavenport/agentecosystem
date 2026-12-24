@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // A Position names a place in a file: a line and either a column or a
@@ -275,6 +276,7 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 			return fmt.Errorf("lsp: reading the locations: %w", err)
 		}
 		f := &files{s: q.s}
+		res.Locations = []Location{}
 		for i, l := range locs {
 			if len(res.Locations) >= q.s.m.opts.MaxLocations {
 				q.meta.Truncated = true
@@ -283,9 +285,13 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 			}
 			res.Locations = append(res.Locations, f.location(l.URI, *l.Range))
 		}
+		q.doubtful = len(res.Locations) == 0
 		return nil
 	})
 	res.Meta = meta
+	if !meta.Answered {
+		res.Locations = []Location{} // an earlier try's answer is not one
+	}
 	return res, err
 }
 
@@ -331,9 +337,13 @@ func (m *Manager) Hover(ctx context.Context, p Position) (HoverResult, error) {
 		if cut {
 			q.meta.Truncated = true
 		}
+		q.doubtful = res.Text == ""
 		return nil
 	})
 	res.Meta = meta
+	if !meta.Answered {
+		res.Text = ""
+	}
 	return res, err
 }
 
@@ -434,13 +444,18 @@ func (m *Manager) Symbols(ctx context.Context, file string) (SymbolsResult, erro
 			}
 			return true
 		}
+		res.Symbols = []Symbol{}
 		walk(raw, "")
 		if q.meta.Truncated {
 			q.meta.More = countSymbols(raw) - len(res.Symbols)
 		}
+		q.doubtful = len(res.Symbols) == 0
 		return nil
 	})
 	res.Meta = meta
+	if !meta.Answered {
+		res.Symbols = []Symbol{}
+	}
 	return res, err
 }
 
@@ -473,50 +488,100 @@ func (f *files) symbol(uri string, r rawSymbol) Symbol {
 // and a nil error; see Meta.
 func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsResult, error) {
 	res := SymbolsResult{Symbols: []Symbol{}}
-	meta, err := m.acrossReady(ctx, func(s *server) (Meta, error) {
-		part, err := m.askServer(ctx, s, "", func(ctx context.Context, q *asked) error {
+	found := make([][]Symbol, len(m.servers)) // each server's, by its place
+	meta, err := m.acrossReady(ctx, func(i int, s *server, noWait bool) (Meta, error) {
+		part, err := m.askServer(ctx, s, "", noWait, func(ctx context.Context, q *asked) error {
 			var raw []rawSymbol
 			if err := q.sess.conn.Call(ctx, "workspace/symbol", map[string]any{"query": query}, &raw); err != nil {
 				return err
 			}
 			f := &files{s: q.s}
-			for i, r := range raw {
-				if len(res.Symbols) >= q.s.m.opts.MaxLocations {
+			found[i] = nil
+			for j, r := range raw {
+				if len(found[i]) >= q.s.m.opts.MaxLocations {
 					q.meta.Truncated = true
-					q.meta.More = len(raw) - i
+					q.meta.More = len(raw) - j
 					break
 				}
-				res.Symbols = append(res.Symbols, f.symbol("", r))
+				found[i] = append(found[i], f.symbol("", r))
 			}
+			q.doubtful = len(found[i]) == 0
 			return nil
 		})
+		if !part.Answered {
+			found[i] = nil
+		}
 		return part, err
 	})
+	if err == nil {
+		for _, symbols := range found {
+			if over := len(res.Symbols) + len(symbols) - m.opts.MaxLocations; over > 0 {
+				symbols = symbols[:len(symbols)-over]
+				meta.Truncated = true
+				meta.More += over
+			}
+			res.Symbols = append(res.Symbols, symbols...)
+		}
+	}
 	res.Meta = meta
 	return res, err
 }
 
-// acrossReady runs one query on every ready server and merges the Metas.
-func (m *Manager) acrossReady(ctx context.Context, ask func(s *server) (Meta, error)) (Meta, error) {
+// acrossReady runs one query on every ready server and merges the Metas in
+// the servers' order. ask is given the server's place in m.servers, and
+// noWait for one that is not to be waited for; calls for different places
+// may run at the same time.
+//
+// A server that is loading does not hold up what the others say. Those
+// that are not loading are asked first; when one of them answered, a
+// loading one is asked without waiting and so says that it is loading.
+// With no answer to hand over, the loading ones are waited for side by
+// side, so that each has the one query bound and not one after another.
+func (m *Manager) acrossReady(ctx context.Context, ask func(i int, s *server, noWait bool) (Meta, error)) (Meta, error) {
 	if m.isClosed() {
 		return Meta{}, ErrClosed
 	}
-	var ready []*server
-	for _, s := range m.servers {
-		if s.status().State == StateReady {
-			ready = append(ready, s)
+	var loaded, loading []int
+	for i, s := range m.servers {
+		switch {
+		case s.status().State != StateReady:
+		case s.isLoading():
+			loading = append(loading, i)
+		default:
+			loaded = append(loaded, i)
 		}
 	}
 	out := Meta{Pairs: m.Status()}
-	if len(ready) == 0 {
+	if len(loaded)+len(loading) == 0 {
 		out.Message = fmt.Sprintf("no language server is running; ask about a file to start the one that covers it, or start one with %s", m.opts.StartHint)
 		return out, nil
 	}
+	parts := make([]Meta, len(m.servers))
+	errs := make([]error, len(m.servers))
+	answered := false
+	for _, i := range loaded {
+		if parts[i], errs[i] = ask(i, m.servers[i], false); errs[i] != nil {
+			return Meta{}, errs[i]
+		}
+		answered = answered || parts[i].Answered
+	}
+	var wg sync.WaitGroup
+	for _, i := range loading {
+		if answered {
+			parts[i], errs[i] = ask(i, m.servers[i], true)
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			parts[i], errs[i] = ask(i, m.servers[i], false)
+		}()
+	}
+	wg.Wait()
 	var msgs []string
-	for _, s := range ready {
-		part, err := ask(s)
-		if err != nil {
-			return Meta{}, err
+	for i, part := range parts { // the zero Meta of a server not asked adds nothing
+		if errs[i] != nil {
+			return Meta{}, errs[i]
 		}
 		out.Answered = out.Answered || part.Answered
 		out.Behind = out.Behind || part.Behind
@@ -552,6 +617,7 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			return err
 		}
 		var edit *rawWorkspaceEdit
+		q.doubtful = true // until there are edits: a refusal is doubted too
 		if err := q.sess.conn.Call(ctx, "textDocument/rename", map[string]any{
 			"textDocument": map[string]any{"uri": fileURI(q.s.absPath(p.File))},
 			"position":     pos,
@@ -562,6 +628,7 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 		if edit == nil {
 			return &notAnswered{state: StateReady, msg: "the server cannot rename the symbol at that position"}
 		}
+		res.Files, res.Unsupported = []FileEdits{}, nil
 		opts := q.s.m.opts
 		f := &files{s: q.s}
 		named := func(uri string) string {
@@ -666,9 +733,13 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 				res.Files = append(res.Files, fe)
 			}
 		}
+		q.doubtful = len(res.Files) == 0 && len(res.Unsupported) == 0
 		return nil
 	})
 	res.Meta = meta
+	if !meta.Answered {
+		res.Files, res.Unsupported = []FileEdits{}, nil
+	}
 	return res, err
 }
 

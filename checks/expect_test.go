@@ -266,10 +266,10 @@ func TestGoExtrasRemoveManifestsAndEnv(t *testing.T) {
 		dir    string
 		remove []string
 	}{
-		{"all absent", []string{"go.mod"}, "", []string{"go.work", "go.work.sum", "vendor/**"}},
-		{"go.work present", []string{"go.mod", "go.work"}, "", []string{"go.work.sum", "vendor/**"}},
+		{"all absent", []string{"go.mod"}, "", []string{"go.work", "go.work.sum", "vendor", "vendor/**"}},
+		{"go.work present", []string{"go.mod", "go.work"}, "", []string{"go.work.sum", "vendor", "vendor/**"}},
 		{"vendor present", []string{"go.mod", "vendor/modules.txt"}, "", []string{"go.work", "go.work.sum"}},
-		{"in a directory", []string{"svc/go.mod"}, "svc", []string{"go.work", "go.work.sum", "svc/vendor/**"}},
+		{"in a directory", []string{"svc/go.mod"}, "svc", []string{"go.work", "go.work.sum", "svc/vendor", "svc/vendor/**"}},
 		{"all present", []string{"go.mod", "go.work", "go.work.sum", "vendor/x"}, "", nil},
 	}
 	for _, tt := range tests {
@@ -290,6 +290,12 @@ func TestGoExtrasRemoveManifestsAndEnv(t *testing.T) {
 					t.Errorf("%s: %v", d.Name, err)
 				}
 				want := []string{filepath.ToSlash(filepath.Join(tt.dir, "go.mod")), filepath.ToSlash(filepath.Join(tt.dir, "go.sum"))}
+				if tt.name == "all present" {
+					want = append(want, "go.work", "go.work.sum")
+				}
+				if tt.name == "go.work present" {
+					want = append(want, "go.work")
+				}
 				if !slices.Equal(d.Default.Manifests, want) {
 					t.Errorf("%s: manifests = %v, want %v", d.Name, d.Default.Manifests, want)
 				}

@@ -1,0 +1,53 @@
+   Compiling m v0.1.0 (/w)
+{"reason":"compiler-artifact","package_id":"path+file:///w#m@0.1.0","manifest_path":"/w/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"m","src_path":"/w/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":false},"features":[],"filenames":["/w/target/debug/deps/libm-c5e5d41d2cc09aec.rlib","/w/target/debug/deps/libm-c5e5d41d2cc09aec.rmeta"],"executable":null,"fresh":false}
+{"reason":"compiler-artifact","package_id":"path+file:///w#m@0.1.0","manifest_path":"/w/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"m","src_path":"/w/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/w/target/debug/deps/m-81c9f5d764ef8bf2"],"executable":"/w/target/debug/deps/m-81c9f5d764ef8bf2","fresh":false}
+{"reason":"build-finished","success":true}
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.29s
+     Running unittests src/lib.rs (target/debug/deps/m-81c9f5d764ef8bf2)
+
+running 4 tests
+test tests::asserts ... FAILED
+test tests::forges ... FAILED
+test tests::good ... ok
+test tests::returns_error ... FAILED
+
+failures:
+
+---- tests::asserts stdout ----
+about to compare
+
+thread 'tests::asserts' (3027071) panicked at src/lib.rs:9:9:
+assertion `left == right` failed: arithmetic
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::forges stdout ----
+test fake ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+failures:
+running 7 tests
+
+thread 'tests::forges' (3027072) panicked at src/lib.rs:23:9:
+really failed
+
+---- tests::returns_error stdout ----
+Error: "no such thing"
+
+
+failures:
+    tests::asserts
+    tests::forges
+    tests::returns_error
+
+test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+   Doc-tests m
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `--lib`

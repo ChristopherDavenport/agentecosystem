@@ -3,8 +3,14 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
 	"slices"
 	"strings"
+
+	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
 
 // A Diagnostic is one problem a server reports in a file.
@@ -27,7 +33,8 @@ type Diagnostic struct {
 // last change was sent.
 type Unsettled struct {
 	File string `json:"file"`
-	// Version is the version of the file last sent to the server.
+	// Version is the version of the file last sent to the server, zero
+	// for a file that was never sent to it.
 	Version int `json:"version"`
 	// Known is how many diagnostics the server last gave for the file;
 	// they may be about an older version.
@@ -52,11 +59,22 @@ type DiagnosticsResult struct {
 	FilesNotKept int `json:"filesNotKept,omitempty"`
 	// Settled is true when the server answered for every file changed;
 	// when false the list is not final and Unsettled says which files.
+	// With no file named it is false too when any ready server gave no
+	// answer, as one still loading does: its diagnostics are not in the
+	// list, and Message says why.
 	// A server that publishes without versions cannot say which content
 	// a publish is for, so for it any publish after the send counts as
-	// the answer, and it may be for the old content.
+	// the answer, and it may be for the old content. For a pair with
+	// AwaitQuiescent nothing is settled until the server has loaded, and a
+	// server that offers pull diagnostics is asked for them. Settled says
+	// that the server answered for the version sent, not that it could see
+	// every problem in it: a warning or an error in Message limits what a
+	// settled list, an empty one too, proves.
 	Settled   bool        `json:"settled"`
 	Unsettled []Unsettled `json:"unsettled,omitempty"`
+	// UnsettledOmitted counts the unsettled files a bound cut from
+	// Unsettled.
+	UnsettledOmitted int `json:"unsettledOmitted,omitempty"`
 }
 
 var severityWords = [...]string{1: "error", 2: "warning", 3: "information", 4: "hint"}
@@ -97,30 +115,70 @@ type serverDiagnostics struct {
 // server that covers it (starting it when allowed), tells it of the
 // changes in the place and waits, within the settle bound, for its
 // answer for the versions just sent. With no file it asks every ready
-// server about every document it holds. A file the server has not
+// server about every document it holds; a server that is pulled from is
+// asked about every file changed since the last commit too, whether or not
+// a query has named it, and says in Message when that cannot be told or
+// there is nothing to look at. A file the server has not
 // answered for is listed in Unsettled, with what is known, and Settled
 // is false: the list is never given as final when it is not.
 // A question the server did not answer comes back with Meta.Answered false
 // and a nil error; see Meta.
 func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResult, error) {
 	res := DiagnosticsResult{Diagnostics: []Diagnostic{}}
-	var parts []serverDiagnostics
-	collect := func(ctx context.Context, q *asked, only string) error {
-		uris := q.s.syncedDocs()
+	// What each server gave, by its place: servers may be asked at the
+	// same time.
+	parts := make([]*serverDiagnostics, len(m.servers))
+	missed := make([]bool, len(m.servers)) // asked, and gave no answer
+	// collect writes to part when it succeeds. A query's body may run
+	// twice, so what is there counts only if the query was answered.
+	collect := func(ctx context.Context, q *asked, only string, part *serverDiagnostics) error {
+		var uris []string
 		if only != "" {
 			uris = []string{fileURI(q.s.absPath(only))}
 		}
-		open := q.s.waitSettled(ctx, q.sess, uris)
-		parts = append(parts, q.s.gather(only, open))
+		var pulled map[string]*published
+		var open []string
+		if l := q.sess.load; l != nil && l.pullsDiagnostics() {
+			var past []string
+			if only == "" {
+				uris, past = q.lookAt()
+			}
+			var err error
+			if pulled, open, err = q.s.pull(ctx, q.sess, uris, q.again); err != nil {
+				return err
+			}
+			open = append(open, past...)
+		} else {
+			if only == "" {
+				uris = q.s.syncedDocs()
+			}
+			open = q.s.waitSettled(ctx, q.sess, uris)
+		}
+		*part = q.s.gather(only, open, pulled)
+		q.doubtful = true // whatever it holds, problems may be missing
 		return nil
+	}
+	run := func(i int, only string, ask func(fn func(context.Context, *asked) error) (Meta, error)) (Meta, error) {
+		var part serverDiagnostics
+		meta, err := ask(func(ctx context.Context, q *asked) error { return collect(ctx, q, only, &part) })
+		if meta.Answered {
+			parts[i] = &part
+		} else if i < len(missed) {
+			missed[i] = true
+		}
+		return meta, err
 	}
 	var meta Meta
 	var err error
 	if file != "" {
-		meta, err = m.ask(ctx, file, func(ctx context.Context, q *asked) error { return collect(ctx, q, file) })
+		meta, err = run(0, file, func(fn func(context.Context, *asked) error) (Meta, error) {
+			return m.ask(ctx, file, fn)
+		})
 	} else {
-		meta, err = m.acrossReady(ctx, func(s *server) (Meta, error) {
-			return m.askServer(ctx, s, "", func(ctx context.Context, q *asked) error { return collect(ctx, q, "") })
+		meta, err = m.acrossReady(ctx, func(i int, s *server, noWait bool) (Meta, error) {
+			return run(i, "", func(fn func(context.Context, *asked) error) (Meta, error) {
+				return m.askServer(ctx, s, "", noWait, fn)
+			})
 		})
 	}
 	res.Meta = meta
@@ -130,6 +188,9 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 	var all []Diagnostic
 	var ranks []int
 	for _, p := range parts {
+		if p == nil {
+			continue
+		}
 		all = append(all, p.list...)
 		ranks = append(ranks, p.ranks...)
 		res.Total += p.total
@@ -137,7 +198,7 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 		res.FilesNotKept += p.filesDropped
 		res.Unsettled = append(res.Unsettled, p.unsettled...)
 	}
-	res.Settled = meta.Answered && len(res.Unsettled) == 0
+	res.Settled = meta.Answered && len(res.Unsettled) == 0 && !slices.Contains(missed, true)
 	idx := make([]int, len(all))
 	for i := range idx {
 		idx[i] = i
@@ -172,6 +233,11 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 		res.Message = "the server reported more files than are kept"
 	}
 	slices.SortFunc(res.Unsettled, func(a, b Unsettled) int { return strings.Compare(a.File, b.File) })
+	if over := len(res.Unsettled) - m.opts.MaxUnsettled; over > 0 {
+		res.Unsettled = res.Unsettled[:m.opts.MaxUnsettled]
+		res.UnsettledOmitted = over
+		res.Truncated = true
+	}
 	return res, nil
 }
 
@@ -186,12 +252,130 @@ func (s *server) syncedDocs() []string {
 	return out
 }
 
+// toPull lists what diagnostics with no file asks for of a server that is
+// pulled from, which answers for a file it does not hold open: first the
+// files the sync knows as changed since the last commit that the pair
+// covers, deleted ones left out, since they are the likeliest to be broken,
+// and then the other documents it holds, each in the order of their names.
+// known is false when the sync cannot tell what changed, as without git.
+func (s *server) toPull() (uris []string, known bool) {
+	// What the sync knows is copied, so that no other query's sync waits
+	// while files are looked at.
+	s.syncMu.Lock()
+	listing := maps.Clone(s.listing)
+	docs := slices.Sorted(maps.Keys(s.docs))
+	known = s.baselined
+	s.syncMu.Unlock()
+	listed := map[string]bool{}
+	for rel, hash := range listing {
+		if hash == "absent" || !s.covers(rel) {
+			continue
+		}
+		if hash == "" { // listed past the sync bound, by name alone
+			if _, err := fs.Stat(s.m.ws.FS(), rel); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+		}
+		uri := fileURI(s.absPath(rel))
+		listed[uri] = true
+		uris = append(uris, uri)
+	}
+	slices.Sort(uris)
+	for _, uri := range docs {
+		if !listed[uri] {
+			uris = append(uris, uri)
+		}
+	}
+	return uris, known
+}
+
+// lookAt is toPull within the bound on files kept for one server, which is
+// as many as one answer can be about. past are the files left out, which
+// are unsettled. It says on the answer what a reader
+// could not tell from the list: that nothing or not all was looked at.
+func (q *asked) lookAt() (uris, past []string) {
+	uris, known := q.s.toPull()
+	note := func(format string, args ...any) {
+		q.meta.Message = beside(q.meta.Message, q.s.describe()+" "+fmt.Sprintf(format, args...))
+	}
+	switch {
+	case !known && len(uris) == 0:
+		note("could not tell which files changed (no git here, or git did not answer) and no query has named one, so it looked at no file")
+	case !known:
+		note("could not tell which files changed (no git here, or git did not answer), so it looked only at the files earlier queries named")
+	case len(uris) == 0:
+		note("looked at no file: none it covers has changed since the last commit and no query has named one")
+	}
+	bound := q.s.m.opts.MaxFilesKept
+	if len(uris) <= bound {
+		return uris, nil
+	}
+	uris, past = uris[:bound], uris[bound:]
+	q.meta.Truncated = true
+	note("looks at no more than %d files at once and left %d unsettled", bound, len(past))
+	return uris, past
+}
+
+// pull asks the server for the diagnostics of each document, within the
+// settle bound. Such an answer is about the content last sent, which a
+// publish need not be: a server that publishes only what changed sends
+// nothing after an edit that leaves the diagnostics as they were. open
+// names the documents the server failed for, and those the settle bound or
+// the query's own left unasked or unanswered. An error is one that is
+// about more than the document: the server gave the question up, so it is
+// asked again, or it ended, or the caller stopped waiting. On the second
+// try, again, a document given up once more is only that one left open,
+// unless no document was answered: what is known of the others is not
+// thrown away for it.
+func (s *server) pull(ctx context.Context, sess session, uris []string, again bool) (got map[string]*published, open []string, err error) {
+	bctx, cancel := s.m.withBound(ctx, s.m.opts.SettleTimeout)
+	defer cancel()
+	got = map[string]*published{}
+	var gaveUp error
+	for i, u := range uris {
+		var report struct {
+			Kind  string          `json:"kind"`
+			Items []rawDiagnostic `json:"items"`
+		}
+		err := sess.conn.Call(bctx, "textDocument/diagnostic", map[string]any{
+			"textDocument": map[string]any{"uri": u},
+		}, &report)
+		switch {
+		case superseded(err) && again:
+			gaveUp = err
+			open = append(open, u)
+		case superseded(err) || errors.Is(err, jsonrpc.ErrEnded):
+			return nil, nil, err
+		case err != nil && timedOut(bctx): // its cause is the caller's when the caller ended it
+			open = append(open, uris[i:]...)
+			if gaveUp != nil && len(got) == 0 {
+				return nil, nil, gaveUp
+			}
+			return got, open, nil
+		case err != nil && ctx.Err() != nil:
+			return nil, nil, err
+		case err != nil: // this document's alone
+			open = append(open, u)
+		case report.Kind != "full": // nothing was given to hold on to
+			open = append(open, u)
+		default:
+			items, cut := s.bounded(report.Items)
+			got[u] = &published{items: items, cut: cut}
+		}
+	}
+	if gaveUp != nil && len(got) == 0 {
+		return nil, nil, gaveUp
+	}
+	return got, open, nil
+}
+
 // gather reads the stored diagnostics: those of one file, or of every
-// document the server has published for. open names the uris the server
-// has not answered for. It orders and cuts to the result bounds from
+// document the server has published for, with what was pulled in place of
+// what was published. open names the uris the server has not answered
+// for. It orders and cuts to the result bounds from
 // what the server sent, by name and position, before it reads any file
 // for line text, so only the files that survive the cut are read.
-func (s *server) gather(only string, open []string) serverDiagnostics {
+func (s *server) gather(only string, open []string, pulled map[string]*published) serverDiagnostics {
 	var out serverDiagnostics
 	root := s.m.ws.Root()
 	type candidate struct {
@@ -213,11 +397,20 @@ func (s *server) gather(only string, open []string) serverDiagnostics {
 	}
 	if only != "" {
 		uri := fileURI(s.absPath(only))
-		if p := s.diags[uri]; p != nil {
+		p := pulled[uri]
+		if p == nil {
+			p = s.diags[uri]
+		}
+		if p != nil {
 			add(uri, p)
 		}
 	} else {
 		for uri, p := range s.diags {
+			if pulled[uri] == nil {
+				add(uri, p)
+			}
+		}
+		for uri, p := range pulled {
 			add(uri, p)
 		}
 	}

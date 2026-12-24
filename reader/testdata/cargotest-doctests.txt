@@ -1,0 +1,45 @@
+   Compiling m v0.1.0 (/w)
+{"reason":"compiler-artifact","package_id":"path+file:///w#m@0.1.0","manifest_path":"/w/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"m","src_path":"/w/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":false},"features":[],"filenames":["/w/target/debug/deps/libm-c5e5d41d2cc09aec.rlib","/w/target/debug/deps/libm-c5e5d41d2cc09aec.rmeta"],"executable":null,"fresh":false}
+{"reason":"compiler-artifact","package_id":"path+file:///w#m@0.1.0","manifest_path":"/w/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"m","src_path":"/w/src/lib.rs","edition":"2021","doc":true,"doctest":true,"test":true},"profile":{"opt_level":"0","debuginfo":2,"debug_assertions":true,"overflow_checks":true,"test":true},"features":[],"filenames":["/w/target/debug/deps/m-81c9f5d764ef8bf2"],"executable":"/w/target/debug/deps/m-81c9f5d764ef8bf2","fresh":false}
+{"reason":"build-finished","success":true}
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s
+     Running unittests src/lib.rs (target/debug/deps/m-81c9f5d764ef8bf2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests m
+
+running 4 tests
+test src/lib.rs - add (line 9) ... ignored
+test src/lib.rs - add (line 5) ... ok
+test src/lib.rs - other (line 18) ... FAILED
+test src/lib.rs - other (line 23) - compile fail ... ok
+
+failures:
+
+---- src/lib.rs - other (line 18) stdout ----
+Test executable failed (exit status: 101).
+
+stdout:
+doc output
+
+stderr:
+
+thread 'main' (3025796) panicked at src/lib.rs:6:1:
+assertion `left == right` failed
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+
+failures:
+    src/lib.rs - other (line 18)
+
+test result: FAILED. 2 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+error: doctest failed, to rerun pass `--doc`
+error: 1 target failed:
+    `--doc`

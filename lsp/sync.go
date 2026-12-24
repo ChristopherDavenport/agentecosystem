@@ -86,6 +86,16 @@ func keepFirst(items []rawDiagnostic, n int) ([]rawDiagnostic, int) {
 	return kept[:n], len(items) - n
 }
 
+// bounded cuts one document's diagnostics, as they arrive, to the bounds
+// on what is kept, and says how many it dropped.
+func (s *server) bounded(items []rawDiagnostic) ([]rawDiagnostic, int) {
+	items, cut := keepFirst(items, s.m.opts.MaxItemsKept)
+	for i := range items {
+		items[i] = clipDiagnostic(items[i])
+	}
+	return items, cut
+}
+
 // notification handles what the server sends without being asked.
 func (s *server) notification(method string, params json.RawMessage) {
 	switch method {
@@ -105,10 +115,7 @@ func (s *server) notification(method string, params json.RawMessage) {
 		if _, outside := placeFile(s.root, abs); outside {
 			return // only files under the pair's root are kept
 		}
-		items, cut := keepFirst(p.Diagnostics, s.m.opts.MaxItemsKept)
-		for i := range items {
-			items[i] = clipDiagnostic(items[i])
-		}
+		items, cut := s.bounded(p.Diagnostics)
 		s.dmu.Lock()
 		s.pubSeq++
 		_, wantedURI := s.want[p.URI]

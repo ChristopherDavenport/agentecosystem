@@ -95,9 +95,9 @@ type Summary struct {
 	Failures []Failure `json:"failures,omitempty"`
 	// Ran lists how each top-level test (no subtests) ended, for a
 	// caller that holds a run to a list of expected tests. Only the
-	// go-test-json reader fills it. A test the run never reported is not
-	// in it, which is what such a caller looks for. At most MaxRan; when
-	// more were reported Truncated is set.
+	// go-test-json and cargo-test readers fill it. A test the run never
+	// reported is not in it, which is what such a caller looks for. At
+	// most MaxRan; when more were reported Truncated is set.
 	Ran []Result `json:"ran,omitempty"`
 	// Truncated is true when a bound cut something: the input, the
 	// failures kept, the tests tracked.
@@ -110,6 +110,7 @@ type Summary struct {
 type readFunc func(r io.Reader, o Options) (Summary, error)
 
 var readers = map[string]readFunc{
+	"cargo-test":   readCargoTest,
 	"exit":         readExit,
 	"go-test-json": readGoTestJSON,
 	"tap":          readTAP,

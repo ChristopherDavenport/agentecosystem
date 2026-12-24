@@ -145,8 +145,11 @@ func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report,
 	out := make([]Derived, 0, len(items))
 	for _, it := range items {
 		def, notes := moveTo(it.def, it.dir)
-		if it.eco == "go" {
+		switch it.eco {
+		case "go":
 			notes = append(notes, goExtras(fsys, it.dir, it.def.Kind, &def)...)
+		case "rust":
+			notes = append(notes, rustExtras(fsys, it.dir, it.def.Kind, &def)...)
 		}
 		out = append(out, Derived{
 			Name:      uniqueName(it.eco, it.def.Kind, it.dir, used),
@@ -254,26 +257,83 @@ func mapStrings(in []string, f func(string) string) []string {
 	return out
 }
 
+// repoTop is the outermost repository a project directory is in: the
+// top-most directory from the tree's root down to dir that holds an entry
+// named .git. found is false when none is seen on the way, as in a tree
+// without git or one that does not show it.
+//
+// A tool reads files in every directory above a project, and a check may
+// name none above this one: a place that holds several repositories refuses
+// a whole plan whose literal or dir/** pattern lies in none of them, and what
+// is in no repository is not carried into a run.
+func repoTop(fsys fs.FS, dir string) (top string, found bool) {
+	rest := dir
+	for {
+		if _, err := fs.Stat(fsys, path.Join(top, ".git")); err == nil {
+			return top, true
+		}
+		if rest == "" {
+			return "", false
+		}
+		var next string
+		next, rest, _ = strings.Cut(rest, "/")
+		top = path.Join(top, next)
+	}
+}
+
+// upTo are dir and each directory above it, up to top.
+func upTo(dir, top string) []string {
+	out := []string{dir}
+	for dir != top && dir != "" {
+		if dir = path.Dir(dir); dir == "." {
+			dir = ""
+		}
+		out = append(out, dir)
+	}
+	return out
+}
+
 // goExtras adds to a Go check what depends on the tree: the files that
 // must stay absent when the person's tree has none (a go.work or a vendor
 // directory the model adds can change which code the tests build
 // against), and, for the test check, the tests the person's files
-// declare.
+// declare. Go looks for go.work in every parent, so it is each directory up
+// to the repository's top, or the tree's root alone where no repository is
+// seen; one the tree has is a manifest.
 func goExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 	absent := func(name string) bool {
 		_, err := fs.Stat(fsys, name)
 		return errors.Is(err, fs.ErrNotExist)
 	}
-	for _, f := range []string{"go.work", "go.work.sum"} {
-		if absent(f) {
-			d.Plan.Remove = append(d.Plan.Remove, f)
+
+	levels := []string{""}
+	if top, found := repoTop(fsys, dir); found {
+		levels = upTo(dir, top)
+	}
+	for _, up := range levels {
+		refused := false
+		for _, f := range []string{"go.work", "go.work.sum"} {
+			name := path.Join(up, f)
+			switch _, err := agentworkspace.ParseRestore(name); {
+			case !absent(name):
+				d.Manifests = append(d.Manifests, name)
+			case err == nil:
+				d.Plan.Remove = append(d.Plan.Remove, name)
+			default:
+				refused = true
+			}
+		}
+		if refused {
+			notes = append(notes, fmt.Sprintf("a go.work cannot be kept out of %s: the pattern grammar refuses its name", up))
 		}
 	}
 	vendor := path.Join(dir, "vendor")
 	if absent(vendor) {
+		// The bare name too: a symbolic link called vendor is what the tree
+		// holds, not the files read through it.
 		pat := vendor + "/**"
 		if _, err := agentworkspace.ParseRestore(pat); err == nil {
-			d.Plan.Remove = append(d.Plan.Remove, pat)
+			d.Plan.Remove = append(d.Plan.Remove, vendor, pat)
 		} else {
 			notes = append(notes, fmt.Sprintf("a vendor directory cannot be kept out of %s: the pattern grammar refuses its name", dir))
 		}
@@ -282,4 +342,129 @@ func goExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 		d.Expect, d.ExpectNotes = expectedTests(fsys, dir)
 	}
 	return notes
+}
+
+// rustExtras adds to a Rust check what depends on the tree.
+//
+// What the person's tree has not must stay absent, and what it has is a
+// manifest, so that a change to it is shown:
+//
+//   - .cargo/config.toml (or config), which cargo reads, and
+//     rust-toolchain.toml (or rust-toolchain), which rustup reads, in the
+//     project's directory and in each one above it: a runner that runs
+//     nothing, a toolchain that is a path. Above is up to the repository's
+//     top (repoTop), or the tree's root where none is seen. A pattern
+//     matches what the tree holds, which for a symbolic link called .cargo is the link and not
+//     the files read through it, so .cargo is kept out too where it is no
+//     link already. A literal matches no directory, only such a link.
+//   - Cargo.toml and Cargo.lock above the project: a workspace there, with
+//     its profiles and patches, changes the build.
+//
+// The project's target directory is always removed, whether or not the tree
+// derived from has one: that is a working tree, where an ignored target
+// usually is. A run holds only what git does not ignore, so all that is lost
+// is a project that keeps source in a directory cargo writes to. Cargo
+// tells by time whether a binary is up to date, so one built before the
+// person's tests were laid back can be run in place of them.
+//
+// Every Cargo.toml found in the project is a manifest, since it says what
+// is built and tested, and so is the build.rs beside it, there or not. A
+// build script can rewrite the person's tests before they are compiled:
+// that is not prevented here, only shown.
+func rustExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
+	shown := map[string]bool{}
+	for _, m := range d.Manifests {
+		shown[m] = true
+	}
+	show := func(names ...string) {
+		for _, n := range names {
+			if !shown[n] {
+				shown[n] = true
+				d.Manifests = append(d.Manifests, n)
+			}
+		}
+	}
+	var refused []string
+	keepOut := func(at string, patterns ...string) {
+		for _, p := range patterns {
+			if _, err := agentworkspace.ParseRestore(p); err == nil {
+				d.Plan.Remove = append(d.Plan.Remove, p)
+			} else if !slices.Contains(refused, at) {
+				refused = append(refused, at)
+			}
+		}
+	}
+	settle := func(at, name string) {
+		switch _, err := fs.Stat(fsys, name); {
+		case err == nil:
+			show(name)
+		case errors.Is(err, fs.ErrNotExist):
+			keepOut(at, name)
+		}
+	}
+
+	top, _ := repoTop(fsys, dir) // "" where none is seen
+	for _, up := range upTo(dir, top) {
+		cargo := path.Join(up, ".cargo")
+		if e, known := treeEntry(fsys, up, ".cargo"); known && (e == nil || e.IsDir()) {
+			keepOut(up, cargo)
+		} else if known {
+			show(cargo)
+		}
+		for _, f := range []string{".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"} {
+			settle(up, path.Join(up, f))
+		}
+		if up != dir {
+			settle(up, path.Join(up, "Cargo.toml"))
+			settle(up, path.Join(up, "Cargo.lock"))
+		}
+	}
+
+	target := path.Join(dir, "target")
+	keepOut(dir, target, target+"/**")
+	for _, at := range refused {
+		notes = append(notes, fmt.Sprintf("cargo and rustup settings and build output cannot be kept out of %s: the pattern grammar refuses its name", at))
+	}
+
+	found, cut := cargoDirs(fsys, dir)
+	for _, p := range found {
+		show(path.Join(p, "Cargo.toml"), path.Join(p, "build.rs"))
+	}
+	if cut {
+		notes = append(notes, fmt.Sprintf("the project was not searched to its end for Cargo.toml files (at most %d are kept), so a change to another one, or to its build.rs, is not shown", maxShownManifests))
+	}
+	if kind == "test" {
+		var more []string
+		d.Expect, more, d.ExpectNotes = rustExpectedTests(fsys, dir, found)
+		// A manifest can name a file above the repository.
+		for _, name := range more {
+			at := path.Dir(name)
+			if at == "." {
+				at = ""
+			}
+			if at == top || !slices.Contains(upTo(top, ""), at) {
+				show(name)
+			}
+		}
+	}
+	return notes
+}
+
+// treeEntry is what a directory of the tree holds under a name, a symbolic
+// link not followed: nil when it holds nothing of the name. known is false
+// when the directory cannot be read through, and nothing can be said.
+func treeEntry(fsys fs.FS, dir, name string) (entry fs.DirEntry, known bool) {
+	if dir == "" {
+		dir = "."
+	}
+	list, cut, err := walk.ReadEntries(fsys, dir, maxScanEntries)
+	if err != nil {
+		return nil, false
+	}
+	for _, e := range list {
+		if e.Name() == name {
+			return e, true
+		}
+	}
+	return nil, !cut
 }

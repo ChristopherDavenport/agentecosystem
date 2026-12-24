@@ -22,7 +22,8 @@ is planned.
   switch changed; files git ignores stay unseen. A
   diagnostics answer says which files the server has not answered for.
   `lsp.Shipped()` has the default pairs for Go, Rust, TypeScript and
-  Python; only gopls has been run.
+  Python; only gopls and rust-analyzer have been run. See
+  [Rust](#rust) for what rust-analyzer needs offline.
 - `lsp.Discover`: finds the pairs a place has from its marker files
   (`go.mod`, `Cargo.toml`, `tsconfig.json`/`package.json`,
   `pyproject.toml`/`setup.py`/`requirements.txt`), bounded, and says what
@@ -30,8 +31,8 @@ is planned.
 - `checks`: the checks an ecosystem gets with no configuration. `Shipped`
   has, for Go, a `test` check (build the tests at the pin, run
   `go test -json`, lay the person's `*_test.go` and `testdata` back) and
-  a `vet` check, and the usual test commands for Rust, TypeScript and
-  Python (unrun here). `Discover` finds a tree's projects by marker
+  a `vet` check; for Rust, a `test` check ([below](#rust)); and the usual
+  test commands for TypeScript and Python (unrun here). `Discover` finds a tree's projects by marker
   files and names one check each (`go-test`, `go-test-tools`), moving its
   paths under the project's directory.
   For Go, `Discover` also lists the tests the person's files declare
@@ -41,7 +42,8 @@ is planned.
   helper or the source skipped it: `Judge`'s third list, a visible false
   finding for a test that skips through a helper), and removes a `go.work` or `vendor/` the tree did not have.
 - `reader`: bounded readers for what a check prints (`exit`,
-  `go-test-json`, `tap`, `junit`), giving counts and the failing tests.
+  `go-test-json`, `cargo-test`, `tap`, `junit`), giving counts and the
+  failing tests.
   The text is the project's own: untrusted.
 - `project`: a project's own `workspace.md` as plain data (`File`,
   `Check`), with `Validate`, `Check.Plan`, the naming of the checks of a
@@ -55,6 +57,39 @@ is planned.
 
 The package offers a Go API; the tools over it are written in
 workspace-mcp.
+
+## Rust
+
+The `rust-test` check runs `cargo test` over the whole workspace, with the
+`tests` directories laid back from the start, and names each failing test
+by its binary (`my-crate`, `my-crate::it`, `my-crate (doc-tests)`). A test
+binary that ends early, a runner or toolchain file that was not there at the
+start, and a test of the person's in `tests/` that did not run do not pass.
+
+- Unit tests inside source files are run, but not protected: they sit in
+  the files the run takes as they are now. A project that has no others gets
+  a pass that is not definitive.
+- A build script (`build.rs`) or a procedural macro runs before the tests
+  are compiled and can rewrite them. A new or changed `build.rs` is listed as
+  a manifest, to be shown; it is not prevented.
+- A crate in a directory below the outermost `Cargo.toml` that is not a
+  member of its workspace is not run.
+- Every run compiles from nothing where the place keeps no build cache.
+
+rust-analyzer needs the crates the standard library itself depends on.
+Offline without them it resolves little of the standard library, misses type
+errors that involve it, and says so in the answer's message. Fetch them once,
+with network, for the toolchain the project uses and into the `CARGO_HOME`
+whose registry the place sees:
+
+```sh
+RUSTC_BOOTSTRAP=1 cargo fetch --locked --manifest-path \
+  "$(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.toml"
+```
+
+It is about 12 MB to download (tried with Rust 1.95) and is needed again
+after a change of toolchain. rust-analyzer builds build scripts and
+procedural macros, which writes a `target` directory into the project.
 
 ## Planned
 
