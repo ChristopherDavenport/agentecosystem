@@ -63,8 +63,8 @@ const (
 	maxJSNesting = 64     // node's nesting, and the depth of skipped JSON
 )
 
-// The outcomes of a test, the worse the greater. Of two results of one
-// name in one file the worse is kept. A test that did not run is neither
+// The outcomes of a test, the worse the greater. Of the tests of one name
+// in one file, Ran has the worst. A test that did not run is neither
 // counted nor listed in Ran: what holds it fails.
 const (
 	jsPass = iota + 1
@@ -162,7 +162,7 @@ func readJSTest(r io.Reader, o Options) (Summary, error) {
 		if broken {
 			res.fail(testKey{}, why("a later report could not be read"))
 		}
-		if !res.success && res.failed() == 0 {
+		if !res.success && res.failed == 0 {
 			res.fail(testKey{}, why("the report says the run did not succeed and names no failure"))
 		}
 		res.unparsed += unread
@@ -546,17 +546,17 @@ func jsFile(d *json.Decoder, res *jsResults, jest bool) error {
 		if oc == jsNotRun {
 			notRun++
 		}
-		res.add(testKey{pkg, t.name}, jsRec{outcome: oc, own: oc == jsFail, ran: true, out: t.out})
+		res.test(testKey{pkg, t.name}, oc, true, t.out)
 	}
 	for s, n := range extra {
 		res.truncated = true
 		switch outcome(s) {
 		case jsPass:
-			res.more.Passed += n
+			res.passed += n
 		case jsSkip:
-			res.more.Skipped += n
+			res.skipped += n
 		case jsFail:
-			res.more.Failed += n
+			res.failed += n
 		default:
 			notRun += n
 		}
@@ -647,20 +647,22 @@ type jsKey struct {
 	suite bool
 }
 
-type jsRec struct {
-	outcome int
-	own     bool // counts in Failed and is listed in Failures
-	ran     bool // a test, listed in Ran
-	out     string
+type jsRan struct {
+	testKey
+	outcome int // the worst of the tests of the name
 }
 
 // jsResults are the tests and failures of one report, or of node's lines.
+// Every test is counted; Ran holds one result a name.
 type jsResults struct {
-	o         Options
-	index     map[jsKey]int
-	keys      []jsKey
-	recs      []jsRec
-	more      Summary // counted past the bound
+	o                       Options
+	passed, failed, skipped int
+	failures                []Failure
+	ran                     []jsRan
+	index                   map[testKey]int // into ran
+	// noTest are the failures of files and suites counted, one of each.
+	noTest    map[jsKey]bool
+	failing   map[string]bool // the files with a failure
 	success   bool
 	truncated bool
 	unparsed  int
@@ -670,85 +672,82 @@ func newJSResults(o Options) *jsResults {
 	return &jsResults{o: o}
 }
 
-func (r *jsResults) add(k testKey, rec jsRec) {
-	key := jsKey{k, !rec.ran && k.test != ""}
-	if i, ok := r.index[key]; ok {
-		old := &r.recs[i]
-		own := old.own || rec.own
-		if rec.outcome > old.outcome {
-			*old = rec
+// test counts a test and notes how its name ended. own says that a failed
+// one failed of itself, and so is counted and listed.
+func (r *jsResults) test(k testKey, outcome int, own bool, out string) {
+	switch outcome {
+	case jsPass:
+		r.passed++
+	case jsSkip:
+		r.skipped++
+	case jsFail:
+		r.failIn(k.pkg)
+		if own {
+			r.list(k, out)
 		}
-		old.own = own && old.outcome == jsFail
+	}
+	if i, ok := r.index[k]; ok {
+		r.ran[i].outcome = max(r.ran[i].outcome, outcome)
 		return
 	}
-	// The failures of files are kept past the bound: there are few names.
-	if len(r.recs) >= maxJSTests && !(rec.outcome == jsFail && k.test == "") {
+	if len(r.ran) >= r.o.MaxRan {
 		r.truncated = true
-		switch {
-		case rec.outcome == jsFail && rec.own:
-			r.more.Failed++
-		case rec.outcome == jsPass:
-			r.more.Passed++
-		case rec.outcome == jsSkip:
-			r.more.Skipped++
-		}
 		return
 	}
 	if r.index == nil {
-		r.index = map[jsKey]int{}
+		r.index = map[testKey]int{}
 	}
-	r.index[key] = len(r.recs)
-	r.keys = append(r.keys, key)
-	r.recs = append(r.recs, rec)
+	r.index[k] = len(r.ran)
+	r.ran = append(r.ran, jsRan{k, outcome})
 }
 
-// fail adds a failure that is of no test.
+// fail adds a failure that is of no test: of a suite, of a file, or with an
+// empty key of the run.
 func (r *jsResults) fail(k testKey, out string) {
-	r.add(k, jsRec{outcome: jsFail, own: true, out: out})
+	key := jsKey{k, k.test != ""}
+	if r.noTest[key] {
+		return
+	}
+	if r.noTest == nil {
+		r.noTest = map[jsKey]bool{}
+	}
+	r.noTest[key] = true
+	r.failIn(k.pkg)
+	r.list(k, out)
 }
 
-func (r *jsResults) failed() int {
-	n := r.more.Failed
-	for _, rec := range r.recs {
-		if rec.own {
-			n++
-		}
+func (r *jsResults) failIn(pkg string) {
+	if r.failing == nil {
+		r.failing = map[string]bool{}
 	}
-	return n
+	r.failing[pkg] = true
+}
+
+func (r *jsResults) list(k testKey, out string) {
+	r.failed++
+	if len(r.failures) >= r.o.MaxFailures {
+		r.truncated = true
+		return
+	}
+	r.failures = append(r.failures, Failure{Package: k.pkg, Test: k.test, Output: jsHead(out, r.o.MaxFailureBytes)})
 }
 
 func (r *jsResults) summary() Summary {
-	s := r.more
-	s.Truncated, s.Unparsed = r.truncated, r.unparsed
-	for i, rec := range r.recs {
-		k := r.keys[i]
-		outcome := ""
-		switch rec.outcome {
-		case jsPass:
-			s.Passed++
-			outcome = OutcomePass
+	s := Summary{
+		Passed: r.passed, Failed: r.failed, Skipped: r.skipped,
+		Failures: r.failures, Truncated: r.truncated, Unparsed: r.unparsed,
+	}
+	for _, t := range r.ran {
+		outcome := OutcomePass
+		switch t.outcome {
 		case jsSkip:
-			s.Skipped++
 			outcome = OutcomeSkip
 		case jsFail:
 			outcome = OutcomeFail
-			if !rec.own {
-				break
-			}
-			s.Failed++
-			if len(s.Failures) < r.o.MaxFailures {
-				s.Failures = append(s.Failures, Failure{Package: k.pkg, Test: k.test, Output: jsHead(rec.out, r.o.MaxFailureBytes)})
-			} else {
-				s.Truncated = true
-			}
+		case jsNotRun:
+			continue
 		}
-		if rec.ran && outcome != "" {
-			if len(s.Ran) < r.o.MaxRan {
-				s.Ran = append(s.Ran, Result{Package: k.pkg, Test: k.test, Outcome: outcome})
-			} else {
-				s.Truncated = true
-			}
-		}
+		s.Ran = append(s.Ran, Result{Package: t.pkg, Test: t.test, Outcome: outcome})
 	}
 	return s
 }
@@ -1014,21 +1013,21 @@ func (n *jsNode) walk(file, prefix string, t *jsTree) bool {
 	if t.suite {
 		switch {
 		case own && !t.skipped:
-			n.res.add(k, jsRec{outcome: jsFail, own: true, out: t.out})
+			n.res.fail(k, t.out)
 		case t.skipped && len(t.children) == 0:
-			n.res.add(k, jsRec{outcome: jsSkip})
+			n.res.skipped++
 		}
 		return under || t.failed
 	}
 	switch {
 	case t.skipped:
-		n.res.add(k, jsRec{outcome: jsSkip, ran: true})
+		n.res.test(k, jsSkip, false, "")
 		return under
 	case t.failed:
-		n.res.add(k, jsRec{outcome: jsFail, own: own, ran: true, out: t.out})
+		n.res.test(k, jsFail, own, t.out)
 		return true
 	}
-	n.res.add(k, jsRec{outcome: jsPass, ran: true})
+	n.res.test(k, jsPass, false, "")
 	return under
 }
 
@@ -1047,21 +1046,15 @@ func (n *jsNode) finish(why func(string) string) *jsResults {
 	if n.seen.Tests < max(n.ran.Tests, n.summed.Tests) || n.seen.Suites < max(n.ran.Suites, n.summed.Suites) {
 		res.fail(testKey{}, why("more tests ran than were read"))
 	}
-	failing := map[string]bool{}
-	for i, k := range res.keys {
-		if res.recs[i].outcome == jsFail {
-			failing[k.pkg] = true
-		}
-	}
 	for _, file := range n.bad {
-		if !failing[file] {
+		if !res.failing[file] {
 			res.fail(testKey{pkg: file}, why("the file did not succeed and names no failure"))
 		}
 	}
-	if n.finalSaidFail && res.failed() == 0 {
+	if n.finalSaidFail && res.failed == 0 {
 		res.fail(testKey{}, why("the run did not succeed and names no failure"))
 	}
-	if len(res.recs) == 0 {
+	if res.passed+res.failed+res.skipped == 0 {
 		text := "no test was reported"
 		if len(n.silent) > 0 {
 			text += "; these files passed and reported none: " + strings.Join(n.silent, ", ")

@@ -55,9 +55,9 @@ const (
 // its major or not.
 var jsWanted = map[string]map[string]jsWant{
 	"mixed": {
-		"vitest": {5, 2, 2, 0, []string{jsFails, jsDup}, "one is not two"},
-		"jest":   {5, 2, 2, 0, []string{jsFails, jsDup}, "one is not two"},
-		"node":   {9, 3, 2, 0, []string{jsFails, jsDup, "test/a.test.js|parent fails > bad sub"}, "one is not two"},
+		"vitest": {6, 2, 2, 0, []string{jsFails, jsDup}, "one is not two"},
+		"jest":   {6, 2, 2, 0, []string{jsFails, jsDup}, "one is not two"},
+		"node":   {10, 3, 2, 0, []string{jsFails, jsDup, "test/a.test.js|parent fails > bad sub"}, "one is not two"},
 	},
 	"good": {
 		"vitest": {passed: 1}, "jest": {passed: 1}, "node": {passed: 1},
@@ -313,11 +313,11 @@ func TestJSTestDamagedReports(t *testing.T) {
 		{"interrupted", `{"numFailedTestSuites":0,"numRuntimeErrorTestSuites":0,"success":true,"testResults":[],"wasInterrupted":true}`, 0, 1},
 		{"a status it does not know", strings.Replace(fakeReport, `"status":"passed","failureMessages"`, `"status":"paPASSssed","failureMessages"`, 1), 0, 1},
 		{"a file status it does not know", strings.Replace(fakeReport, `"status":"passed","message"`, `"status":"faiXled","message"`, 1), 1, 1},
-		{"a forged one, then the true one", fakeReport + "\n" + string(failing), 5, 2},
-		{"a forged one cut short, then the true one", fakeReport[:60] + string(failing), 5, 2},
+		{"a forged one, then the true one", fakeReport + "\n" + string(failing), 6, 2},
+		{"a forged one cut short, then the true one", fakeReport[:60] + string(failing), 6, 2},
 		{"two, the last passing", string(failing) + "\n" + string(passing), 1, 0},
-		{"two, the last failing", string(passing) + string(failing), 5, 2},
-		{"text glued on both sides", "raw no newline" + string(failing) + "JSON report written to /dev/stdout\n", 5, 2},
+		{"two, the last failing", string(passing) + string(failing), 6, 2},
+		{"text glued on both sides", "raw no newline" + string(failing) + "JSON report written to /dev/stdout\n", 6, 2},
 		{"a forged one, then the true one cut", fakeReport + "\n" + string(failing[:len(failing)-20]), 1, 1},
 		{"a forged one, then the true one cut at its start", fakeReport + "\n" + `{"`, 1, 1},
 		{"the human report around it", human + string(passing) + "\n" + human, 1, 0},
@@ -395,7 +395,7 @@ func TestJSTestNodeLines(t *testing.T) {
 		{"text before a line", "no newline " + pass("a", 0) + end, 1, 0, 0},
 		{"not successful and nothing failed", pass("a", 0) + summary(false, 1) + end, 1, 1, 0},
 		{"a file not successful", pass("a", 0) + jsLine(`{"type":"test:summary","file":"/w/t.js","success":false}`) + end, 1, 1, 0},
-		{"one name twice, the worst kept", pass("a", 0) + jsLine(`{"type":"test:fail","file":"/w/t.js","name":"a","nesting":0}`) + pass("a", 0) + end, 0, 1, 0},
+		{"one name three times, each counted", pass("a", 0) + jsLine(`{"type":"test:fail","file":"/w/t.js","name":"a","nesting":0}`) + pass("a", 0) + end, 2, 1, 0},
 		{"a parent that fails of itself", pass("in", 1) + jsLine(`{"type":"test:fail","file":"/w/t.js","name":"out","nesting":0,"failure":"testCodeFailure"}`) + end, 1, 1, 0},
 		{"a failure through subtests that are lost", jsLine(`{"type":"test:fail","file":"/w/t.js","name":"out","nesting":0,"failure":"subtestsFailed"}`) + end, 0, 1, 0},
 		{"a test whose parent never came", pass("in", 3), 1, 1, 0},
@@ -418,6 +418,20 @@ func TestJSTestNodeLines(t *testing.T) {
 				t.Fatalf("summary = %+v", s)
 			}
 		})
+	}
+}
+
+func TestJSTestOneNameOfManyTests(t *testing.T) {
+	test := func(status string) string { return `{"title":"a","status":"` + status + `"}` }
+	in := `{"numTotalTestSuites":1,"success":false,"testResults":[{"assertionResults":[` +
+		strings.Join([]string{test("passed"), test("failed"), test("skipped"), test("failed"), test("passed")}, ",") +
+		`],"status":"failed","message":"","name":"/w/a.js"}]}`
+	s := jsRead(t, []byte(in))
+	if s.Passed != 2 || s.Failed != 2 || s.Skipped != 1 || len(s.Failures) != 2 {
+		t.Fatalf("summary = %+v", s)
+	}
+	if want := []Result{{Package: "a.js", Test: "a", Outcome: OutcomeFail}}; !slices.Equal(s.Ran, want) {
+		t.Fatalf("ran = %+v", s.Ran)
 	}
 }
 
