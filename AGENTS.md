@@ -30,13 +30,22 @@ does not exist yet.
   and returns one named `Derived` check each, paths made relative to the
   project directory. For Go it also lists the expected tests (`Expect`,
   `Judge`), the files that must stay absent (`Remove`) and the manifests;
-  `Derived.Dir` and `Expected.Package` are untrusted project text. Only Go's `test` is run for real by the tests; the
-  rest are unrun defaults. It runs nothing and reads no file.
+  `Derived.Dir` and `Expected.Package` are untrusted project text. For Rust
+  it does the same from the `tests` directories of the workspace's packages
+  (`rustexpect.go`, over a small Rust lexer in `rustscan.go` and a TOML
+  subset in `rustmanifest.go`): a test that is not sure to be reported by a
+  good run is left out and noted, never expected. Only Go's and Rust's `test`
+  are run for real by the tests; the rest are unrun defaults. It runs
+  nothing, and reads only the manifests and test files `Expect` needs.
 - `reader`: `Read(name, r, opts)` turns a test run's output (`exit`,
-  `go-test-json`, `tap`, `junit`) into a bounded `Summary`. The output is
-  written by project code: every string in a `Failure` is untrusted text.
-  `GENERATE_TESTDATA=1 go test -run TestGenerate ./reader/` re-records
-  the Go outputs in `reader/testdata`.
+  `go-test-json`, `cargo-test`, `tap`, `junit`) into a bounded `Summary`.
+  The output is written by project code: every string in a `Failure` is
+  untrusted text. `cargo-test` reads stdout and stderr merged, where a header
+  of cargo's can come early or late; `cargonames.go` settles which binary a
+  block of results is of at the end. Its ids are cargo-nextest's
+  (`pkg::target`), and `checks` builds the same ones for `Expect`.
+  `GENERATE_TESTDATA=1 go test -run TestGenerate ./reader/` records the
+  Go and cargo outputs missing from `reader/testdata`; `=all` rewrites them.
 - `project`: a project's `workspace.md` as plain data (`File`, `Check`),
   `Validate` (every problem joined, naming file, check and key, never
   quoting a value; a check over the timeout cap is dropped alone),
@@ -82,8 +91,13 @@ does not exist yet.
   reads no file but a root `go.work` (64 KiB), and is bounded in depth,
   directories and pairs, with a report of what was cut. `Manager.Pairs`
   lists a manager's pairs; a manager may have none.
-- Only gopls is tested for real (`TestGopls`, skipped without it on
-  `PATH`); the other shipped commands (`Shipped`) are not.
+- A server that loads its project after `initialize` (rust-analyzer) has
+  `Pair.AwaitQuiescent`: a query waits in `loading.go` until the server says
+  it is quiescent, and is unanswered when its bound passes first. A query's
+  body may then run twice, so it starts its result afresh each time.
+- Only gopls and rust-analyzer are tested for real (`TestGopls`,
+  `TestRustAnalyzer`, skipped where they do not run); the other shipped
+  commands (`Shipped`) are not.
 
 ## Module
 

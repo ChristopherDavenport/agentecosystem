@@ -58,7 +58,7 @@ A closed list; every other key, at any level, is refused.
     library reads (`PATH`, `HOME`, `DOCKER_*`, `LD_*`, ...) is refused.
   - `timeout`: `90s`, `5m`, or an integer of seconds. Over the harness's
     cap (1800 s here) it refuses that check alone, with a note.
-  - `reader`: the name of a reader (`exit`, `go-test-json`, `tap`, `junit`).
+  - `reader`: the name of a reader (`exit`, `go-test-json`, `cargo-test`, `tap`, `junit`).
   - `restore`, `remove`: patterns of the restore grammar
     (`agentworkspace.ParseRestore`). A check that restores nothing is not
     definitive: it runs in a fresh place and protects nothing, and its
