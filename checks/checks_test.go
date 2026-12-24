@@ -63,8 +63,8 @@ func TestShippedAreValid(t *testing.T) {
 					t.Errorf("%s: %v", id, err)
 				}
 			}
-			if d.Tested != (eco == "go" && d.Kind == "test") && d.Tested {
-				t.Errorf("%s: only go test is run for real", id)
+			if d.Tested != ((eco == "go" || eco == "rust") && d.Kind == "test") {
+				t.Errorf("%s: only the go and rust test checks are run for real", id)
 			}
 		}
 	}

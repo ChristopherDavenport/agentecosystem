@@ -145,8 +145,11 @@ func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report,
 	out := make([]Derived, 0, len(items))
 	for _, it := range items {
 		def, notes := moveTo(it.def, it.dir)
-		if it.eco == "go" {
+		switch it.eco {
+		case "go":
 			notes = append(notes, goExtras(fsys, it.dir, it.def.Kind, &def)...)
+		case "rust":
+			notes = append(notes, rustExtras(fsys, it.dir, it.def.Kind, &def)...)
 		}
 		out = append(out, Derived{
 			Name:      uniqueName(it.eco, it.def.Kind, it.dir, used),
@@ -280,6 +283,45 @@ func goExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 	}
 	if kind == "test" {
 		d.Expect, d.ExpectNotes = expectedTests(fsys, dir)
+	}
+	return notes
+}
+
+// rustExtras adds to a Rust check what depends on the tree. Cargo reads
+// .cargo/config.toml (or config), and rustup rust-toolchain.toml (or
+// rust-toolchain), in the project's directory and in each one above it, and
+// either can keep the tests from running: a runner that runs nothing, a
+// toolchain that is a path. One the person's tree has not must stay absent;
+// one it has is a manifest, so that a change to it is shown.
+func rustExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
+	for up := dir; ; {
+		refused := false
+		for _, f := range []string{".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"} {
+			name := path.Join(up, f)
+			_, err := fs.Stat(fsys, name)
+			switch {
+			case err == nil:
+				d.Manifests = append(d.Manifests, name)
+			case errors.Is(err, fs.ErrNotExist):
+				if _, err := agentworkspace.ParseRestore(name); err == nil {
+					d.Plan.Remove = append(d.Plan.Remove, name)
+				} else {
+					refused = true
+				}
+			}
+		}
+		if refused {
+			notes = append(notes, fmt.Sprintf("cargo and rustup settings cannot be kept out of %s: the pattern grammar refuses its name", up))
+		}
+		if up == "" {
+			break
+		}
+		if up = path.Dir(up); up == "." {
+			up = ""
+		}
+	}
+	if kind == "test" {
+		d.ExpectNotes = []string{"the guard that the person's tests ran is off: Rust's tests are not listed yet"}
 	}
 	return notes
 }

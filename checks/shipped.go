@@ -34,8 +34,9 @@ type Default struct {
 	Tests []string `json:"tests,omitempty"`
 	// Manifests are files that stay writable but whose change a caller
 	// must put in front of the reader, because a changed one can change
-	// what the run builds against (for Go, go.mod and go.sum). Paths are
-	// relative to the project directory.
+	// what the run builds against (for Go, go.mod and go.sum) or how it
+	// runs. Paths are relative to the project directory; in a [Derived]
+	// check they are relative to the tree's root.
 	Manifests []string `json:"manifests,omitempty"`
 	// Expect are the tests the person's test files declare, set by
 	// Discover for ecosystems that can list them (Go), so a caller can
@@ -78,12 +79,36 @@ func goCmd(argv ...string) agentworkspace.PlanCommand {
 	return c
 }
 
+// cargoTestCmd is the cargo test of a whole workspace, printed as package
+// reader reads it:
+//
+//   - --workspace: without it a root that is both a package and a workspace
+//     runs the root package's tests alone.
+//   - --no-fail-fast: every test binary runs, not only those up to the
+//     first that fails.
+//   - --message-format json-render-diagnostics: cargo says which package
+//     and target each executable is, which the paths it prints do not, and
+//     still prints compile errors as text.
+//   - CARGO_TERM_COLOR=never: no colour codes, whatever the project or the
+//     place sets.
+//
+// RUSTFLAGS is not set: an empty one would undo a project's own rustflags.
+// --locked is not given: it fails a library that does not commit its
+// Cargo.lock. CARGO_TARGET_DIR is not set: target/ is written in the run's
+// own tree. The offline settings are the ecosystem's (CARGO_NET_OFFLINE in
+// agentworkspace's ecosystems.json) and are not repeated here.
+func cargoTestCmd() agentworkspace.PlanCommand {
+	c := cmd("", "cargo", "test", "--workspace", "--no-fail-fast", "--message-format", "json-render-diagnostics")
+	c.Env = map[string]string{"CARGO_TERM_COLOR": "never"}
+	return c
+}
+
 // Shipped returns the defaults by ecosystem, under the names package lsp
 // uses ("go", "rust", "typescript", "python"). Each call returns copies
 // the caller may change.
 //
-// Only the Go entries are run for real by this repository's tests.
-// Rust's, Node's and Python's are the usual commands of those
+// Only the test entries of Go and Rust are run for real by this
+// repository's tests. Node's and Python's are the usual commands of those
 // ecosystems, unrun here.
 func Shipped() map[string][]Default {
 	goTests := []string{"**/*_test.go", "**/testdata/**"}
@@ -126,17 +151,18 @@ func Shipped() map[string][]Default {
 			Kind:        "test",
 			Description: "cargo test over the workspace, without stopping at the first failing test binary",
 			Plan: agentworkspace.Plan{
-				// The offline settings are the ecosystem's (CARGO_NET_OFFLINE
-				// in agentworkspace's ecosystems.json), not repeated here.
 				// Unit tests inside src files cannot be restored apart from
 				// the source they sit in, so only the tests directories are.
-				Run:            []agentworkspace.PlanCommand{cmd("", "cargo", "test", "--no-fail-fast")},
+				Run:            []agentworkspace.PlanCommand{cargoTestCmd()},
 				Restore:        []string{"tests/**", "**/tests/**"},
 				TimeoutSeconds: 1200,
 			},
-			// libtest's text output has no reader here: the exit status judges.
-			Reader: "exit",
-			Tests:  []string{"tests/**", "**/tests/**"},
+			// The exit status alone does not say what ran: a test that calls
+			// std::process::exit(0) ends its binary and cargo still succeeds.
+			Reader:    "cargo-test",
+			Tests:     []string{"tests/**", "**/tests/**"},
+			Manifests: []string{"Cargo.toml", "Cargo.lock"},
+			Tested:    true,
 		}},
 		"typescript": {{
 			Kind:        "test",
