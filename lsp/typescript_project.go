@@ -124,6 +124,14 @@ func (s *server) tsFiles(ctx context.Context) (tsListing, error) {
 	defer cancel()
 	out, code, ok := s.git(bctx, "ls-files", "-z", "-c", "-o", "--exclude-standard")
 	if ok && code == 0 {
+		// git names a deleted file until the deletion is committed.
+		if gone, code, ok := s.git(bctx, "ls-files", "-z", "-d"); ok && code == 0 {
+			deleted := map[string]bool{}
+			for _, n := range splitNUL(gone) {
+				deleted[n] = true
+			}
+			return s.tsNames(slices.DeleteFunc(splitNUL(out), func(n string) bool { return deleted[n] }), true), nil
+		}
 		return s.tsNames(splitNUL(out), true), nil
 	}
 	base := s.pair.Dir
@@ -199,8 +207,8 @@ func (s *server) tsCloseProject(ctx context.Context, sess session, name string) 
 // sources none of them lists. The caller holds the server's turn.
 func (s *server) tsLoadConfigs(ctx context.Context, sess session, l tsListing) error {
 	t := sess.ts
-	listed := strings.Join(l.configs, "\x00") + "\x00\x00" + strings.Join(l.sources, "\x00")
-	if listed == t.listed {
+	listed := l.key()
+	if listed == t.listed && !t.dirty {
 		return nil
 	}
 	for _, c := range t.configs {
@@ -210,12 +218,16 @@ func (s *server) tsLoadConfigs(ctx context.Context, sess session, l tsListing) e
 			}
 		}
 	}
+	held := t.configs
 	t.configs, t.listed, t.missed = nil, "", nil
 	covered := map[string]bool{}
 	var failed []string
 	for _, c := range l.configs {
 		abs := s.absPath(c)
-		err := s.tsOpenProject(ctx, sess, abs+tsHeldSuffix, []string{c}, map[string]any{})
+		var err error
+		if !slices.Contains(held, c) {
+			err = s.tsOpenProject(ctx, sess, abs+tsHeldSuffix, []string{c}, map[string]any{})
+		}
 		var info tsProjectInfo
 		if err == nil {
 			t.configs = append(t.configs, c)
@@ -240,8 +252,13 @@ func (s *server) tsLoadConfigs(ctx context.Context, sess session, l tsListing) e
 			t.loose = append(t.loose, f)
 		}
 	}
-	t.listed = listed
+	t.listed, t.dirty = listed, false
 	return nil
+}
+
+// key names a listing: the projects are loaded again when it changes.
+func (l tsListing) key() string {
+	return strings.Join(l.configs, "\x00") + "\x00\x00" + strings.Join(l.sources, "\x00")
 }
 
 // wholeProject readies a tsserver for a question about the whole project,
@@ -261,6 +278,12 @@ func (q *asked) wholeProject(ctx context.Context) (done func(), err error) {
 		}
 		q.meta.Message = beside(q.meta.Message, fmt.Sprintf("the project's files could not be listed (%v), so only the projects TypeScript has loaded were searched", err))
 		return done, nil
+	}
+	// A file that is new to the list may not yet be in its project.
+	if t := sess.ts; t.listed != "" && t.listed != l.key() {
+		if err := s.tsReload(ctx, sess); err != nil {
+			return done, err
+		}
 	}
 	if err := s.tsLoadConfigs(ctx, sess, l); err != nil {
 		return done, err
@@ -295,15 +318,6 @@ func (q *asked) wholeProject(ctx context.Context) (done func(), err error) {
 		q.meta.Message = beside(q.meta.Message, "uses may be missing: "+strings.Join(missed, "; "))
 	}
 	return done, nil
-}
-
-// tsReload has tsserver read again what it holds. It watches the disk
-// itself, but answers from before a change for a moment after it. The
-// caller holds the server's turn.
-func (s *server) tsReload(ctx context.Context, sess session) error {
-	// A config file may now list other files than it did.
-	sess.ts.listed = ""
-	return tsRequest(ctx, sess.conn, "reloadProjects", nil, nil)
 }
 
 // tsSymbolKinds are the protocol's kinds for tsserver's words.

@@ -36,10 +36,12 @@ type tsState struct {
 	warning string // what the server warned about the project's TypeScript
 
 	// Guarded by the server's turn.
-	listed  string   // the listing of files the projects were loaded for; empty to load again
-	configs []string // the tsconfig.json and jsconfig.json files held loaded
-	loose   []string // the sources no configured project lists
-	missed  []string // what may make a search of the whole project short
+	listed  string             // the listing of files the projects were loaded for; empty to load again
+	dirty   bool               // a source has changed since what the projects list was asked
+	stamps  map[string]tsStamp // what a place without git last held
+	configs []string           // the tsconfig.json and jsconfig.json files held loaded
+	loose   []string           // the sources no configured project lists
+	missed  []string           // what may make a search of the whole project short
 }
 
 // hears records what the server says of its TypeScript, and reports

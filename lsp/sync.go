@@ -273,6 +273,15 @@ func (s *server) syncText(ctx context.Context, sess session, rel string, text []
 	return nil
 }
 
+// closeDoc closes a document on the server. The caller holds syncMu.
+func (s *server) closeDoc(ctx context.Context, sess session, uri string) {
+	_ = sess.conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": uri}})
+	delete(s.docs, uri)
+	s.dmu.Lock()
+	delete(s.want, uri)
+	s.dmu.Unlock()
+}
+
 func (s *server) noteSent(uri string, version int) {
 	s.dmu.Lock()
 	s.want[uri] = wanted{version: version, seq: s.pubSeq}
@@ -403,9 +412,10 @@ const (
 func (s *server) syncListing(ctx context.Context, sess session) (behind bool, note string) {
 	g, over, ok := s.listGit(ctx, s.head)
 	if !ok {
-		// Nothing says what changed, so tsserver is told to read again.
+		// A tsserver reads a change only a moment after it, so what it
+		// holds is compared with the place's files instead.
 		if sess.ts != nil {
-			_ = s.tsReload(ctx, sess)
+			return s.tsSyncWithoutGit(ctx, sess)
 		}
 		return true, noteUnlisted
 	}
@@ -505,11 +515,7 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		gone := now[rel] == "absent"
 		if _, open := s.docs[uri]; open {
 			if gone {
-				_ = sess.conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": uri}})
-				delete(s.docs, uri)
-				s.dmu.Lock()
-				delete(s.want, uri)
-				s.dmu.Unlock()
+				s.closeDoc(ctx, sess, uri)
 				watched = append(watched, watchedChange{URI: uri, Type: 3})
 				continue
 			}
@@ -536,11 +542,16 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		if err := sess.conn.Notify(ctx, "workspace/didChangeWatchedFiles", map[string]any{"changes": watched}); err != nil {
 			return true, noteUntold
 		}
-		// A file that is not open is read again only a moment later.
-		if sess.ts != nil {
-			if err := s.tsReload(ctx, sess); err != nil {
-				return true, noteUntold
-			}
+	}
+	if sess.ts != nil {
+		made := s.tsNew(ctx, changed, s.listing, untracked)
+		if err := s.tsTell(ctx, sess, tsChanges{
+			changed: changed,
+			gone:    func(rel string) bool { return now[rel] == "absent" },
+			made:    func(rel string) bool { return made[rel] },
+			others:  movedWatched,
+		}); err != nil {
+			return true, noteUntold
 		}
 	}
 	s.listing, s.head = cur, g.head
