@@ -28,20 +28,26 @@ var rustFiles = map[string]string{
 	"app/src/main.rs":    "use greeter::greet;\n\nfn main() {\n    let s = greet(\"x\");\n    println!(\"{s}\");\n}\n",
 }
 
-// TestRustAnalyzer runs the package against the real rust-analyzer over a
-// local place. It is skipped when cargo or rust-analyzer does not run: a
+// needRust skips the test when cargo or rust-analyzer does not run: a
 // rustup proxy for a component that is not installed is on PATH and fails.
-func TestRustAnalyzer(t *testing.T) {
+func needRust(t *testing.T) {
+	t.Helper()
 	for _, bin := range []string{"cargo", "rust-analyzer"} {
 		if err := exec.Command(bin, "--version").Run(); err != nil {
 			t.Skipf("%s --version does not run: %v", bin, err)
 		}
 	}
+}
+
+// rustPlace is a git repository holding files, committed, as a place where
+// cargo does not use the network. extra is added to its environment.
+func rustPlace(t *testing.T, files map[string]string, extra ...string) *agentworkspace.Local {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, content := range rustFiles {
+	for name, content := range files {
 		p := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -61,6 +67,7 @@ func TestRustAnalyzer(t *testing.T) {
 			env = append(env, name+"="+v)
 		}
 	}
+	env = append(env, extra...) // a later setting replaces an earlier one
 	for _, args := range [][]string{
 		{"init", "-q"},
 		{"add", "-A"},
@@ -77,10 +84,13 @@ func TestRustAnalyzer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ws.Close()
+	t.Cleanup(func() { ws.Close() })
+	return ws
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
-	defer cancel()
+// rustManager runs the shipped rust pair over ws.
+func rustManager(t *testing.T, ws *agentworkspace.Local) *Manager {
+	t.Helper()
 	m, err := NewManager(ws, []Pair{Shipped()["rust"]}, Options{
 		Allow:         AllowAll,
 		StartTimeout:  60 * time.Second,
@@ -90,7 +100,18 @@ func TestRustAnalyzer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	t.Cleanup(func() { m.Close() })
+	return m
+}
+
+// TestRustAnalyzer runs the package against the real rust-analyzer over a
+// local place. It is skipped when cargo or rust-analyzer does not run.
+func TestRustAnalyzer(t *testing.T) {
+	needRust(t)
+	ws := rustPlace(t, rustFiles)
+	m := rustManager(t, ws)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
 	read := func(name string) string {
 		b, err := agentworkspace.Read(ws, name, 1<<20)
 		if err != nil {
@@ -219,4 +240,46 @@ func TestRustAnalyzer(t *testing.T) {
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestRustAnalyzerWithoutStdCrates has no crate the standard library
+// depends on, offline: rust-analyzer says so with a warning alone and
+// reports no error for a wrong String, so the empty, settled list must say
+// what it does not prove. See Shipped for the command that fetches them.
+func TestRustAnalyzerWithoutStdCrates(t *testing.T) {
+	needRust(t)
+	sysroot, err := exec.Command("rustc", "--print", "sysroot").Output()
+	if err != nil {
+		t.Skipf("rustc --print sysroot does not run: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(strings.TrimSpace(string(sysroot)), "lib/rustlib/src/rust/library/Cargo.toml")); err != nil {
+		t.Skipf("the standard library's sources are not installed: %v", err)
+	}
+	const main = "src/main.rs"
+	ws := rustPlace(t, map[string]string{
+		".gitignore": "/target\n",
+		"Cargo.toml": "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+		main:         "fn greet(name: &str) -> String {\n    format!(\"hello {name}\")\n}\n\nfn main() {\n    println!(\"{}\", greet(\"x\"));\n}\n",
+	}, "CARGO_HOME="+t.TempDir())
+	m := rustManager(t, ws)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+	const warned = "loaded the project with a warning, so problems may be missed"
+
+	// Inside println!, the answer is empty and says why it may be.
+	def, err := m.Definition(ctx, Position{File: main, Line: 6, Symbol: "greet"})
+	if err != nil || !def.Answered || len(def.Locations) == 0 != strings.Contains(def.Message, warned) {
+		t.Fatalf("definition = %+v, %v", def, err)
+	}
+	t.Logf("definition inside println!: %d locations", len(def.Locations))
+
+	broken := "fn greet(name: &str) -> String {\n    1\n}\n\nfn main() {\n    println!(\"{}\", greet(\"x\"));\n}\n"
+	if err := ws.WriteFile(ctx, main, []byte(broken), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diags, err := m.Diagnostics(ctx, main)
+	if err != nil || !diags.Answered || !diags.Settled || !strings.Contains(diags.Message, warned) {
+		t.Fatalf("diagnostics = %+v, %v", diags, err)
+	}
+	t.Logf("%d diagnostics, %s", len(diags.Diagnostics), diags.Message)
 }

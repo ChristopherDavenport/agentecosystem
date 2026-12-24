@@ -56,7 +56,10 @@ type DiagnosticsResult struct {
 	// a publish is for, so for it any publish after the send counts as
 	// the answer, and it may be for the old content. For a pair with
 	// AwaitQuiescent nothing is settled until the server has loaded, and a
-	// server that offers pull diagnostics is asked for them.
+	// server that offers pull diagnostics is asked for them. Settled says
+	// that the server answered for the version sent, not that it could see
+	// every problem in it: a warning or an error in Message limits what a
+	// settled list, an empty one too, proves.
 	Settled   bool        `json:"settled"`
 	Unsettled []Unsettled `json:"unsettled,omitempty"`
 }
@@ -126,6 +129,7 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 			open = q.s.waitSettled(ctx, q.sess, uris)
 		}
 		part = q.s.gather(only, open, pulled)
+		q.doubtful = true // whatever it holds, problems may be missing
 		return nil
 	}
 	one := func(only string) func(ctx context.Context, q *asked) error {

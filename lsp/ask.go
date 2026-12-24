@@ -14,6 +14,9 @@ type asked struct {
 	s    *server
 	sess session
 	meta *Meta
+	// doubtful is set by a query's body when a warning of the server's
+	// bears on its answer: it holds nothing, or it is diagnostics.
+	doubtful bool
 }
 
 // ask runs one query against the pair that covers file. It finds the
@@ -76,11 +79,13 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, fn func
 	if roomNote != "" {
 		meta.Message = roomNote + trail(note)
 	}
+	caution := ""
 	if err == nil {
-		err = s.consult(qctx, sess, &meta, fn)
+		caution, err = s.consult(qctx, sess, &meta, fn)
 	}
 	if err == nil {
 		meta.Answered = true
+		meta.Message = beside(meta.Message, caution)
 		return finish(), nil
 	}
 	if r, ok := m.refusal(ctx, s, sess, qctx, err); ok {
@@ -89,9 +94,19 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, fn func
 		if roomNote != "" {
 			meta.Message = roomNote + ". " + r
 		}
+		meta.Message = beside(meta.Message, caution)
 		return finish(), nil
 	}
 	return Meta{}, err
+}
+
+// beside joins a further sentence to a message, either of which may be
+// empty.
+func beside(msg, more string) string {
+	if msg == "" {
+		return more
+	}
+	return msg + trail(more)
 }
 
 // refusal says, in words, why a query was not answered, when the cause

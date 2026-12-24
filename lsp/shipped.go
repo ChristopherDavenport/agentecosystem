@@ -20,10 +20,21 @@ import "encoding/json"
 // It also asks for workspace symbols of every kind, since rust-analyzer's
 // default searches types alone and would not find a function.
 //
-// rust-analyzer needs the sources of the standard library and the crates
-// it depends on. Offline without those crates it reports a warning, not an
-// error, and resolves little of the standard library, such as nothing
-// inside println!.
+// rust-analyzer needs the sources of the standard library (the rust-src
+// component) and the crates it depends on. Offline without those crates it
+// reports a warning, not an error, and resolves little of the standard
+// library: nothing inside println!, and a wrong type for a String is not
+// reported. An answer that may be short for that reason says so in its
+// Message. Run once, with network, in the project's directory and with the
+// place's CARGO_HOME, and again after the toolchain changes, this fetches
+// those crates:
+//
+//	RUSTC_BOOTSTRAP=1 cargo fetch --locked --manifest-path "$(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.toml"
+//
+// RUSTC_BOOTSTRAP lets a stable cargo read the standard library's
+// manifest. With Rust 1.95 it is about 100 MB on disk; adding
+// --target "$(rustc --print host-tuple)" fetches the host's alone, about
+// 20 MB.
 func Shipped() map[string]Pair {
 	return map[string]Pair{
 		"go": {

@@ -64,9 +64,11 @@ type Pair struct {
 	// has loaded the project, and says through experimental/serverStatus
 	// when it has. A query waits for that, within its own bound, and is
 	// unanswered when the bound passes first. A server that never says so
-	// is never taken to be loaded. When the server offers pull
-	// diagnostics, Diagnostics asks for them: such a server publishes only
-	// what changed, so no publish need follow an edit.
+	// is never taken to be loaded. The health it reports with that is said
+	// in an answer's Message: an error on every answer, a warning on
+	// diagnostics and on answers that hold nothing. When the server offers
+	// pull diagnostics, Diagnostics asks for them: such a server publishes
+	// only what changed, so no publish need follow an edit.
 	AwaitQuiescent bool `json:"awaitQuiescent,omitempty"`
 	// InitializationOptions, when not empty, is sent as initialize's
 	// initializationOptions. It must be JSON.

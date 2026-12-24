@@ -145,11 +145,12 @@ func wantUnanswered(t *testing.T, res LocationsResult, words string) {
 
 func TestLoadingBoundPasses(t *testing.T) {
 	tests := []struct {
-		name string
-		say  bool // whether the server says it is loading, or nothing
+		name  string
+		say   bool // whether the server says it is loading, or nothing
+		words string
 	}{
-		{"never any status", false},
-		{"loading", true},
+		{"never any status", false, "has not said that it loaded the project (it sent no experimental/serverStatus)"},
+		{"loading", true, "still loading the project; ask again"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -166,7 +167,7 @@ func TestLoadingBoundPasses(t *testing.T) {
 			}
 			e.expire <- time.Time{}
 			res := got(t, ch)
-			wantUnanswered(t, res, "still loading the project; ask again")
+			wantUnanswered(t, res, tt.words)
 			if res.State != StateReady || res.Server.State != StateReady || res.Server.Starts != 1 {
 				t.Fatalf("meta = %+v", res.Meta)
 			}
@@ -260,7 +261,7 @@ func TestLoadingHealth(t *testing.T) {
 		name, health, message, want string
 	}{
 		{name: "ok", health: "ok"},
-		{name: "a warning is not shown", health: "warning", message: "proc macros are off"},
+		{name: "a warning is not said beside an answer that holds something", health: "warning", message: "proc macros are off"},
 		{name: "error", health: "error", message: "cargo metadata failed", want: "reports an error, so the answer may be incomplete: cargo metadata failed"},
 		{name: "a long error is clipped", health: "error", message: strings.Repeat("x", 100), want: ": " + strings.Repeat("x", 40) + "..."},
 	}
@@ -275,6 +276,118 @@ func TestLoadingHealth(t *testing.T) {
 				t.Fatalf("message = %q, want %q", res.Message, tt.want)
 			}
 		})
+	}
+}
+
+// A warning is said beside an answer that holds nothing, beside a refused
+// rename and beside every list of diagnostics, on one line and clipped.
+func TestLoadingWarning(t *testing.T) {
+	const warned = "loaded the project with a warning, so problems may be missed and symbols may not be found: "
+	long := "no crate\nsearched:\n\n  " + strings.Repeat("x", 500)
+	clipped := ("no crate searched: " + strings.Repeat("x", 500))[:maxWarningBytes] + "..."
+	where := map[string]any{"start": map[string]any{"line": 2, "character": 5}, "end": map[string]any{"line": 2, "character": 6}}
+	symbol := func(uri string) []any {
+		return []any{map[string]any{"name": "A", "kind": 12, "range": where, "location": map[string]any{"uri": uri, "range": where}}}
+	}
+	at := Position{File: "a.go", Line: 3, Column: 6}
+	definition := func(ctx context.Context, m *Manager) (Meta, error) {
+		r, err := m.Definition(ctx, at)
+		return r.Meta, err
+	}
+	references := func(ctx context.Context, m *Manager) (Meta, error) {
+		r, err := m.References(ctx, at, true)
+		return r.Meta, err
+	}
+	hover := func(ctx context.Context, m *Manager) (Meta, error) {
+		r, err := m.Hover(ctx, at)
+		return r.Meta, err
+	}
+	symbols := func(ctx context.Context, m *Manager) (Meta, error) {
+		r, err := m.Symbols(ctx, "a.go")
+		return r.Meta, err
+	}
+	workspaceSymbols := func(ctx context.Context, m *Manager) (Meta, error) {
+		r, err := m.WorkspaceSymbols(ctx, "A")
+		return r.Meta, err
+	}
+	rename := func(ctx context.Context, m *Manager) (Meta, error) {
+		r, err := m.Rename(ctx, at, "C")
+		return r.Meta, err
+	}
+	diagnostics := func(ctx context.Context, m *Manager) (Meta, error) {
+		r, err := m.Diagnostics(ctx, "a.go")
+		return r.Meta, err
+	}
+	everyDiagnostics := func(ctx context.Context, m *Manager) (Meta, error) {
+		r, err := m.Diagnostics(ctx, "")
+		return r.Meta, err
+	}
+	nothing := func(string) (any, error) { return nil, nil }
+	tests := []struct {
+		name     string
+		method   string
+		answer   func(uri string) (any, error)
+		ask      func(context.Context, *Manager) (Meta, error)
+		answered bool
+		warned   bool
+	}{
+		{"no definition", "textDocument/definition", nothing, definition, true, true},
+		{"a definition", "textDocument/definition", func(u string) (any, error) { return loc(u, 2, 5, 6), nil }, definition, true, false},
+		{"no references", "textDocument/references", nothing, references, true, true},
+		{"empty hover", "textDocument/hover", nothing, hover, true, true},
+		{"a hover", "textDocument/hover", func(string) (any, error) { return map[string]any{"contents": "func A()"}, nil }, hover, true, false},
+		{"no symbols", "textDocument/documentSymbol", nothing, symbols, true, true},
+		{"symbols", "textDocument/documentSymbol", func(u string) (any, error) { return symbol(u), nil }, symbols, true, false},
+		{"no workspace symbols", "workspace/symbol", nothing, workspaceSymbols, true, true},
+		{"workspace symbols", "workspace/symbol", func(u string) (any, error) { return symbol(u), nil }, workspaceSymbols, true, false},
+		{"a rename answered null", "textDocument/rename", nothing, rename, false, true},
+		{"a rename answered with an error", "textDocument/rename", func(string) (any, error) {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "No references found at position"}
+		}, rename, false, true},
+		{"a rename with no edits", "textDocument/rename", func(string) (any, error) { return map[string]any{}, nil }, rename, true, true},
+		{"a rename", "textDocument/rename", func(u string) (any, error) {
+			return map[string]any{"changes": map[string]any{u: []any{map[string]any{"range": where, "newText": "C"}}}}, nil
+		}, rename, true, false},
+		{"no diagnostics", "textDocument/diagnostic", func(string) (any, error) { return full(), nil }, diagnostics, true, true},
+		{"diagnostics", "textDocument/diagnostic", func(string) (any, error) { return full("bad"), nil }, diagnostics, true, true},
+		{"diagnostics of every document", "textDocument/diagnostic", func(string) (any, error) { return full(), nil }, everyDiagnostics, true, true},
+		{"another error is not doubted", "textDocument/definition", func(string) (any, error) {
+			return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "boom"}
+		}, definition, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newLoadingEnv(t, Options{}, func(ws *fakeWS, f *fakeServer) {
+				pulling(func(*fakeServer, int) (any, error) { return full(), nil })(ws, f)
+				f.on(tt.method, func(context.Context, jsonRaw) (any, error) { return tt.answer(ws.uri("a.go")) })
+			})
+			e.start()
+			e.say(true, "warning", long)
+			meta, err := tt.ask(tctx(t), e.m)
+			if err != nil || meta.Answered != tt.answered {
+				t.Fatalf("meta = %+v, %v", meta, err)
+			}
+			if tt.warned && !strings.HasSuffix(meta.Message, warned+clipped) || !tt.warned && strings.Contains(meta.Message, "warning") {
+				t.Fatalf("message = %q", meta.Message)
+			}
+			// A refusal's own words stay in front of the warning.
+			if !tt.answered && strings.HasPrefix(meta.Message, "the go language server (gopls) in the workspace root loaded") {
+				t.Fatalf("message = %q", meta.Message)
+			}
+		})
+	}
+}
+
+// A warning with no text says nothing.
+func TestLoadingWarningWithoutMessage(t *testing.T) {
+	e := newLoadingEnv(t, Options{}, func(_ *fakeWS, f *fakeServer) {
+		f.on("textDocument/definition", func(context.Context, jsonRaw) (any, error) { return nil, nil })
+	})
+	e.start()
+	e.say(true, "warning", " \n ")
+	res := got(t, e.define(tctx(t)))
+	if !res.Answered || res.Message != "" {
+		t.Fatalf("res = %+v", res)
 	}
 }
 

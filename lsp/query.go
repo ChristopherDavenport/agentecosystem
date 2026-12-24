@@ -284,6 +284,7 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 			}
 			res.Locations = append(res.Locations, f.location(l.URI, *l.Range))
 		}
+		q.doubtful = len(res.Locations) == 0
 		return nil
 	})
 	res.Meta = meta
@@ -335,6 +336,7 @@ func (m *Manager) Hover(ctx context.Context, p Position) (HoverResult, error) {
 		if cut {
 			q.meta.Truncated = true
 		}
+		q.doubtful = res.Text == ""
 		return nil
 	})
 	res.Meta = meta
@@ -446,6 +448,7 @@ func (m *Manager) Symbols(ctx context.Context, file string) (SymbolsResult, erro
 		if q.meta.Truncated {
 			q.meta.More = countSymbols(raw) - len(res.Symbols)
 		}
+		q.doubtful = len(res.Symbols) == 0
 		return nil
 	})
 	res.Meta = meta
@@ -501,6 +504,7 @@ func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsRe
 				}
 				res.Symbols = append(res.Symbols, f.symbol("", r))
 			}
+			q.doubtful = len(res.Symbols) == have
 			return nil
 		})
 		if !part.Answered {
@@ -568,6 +572,7 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			return err
 		}
 		var edit *rawWorkspaceEdit
+		q.doubtful = true // until there are edits: a refusal is doubted too
 		if err := q.sess.conn.Call(ctx, "textDocument/rename", map[string]any{
 			"textDocument": map[string]any{"uri": fileURI(q.s.absPath(p.File))},
 			"position":     pos,
@@ -683,6 +688,7 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 				res.Files = append(res.Files, fe)
 			}
 		}
+		q.doubtful = len(res.Files) == 0 && len(res.Unsupported) == 0
 		return nil
 	})
 	res.Meta = meta
