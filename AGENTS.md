@@ -34,11 +34,26 @@ does not exist yet.
   it does the same from the `tests` directories of the workspace's packages
   (`rustexpect.go`, over a small Rust lexer in `rustscan.go` and a TOML
   subset in `rustmanifest.go`): a test that is not sure to be reported by a
-  good run is left out and noted, never expected. Only Go's and Rust's `test`
-  are run for real by the tests; the rest are unrun defaults. It runs
-  nothing, and reads only the manifests and test files `Expect` needs.
+  good run is left out and noted, never expected. A Node project (ecosystem
+  `typescript`) is found by its `package.json`, not by the walk's markers;
+  `docs/node-checks.md` says what its check is and is kept true to the code.
+  `nodeproject.go` finds projects and members, `nodelock.go` reads lockfiles,
+  `nodescript.go` the test script, `nodeplan.go` and `nodefiles.go` make the
+  check: `Setup` installs from the lockfile and is not part of the plan, so a
+  caller in place never runs it; `Unproven` says why a pass is not
+  definitive, said once for many packages (`nodesay.go`); `Report.Skipped`
+  lists projects with no check. `Expect` comes from `nodeselect.go` (which
+  files, over `nodeconfig.go` and `nodeglob.go`) and `nodeexpect.go` (which
+  tests, over the scanner `nodescan.go` and `nodetests.go`), with what is
+  scanned bounded. Only Go's, Rust's and Node's `test` are run for real by
+  the tests, Node's where node, pnpm and the npm cache allow; the rest are
+  unrun defaults. It runs nothing, and reads only manifests, lockfiles,
+  configs and the test files `Expect` needs.
 - `reader`: `Read(name, r, opts)` turns a test run's output (`exit`,
-  `go-test-json`, `cargo-test`, `tap`, `junit`) into a bounded `Summary`.
+  `go-test-json`, `cargo-test`, `js-test`, `tap`, `junit`) into a bounded
+  `Summary`. `js-test` reads the JSON report of vitest or jest, or the lines
+  of `JSTestNodeReporter` for `node --test`, from merged output; it names
+  files relative to `Options.Root`, which the caller sets to the real path.
   The output is written by project code: every string in a `Failure` is
   untrusted text. `cargo-test` reads stdout and stderr merged, where a header
   of cargo's can come early or late, or inside a line of libtest's:

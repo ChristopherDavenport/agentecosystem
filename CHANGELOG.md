@@ -5,6 +5,37 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- `reader`: `js-test` reads the merged output of one run of vitest, jest or
+  `node --test` (with `JSTestNodeReporter`) into counts, failures and
+  `Summary.Ran`, one result for each test. Output with no report is a
+  failure. `Options.Root` names files relative to the project.
+- `checks`: a Node project's `test` check is read from its `package.json` as
+  it was at the start: vitest (2 and later), jest (29 and later) or
+  `node --test` called directly and judged by its report, one command for the
+  project or one for each workspace member, over npm or pnpm. The person's
+  test files, snapshots and runner configs are laid back, and configs the tree
+  does not have are removed. `Expect` lists the test files and the tests
+  whose titles can be read. `docs/node-checks.md` has the rules.
+- `checks`: `Default.Setup`, the commands a made place runs before the plan
+  (the install from the lockfile; never run it in the person's directory),
+  `Default.Unproven`, why a pass is not definitive, `Report.Skipped`, the
+  projects that get no check, and `Expected.Any`, a file that must have
+  reported some test.
+
+### Changed
+
+- `checks`: the Node check was `npm test` for every directory with a
+  `tsconfig.json` or `package.json`. It is now that, or `pnpm test`, only
+  where the script is not understood, with `Unproven` saying so; a project
+  with no `package.json`, no test script or no lockfile of npm's or pnpm's
+  gets no check.
+- `checks`: `Expected` has a new field, so an unkeyed literal of it no longer
+  compiles.
+
 ## v0.0.6 - 2026-12-24
 
 ### Added
