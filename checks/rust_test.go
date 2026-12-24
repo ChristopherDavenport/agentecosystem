@@ -62,15 +62,17 @@ func TestRustExtrasRemoveManifestsAndEnv(t *testing.T) {
 			manifests: []string{"Cargo.toml", "Cargo.lock", ".cargo", "build.rs"},
 		},
 		{
+			// The tree derived from is a working tree, with an ignored
+			// target that the run does not have.
 			name: "a build directory in the tree", files: []string{"Cargo.toml", "target/debug/x"},
-			remove:    settings(""),
+			remove:    slices.Concat(settings(""), target("")),
 			manifests: []string{"Cargo.toml", "Cargo.lock", "build.rs"},
-			note:      "can hold old test binaries",
 		},
 		{
 			name: "a directory the grammar cannot name", files: []string{"has[glob]/Cargo.toml"},
-			dir:       "has[glob]",
-			remove:    slices.Concat(settings(""), []string{"Cargo.toml", "Cargo.lock"}),
+			dir:    "has[glob]",
+			remove: slices.Concat(settings(""), []string{"Cargo.toml", "Cargo.lock"}),
+			// Its own target is among what cannot be named.
 			manifests: []string{"has[glob]/Cargo.toml", "has[glob]/Cargo.lock", "has[glob]/build.rs"},
 			note:      "cannot be kept out of has[glob]",
 		},
@@ -431,11 +433,11 @@ func falsePassIsStopped(t *testing.T, root string, d Default) {
 }
 
 // A binary built from other tests and dated ahead is up to date to cargo.
+// The check is derived from the tree with the target directory in it.
 func TestCargoStaleTargetIsRemoved(t *testing.T) {
 	root := cargoTree(t, map[string]string{"Cargo.toml": rustManifest("m"), "src/lib.rs": "", "tests/it.rs": failingRust})
-	d := derivedRust(t, root)
 	writeFile(t, root, "tests/it.rs", "#[test]\nfn breaks() {}\n")
-	if s, err := runCargo(t, root, d); err != nil {
+	if s, err := runCargo(t, root, derivedRust(t, root)); err != nil {
 		t.Fatalf("%v: %+v", err, s)
 	}
 	later := time.Now().Add(24 * time.Hour)
@@ -449,7 +451,7 @@ func TestCargoStaleTargetIsRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, root, "tests/it.rs", failingRust) // laid back from the pin
-	falsePassIsStopped(t, root, d)
+	falsePassIsStopped(t, root, derivedRust(t, root))
 }
 
 // A workspace above the project sets the profiles it is built with.

@@ -491,6 +491,11 @@ fn configured_out() {}
 	}
 	// Source the test calls ends its binary, and cargo still succeeds.
 	write("crates/a/src/lib.rs", "pub fn one() -> i32 {\n    std::process::exit(0)\n}\n")
+	// A run starts with no target directory. Without that, cargo tells by
+	// time, and a clock that steps back leaves it the binary built before.
+	if err := os.RemoveAll(filepath.Join(root, "target")); err != nil {
+		t.Fatal(err)
+	}
 	s, runErr = runCargo(t, root, d)
 	missing, _, _ := Judge(d.Expect, s)
 	if runErr != nil || !slices.Contains(missing, "my-a::it.works") || slices.ContainsFunc(missing, func(m string) bool { return !strings.HasPrefix(m, "my-a::it.") }) {

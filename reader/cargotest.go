@@ -152,7 +152,14 @@ type cargoReader struct {
 // A test can write to the output itself, past libtest's capture, as a
 // process it starts does. A libtest run among a binary's lines, before
 // cargo has gone on, is such a run and is not counted; so a test's own
-// line that lands in the middle of one is lost with it.
+// line that lands in the middle of one is lost with it, and a run holding
+// that test to a list finds it missing. A child that runs cargo itself
+// prints cargo's headers too, and its run is taken for the next binary's.
+//
+// A binary with its own harness prints no block, so where there is one the
+// headers cannot be paired with the blocks at the end. A header that then
+// overtakes the lines of the binary before it, as can happen where stdout
+// and stderr are carried apart, misnames that binary's tests.
 //
 // The output is written by project code and can be forged like any test
 // output; the reader is for the summary.

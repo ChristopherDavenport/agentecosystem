@@ -257,19 +257,74 @@ func mapStrings(in []string, f func(string) string) []string {
 	return out
 }
 
+// repoTop is the outermost repository a project directory is in: the
+// top-most directory from the tree's root down to dir that holds an entry
+// named .git. found is false when none is seen on the way, as in a tree
+// without git or one that does not show it.
+//
+// A tool reads files in every directory above a project, and a check may
+// name none above this one: a place that holds several repositories refuses
+// a whole plan whose literal or dir/** pattern lies in none of them, and what
+// is in no repository is not carried into a run.
+func repoTop(fsys fs.FS, dir string) (top string, found bool) {
+	rest := dir
+	for {
+		if _, err := fs.Stat(fsys, path.Join(top, ".git")); err == nil {
+			return top, true
+		}
+		if rest == "" {
+			return "", false
+		}
+		var next string
+		next, rest, _ = strings.Cut(rest, "/")
+		top = path.Join(top, next)
+	}
+}
+
+// upTo are dir and each directory above it, up to top.
+func upTo(dir, top string) []string {
+	out := []string{dir}
+	for dir != top && dir != "" {
+		if dir = path.Dir(dir); dir == "." {
+			dir = ""
+		}
+		out = append(out, dir)
+	}
+	return out
+}
+
 // goExtras adds to a Go check what depends on the tree: the files that
 // must stay absent when the person's tree has none (a go.work or a vendor
 // directory the model adds can change which code the tests build
 // against), and, for the test check, the tests the person's files
-// declare.
+// declare. Go looks for go.work in every parent, so it is each directory up
+// to the repository's top, or the tree's root alone where no repository is
+// seen; one the tree has is a manifest.
 func goExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 	absent := func(name string) bool {
 		_, err := fs.Stat(fsys, name)
 		return errors.Is(err, fs.ErrNotExist)
 	}
-	for _, f := range []string{"go.work", "go.work.sum"} {
-		if absent(f) {
-			d.Plan.Remove = append(d.Plan.Remove, f)
+
+	levels := []string{""}
+	if top, found := repoTop(fsys, dir); found {
+		levels = upTo(dir, top)
+	}
+	for _, up := range levels {
+		refused := false
+		for _, f := range []string{"go.work", "go.work.sum"} {
+			name := path.Join(up, f)
+			switch _, err := agentworkspace.ParseRestore(name); {
+			case !absent(name):
+				d.Manifests = append(d.Manifests, name)
+			case err == nil:
+				d.Plan.Remove = append(d.Plan.Remove, name)
+			default:
+				refused = true
+			}
+		}
+		if refused {
+			notes = append(notes, fmt.Sprintf("a go.work cannot be kept out of %s: the pattern grammar refuses its name", up))
 		}
 	}
 	vendor := path.Join(dir, "vendor")
@@ -297,16 +352,20 @@ func goExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 //   - .cargo/config.toml (or config), which cargo reads, and
 //     rust-toolchain.toml (or rust-toolchain), which rustup reads, in the
 //     project's directory and in each one above it: a runner that runs
-//     nothing, a toolchain that is a path. A pattern matches what the tree
-//     holds, which for a symbolic link called .cargo is the link and not
+//     nothing, a toolchain that is a path. Above is up to the repository's
+//     top (repoTop), or the tree's root where none is seen. A pattern
+//     matches what the tree holds, which for a symbolic link called .cargo is the link and not
 //     the files read through it, so .cargo is kept out too where it is no
 //     link already. A literal matches no directory, only such a link.
 //   - Cargo.toml and Cargo.lock above the project: a workspace there, with
 //     its profiles and patches, changes the build.
 //
-// A target directory the person's tree has not is removed: cargo tells by
-// time whether a binary is up to date, so one built before the person's
-// tests were laid back can be run in place of them.
+// The project's target directory is always removed, whether or not the tree
+// derived from has one: that is a working tree, where an ignored target
+// usually is. A run holds only what git does not ignore, so all that is lost
+// is a project that keeps source in a directory cargo writes to. Cargo
+// tells by time whether a binary is up to date, so one built before the
+// person's tests were laid back can be run in place of them.
 //
 // Every Cargo.toml found in the project is a manifest, since it says what
 // is built and tested, and so is the build.rs beside it, there or not. A
@@ -344,7 +403,8 @@ func rustExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 		}
 	}
 
-	for up := dir; ; {
+	top, _ := repoTop(fsys, dir) // "" where none is seen
+	for _, up := range upTo(dir, top) {
 		cargo := path.Join(up, ".cargo")
 		if e, known := treeEntry(fsys, up, ".cargo"); known && (e == nil || e.IsDir()) {
 			keepOut(up, cargo)
@@ -358,20 +418,10 @@ func rustExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 			settle(up, path.Join(up, "Cargo.toml"))
 			settle(up, path.Join(up, "Cargo.lock"))
 		}
-		if up == "" {
-			break
-		}
-		if up = path.Dir(up); up == "." {
-			up = ""
-		}
 	}
 
 	target := path.Join(dir, "target")
-	if e, known := treeEntry(fsys, dir, "target"); known && e == nil {
-		keepOut(dir, target, target+"/**")
-	} else if known {
-		notes = append(notes, fmt.Sprintf("the tree holds %s: a build directory in it can hold old test binaries, which a run may take for up to date", target))
-	}
+	keepOut(dir, target, target+"/**")
 	for _, at := range refused {
 		notes = append(notes, fmt.Sprintf("cargo and rustup settings and build output cannot be kept out of %s: the pattern grammar refuses its name", at))
 	}
@@ -386,7 +436,16 @@ func rustExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 	if kind == "test" {
 		var more []string
 		d.Expect, more, d.ExpectNotes = rustExpectedTests(fsys, dir, found)
-		show(more...)
+		// A manifest can name a file above the repository.
+		for _, name := range more {
+			at := path.Dir(name)
+			if at == "." {
+				at = ""
+			}
+			if at == top || !slices.Contains(upTo(top, ""), at) {
+				show(name)
+			}
+		}
 	}
 	return notes
 }

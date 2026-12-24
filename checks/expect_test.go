@@ -290,6 +290,12 @@ func TestGoExtrasRemoveManifestsAndEnv(t *testing.T) {
 					t.Errorf("%s: %v", d.Name, err)
 				}
 				want := []string{filepath.ToSlash(filepath.Join(tt.dir, "go.mod")), filepath.ToSlash(filepath.Join(tt.dir, "go.sum"))}
+				if tt.name == "all present" {
+					want = append(want, "go.work", "go.work.sum")
+				}
+				if tt.name == "go.work present" {
+					want = append(want, "go.work")
+				}
 				if !slices.Equal(d.Default.Manifests, want) {
 					t.Errorf("%s: manifests = %v, want %v", d.Name, d.Default.Manifests, want)
 				}
