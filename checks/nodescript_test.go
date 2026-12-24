@@ -1,0 +1,92 @@
+package checks
+
+import (
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The scripts are those of real projects, and then what must be refused.
+func TestReadScript(t *testing.T) {
+	tests := []struct {
+		script  string
+		runner  string
+		args    []string
+		paths   []string
+		configs []string
+		env     map[string]string
+		why     string // of a script that is not understood
+	}{
+		{script: "vitest run", runner: "vitest"},
+		{script: "vitest --run", runner: "vitest"},
+		{script: "vitest", runner: "vitest"},
+		{script: "vitest watch", runner: "vitest"},
+		{script: "vitest run --passWithNoTests", runner: "vitest", args: []string{"--passWithNoTests"}},
+		{script: "vitest run --config vitest.test.config.ts", runner: "vitest", args: []string{"--config", "vitest.test.config.ts"}, configs: []string{"vitest.test.config.ts"}},
+		{script: "vitest run -c=cfg/v.ts", runner: "vitest", args: []string{"-c=cfg/v.ts"}, configs: []string{"cfg/v.ts"}},
+		{script: "jest", runner: "jest"},
+		{script: "npx jest --runInBand", runner: "jest", args: []string{"--runInBand"}},
+		{script: "jest --config='jest.e2e.json' src", runner: "jest", args: []string{"--config=jest.e2e.json", "src"}, paths: []string{"src"}, configs: []string{"jest.e2e.json"}},
+		{script: "NODE_OPTIONS=--experimental-vm-modules jest --coverage", runner: "jest", env: map[string]string{"NODE_OPTIONS": "--experimental-vm-modules"}},
+		{script: `TZ="Europe/London" CI=true vitest run --reporter verbose --outputFile out.xml --silent`, runner: "vitest", env: map[string]string{"TZ": "Europe/London", "CI": "true"}},
+		{script: "vitest run --reporter=junit --outputFile.junit=x", why: "--outputFile.junit=x"},
+		{script: "vitest run --coverage --coverage.reporter lcov --coverage.all --color src", runner: "vitest", args: []string{"src"}, paths: []string{"src"}},
+		{script: "vitest run --coverage=false --silent true", runner: "vitest"},
+		{script: "node --test", runner: "node", args: []string{"--test"}},
+		{script: "node --test src/*.test.js", runner: "node", args: []string{"--test", "src/*.test.js"}, paths: []string{"src/*.test.js"}},
+		{script: "node --test scripts/*.test.mjs", runner: "node", args: []string{"--test", "scripts/*.test.mjs"}, paths: []string{"scripts/*.test.mjs"}},
+		{script: "node --no-warnings=ExperimentalWarning --test test/*.test.ts", runner: "node", args: []string{"--no-warnings=ExperimentalWarning", "--test", "test/*.test.ts"}, paths: []string{"test/*.test.ts"}},
+		{script: "node --test --test-reporter=dot --test-reporter-destination=stdout test/*.test.ts", runner: "node", args: []string{"--test", "test/*.test.ts"}, paths: []string{"test/*.test.ts"}},
+		{script: "node --import tsx -r ./setup.cjs --test --test-concurrency 1 'test/**/*.ts'", runner: "node", args: []string{"--import", "tsx", "-r", "./setup.cjs", "--test", "--test-concurrency", "1", "test/**/*.ts"}, paths: []string{"test/**/*.ts"}},
+
+		{script: "playwright test", why: "not vitest, jest or node --test"},
+		{script: "pnpm -r test", why: "calls \"pnpm\""},
+		{script: "cd server && npm test", why: "uses the shell"},
+		{script: "npm run test:scripts && npm run test --workspaces --if-present", why: "uses the shell"},
+		{script: "vitest run; true", why: "uses the shell"},
+		{script: "vitest run | tee log", why: "uses the shell"},
+		{script: "vitest run > log", why: "uses the shell"},
+		{script: "vitest run $EXTRA", why: "uses the shell"},
+		{script: `vitest run "$EXTRA"`, why: "shell would change"},
+		{script: "vitest run `ls`", why: "uses the shell"},
+		{script: "vitest run 'src", why: "does not close"},
+		{script: "vitest run # all of them", why: "uses the shell"},
+		{script: "tsc -b && vitest run", why: "uses the shell"},
+		{script: "tsc", why: "calls \"tsc\""},
+		{script: "vitest related src/a.ts", why: "runs vitest \"related\""},
+		{script: "vitest typecheck", why: "runs vitest \"typecheck\""},
+		{script: "vitest run --shard=1/2", why: "not known"},
+		{script: "vitest run -t name", why: "\"-t\", which is not known"},
+		{script: "jest --watch", why: "not known"},
+		{script: "jest --config", why: "no value"},
+		{script: "jest --reporters default jest-junit", why: "more than one word"},
+		{script: "node test.js", why: "before --test"},
+		{script: "node test.js --test", why: "before --test"},
+		{script: "node --experimental-vm-modules node_modules/jest/bin/jest.js", why: "before --test"},
+		{script: "node --no-warnings", why: "without --test"},
+		{script: "node --test --test-isolation=none", why: "not known"},
+		{script: "node --test --experimental-test-coverage", why: "not known"},
+		{script: "NODE_OPTIONS=--test-isolation=none node --test", why: "NODE_OPTIONS"},
+		{script: "cross-env CI=1 jest", why: "calls \"cross-env\""},
+		{script: "CI=1", why: "calls no runner"},
+		{script: strings.Repeat("a", maxScriptBytes+1), why: "too long"},
+	}
+	for _, tt := range tests {
+		got, err := readScript(tt.script)
+		if tt.why != "" {
+			if err == nil || !strings.Contains(err.Error(), tt.why) {
+				t.Errorf("%q: %v, want a reason with %q", tt.script, err, tt.why)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%q: %v", tt.script, err)
+			continue
+		}
+		if got.runner != tt.runner || !slices.Equal(got.args, tt.args) || !slices.Equal(got.paths, tt.paths) ||
+			!slices.Equal(got.configs, tt.configs) || !maps.Equal(got.env, tt.env) {
+			t.Errorf("%q = %+v", tt.script, got)
+		}
+	}
+}
