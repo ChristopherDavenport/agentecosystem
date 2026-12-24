@@ -275,6 +275,7 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 			return fmt.Errorf("lsp: reading the locations: %w", err)
 		}
 		f := &files{s: q.s}
+		res.Locations = []Location{}
 		for i, l := range locs {
 			if len(res.Locations) >= q.s.m.opts.MaxLocations {
 				q.meta.Truncated = true
@@ -286,6 +287,9 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 		return nil
 	})
 	res.Meta = meta
+	if !meta.Answered {
+		res.Locations = []Location{} // an earlier try's answer is not one
+	}
 	return res, err
 }
 
@@ -334,6 +338,9 @@ func (m *Manager) Hover(ctx context.Context, p Position) (HoverResult, error) {
 		return nil
 	})
 	res.Meta = meta
+	if !meta.Answered {
+		res.Text = ""
+	}
 	return res, err
 }
 
@@ -434,6 +441,7 @@ func (m *Manager) Symbols(ctx context.Context, file string) (SymbolsResult, erro
 			}
 			return true
 		}
+		res.Symbols = []Symbol{}
 		walk(raw, "")
 		if q.meta.Truncated {
 			q.meta.More = countSymbols(raw) - len(res.Symbols)
@@ -441,6 +449,9 @@ func (m *Manager) Symbols(ctx context.Context, file string) (SymbolsResult, erro
 		return nil
 	})
 	res.Meta = meta
+	if !meta.Answered {
+		res.Symbols = []Symbol{}
+	}
 	return res, err
 }
 
@@ -474,7 +485,9 @@ func (f *files) symbol(uri string, r rawSymbol) Symbol {
 func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsResult, error) {
 	res := SymbolsResult{Symbols: []Symbol{}}
 	meta, err := m.acrossReady(ctx, func(s *server) (Meta, error) {
+		have := len(res.Symbols) // those of the servers asked before
 		part, err := m.askServer(ctx, s, "", func(ctx context.Context, q *asked) error {
+			res.Symbols = res.Symbols[:have]
 			var raw []rawSymbol
 			if err := q.sess.conn.Call(ctx, "workspace/symbol", map[string]any{"query": query}, &raw); err != nil {
 				return err
@@ -490,6 +503,9 @@ func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsRe
 			}
 			return nil
 		})
+		if !part.Answered {
+			res.Symbols = res.Symbols[:have]
+		}
 		return part, err
 	})
 	res.Meta = meta
@@ -562,6 +578,7 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 		if edit == nil {
 			return &notAnswered{state: StateReady, msg: "the server cannot rename the symbol at that position"}
 		}
+		res.Files, res.Unsupported = []FileEdits{}, nil
 		opts := q.s.m.opts
 		f := &files{s: q.s}
 		named := func(uri string) string {
@@ -669,6 +686,9 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 		return nil
 	})
 	res.Meta = meta
+	if !meta.Answered {
+		res.Files, res.Unsupported = []FileEdits{}, nil
+	}
 	return res, err
 }
 

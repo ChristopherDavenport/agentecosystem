@@ -21,6 +21,8 @@ import (
 type session struct {
 	conn *jsonrpc.Conn
 	gen  int
+	// load is nil unless the pair has AwaitQuiescent.
+	load *loading
 }
 
 // server is one pair's state machine and what its process holds.
@@ -43,6 +45,7 @@ type server struct {
 	lastUsed   time.Time
 	stoppedFor string // the pair this one was stopped for, until it starts again
 	conn       *jsonrpc.Conn
+	load       *loading // what conn's server says about loading
 	proc       agentworkspace.Process
 	cancel     context.CancelFunc
 	printed    []byte // the tail of what the server logged
@@ -164,7 +167,7 @@ func (s *server) acquire(ctx context.Context) (sess session, stopped []string, e
 		s.mu.Lock()
 		switch s.state {
 		case StateReady:
-			sess := session{conn: s.conn, gen: s.gen}
+			sess := session{conn: s.conn, gen: s.gen, load: s.load}
 			s.inflight++
 			s.lastUsed = s.m.opts.now()
 			s.mu.Unlock()
@@ -374,12 +377,24 @@ func (s *server) run(ctx context.Context, gen int) {
 		}
 		return
 	}
-	conn := jsonrpc.NewConn(proc.Stdout(), proc.Stdin(), jsonrpc.WithNotificationHandler(s.notification))
+	var load *loading
+	handle := s.notification
+	if s.pair.AwaitQuiescent {
+		load = newLoading()
+		handle = func(method string, params json.RawMessage) {
+			if method == "experimental/serverStatus" {
+				load.status(params, m.opts.MaxFailureBytes)
+				return
+			}
+			s.notification(method, params)
+		}
+	}
+	conn := jsonrpc.NewConn(proc.Stdout(), proc.Stdin(), jsonrpc.WithNotificationHandler(handle))
 
 	s.mu.Lock()
 	current := s.gen == gen && s.state == StateStarting
 	if current {
-		s.conn, s.proc = conn, proc
+		s.conn, s.proc, s.load = conn, proc, load
 	}
 	s.mu.Unlock()
 	if !current {
@@ -421,6 +436,9 @@ func (s *server) run(ctx context.Context, gen int) {
 		fail(fmt.Sprintf("initialize failed: %v", err))
 		return
 	}
+	if load != nil && answersPulls(result) {
+		load.setPulls()
+	}
 	if err := conn.Notify(ctx, "initialized", struct{}{}); err != nil {
 		fail(fmt.Sprintf("initialized could not be sent: %v", err))
 		return
@@ -431,6 +449,19 @@ func (s *server) run(ctx context.Context, gen int) {
 		return
 	}
 	go s.watch(session{conn: conn, gen: gen})
+}
+
+// answersPulls says whether the answer to initialize offers pull
+// diagnostics.
+func answersPulls(result json.RawMessage) bool {
+	var r struct {
+		Capabilities struct {
+			DiagnosticProvider json.RawMessage `json:"diagnosticProvider"`
+		} `json:"capabilities"`
+	}
+	p := json.Unmarshal(result, &r)
+	v := string(r.Capabilities.DiagnosticProvider)
+	return p == nil && v != "" && v != "null"
 }
 
 // watch moves a ready server to failed when its connection ends.
@@ -481,12 +512,15 @@ func (s *server) stopWith(onlyIdle bool, forPair string) bool {
 	if s.state == StateStarting {
 		close(s.ready)
 	}
-	conn, proc, cancel := s.conn, s.proc, s.cancel
+	conn, proc, cancel, load := s.conn, s.proc, s.cancel, s.load
 	s.state = StateOff
 	s.gen++
 	s.failure = ""
-	s.conn, s.proc, s.cancel = nil, nil, nil
+	s.conn, s.proc, s.cancel, s.load = nil, nil, nil, nil
 	s.mu.Unlock()
+	if load != nil {
+		load.end()
+	}
 	if conn != nil {
 		conn.Close()
 	}
@@ -515,11 +549,14 @@ func (s *server) shutdown(bound time.Duration) {
 	if state == StateStarting {
 		close(s.ready)
 	}
-	conn, proc, cancel := s.conn, s.proc, s.cancel
+	conn, proc, cancel, load := s.conn, s.proc, s.cancel, s.load
 	s.state = StateOff
 	s.gen++
-	s.conn, s.proc, s.cancel = nil, nil, nil
+	s.conn, s.proc, s.cancel, s.load = nil, nil, nil, nil
 	s.mu.Unlock()
+	if load != nil {
+		load.end() // the waiting queries do not wait for the shutdown
+	}
 	if conn != nil && state == StateReady {
 		ctx, done := s.m.withBound(context.Background(), bound)
 		if err := conn.Call(ctx, "shutdown", nil, nil); err == nil {
@@ -546,7 +583,7 @@ func (s *server) shutdown(bound time.Duration) {
 func (s *server) initializeParams() map[string]any {
 	uri := fileURI(s.root)
 	name := path.Base(s.root)
-	return map[string]any{
+	params := map[string]any{
 		"processId": nil,
 		"clientInfo": map[string]any{
 			"name": "agentecosystem",
@@ -581,4 +618,11 @@ func (s *server) initializeParams() map[string]any {
 			},
 		},
 	}
+	if s.pair.AwaitQuiescent {
+		params["capabilities"].(map[string]any)["experimental"] = map[string]any{"serverStatusNotification": true}
+	}
+	if len(s.pair.InitializationOptions) > 0 {
+		params["initializationOptions"] = s.pair.InitializationOptions
+	}
+	return params
 }

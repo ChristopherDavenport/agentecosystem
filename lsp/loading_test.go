@@ -1,0 +1,594 @@
+package lsp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
+)
+
+var waitingPair = Pair{
+	Ecosystem:             "go",
+	Command:               []string{"gopls"},
+	Globs:                 []string{"**/*.go"},
+	LanguageID:            "go",
+	AwaitQuiescent:        true,
+	InitializationOptions: json.RawMessage(`{"checkOnSave":false}`),
+}
+
+// loadingEnv is a place with a waiting pair and a server that answers
+// definition with one location in b.go. The query bound passes only when
+// the test sends on expire, which one running query takes.
+type loadingEnv struct {
+	t      *testing.T
+	ws     *fakeWS
+	m      *Manager
+	expire chan time.Time
+}
+
+func newLoadingEnv(t *testing.T, opts Options, configure func(ws *fakeWS, f *fakeServer), pairs ...Pair) *loadingEnv {
+	t.Helper()
+	e := &loadingEnv{t: t, ws: newEnv(t, basicFiles, true), expire: make(chan time.Time)}
+	e.ws.configure = func(f *fakeServer) {
+		f.on("textDocument/definition", func(context.Context, jsonRaw) (any, error) {
+			return loc(e.ws.uri("b.go"), 2, 5, 6), nil
+		})
+		if configure != nil {
+			configure(e.ws, f)
+		}
+	}
+	opts.Allow = AllowAll
+	opts.QueryTimeout = time.Hour
+	opts.after = func(d time.Duration) <-chan time.Time {
+		if d == time.Hour {
+			return e.expire
+		}
+		return time.After(d)
+	}
+	if pairs == nil {
+		pairs = []Pair{waitingPair}
+	}
+	e.m = newManager(t, e.ws, opts, pairs...)
+	return e
+}
+
+// start starts the server and returns it, having said nothing yet.
+func (e *loadingEnv) start() *fakeServer {
+	e.t.Helper()
+	res, err := e.m.Start(tctx(e.t), "go", "")
+	if err != nil || res.Status.State != StateReady {
+		e.t.Fatalf("start = %+v, %v", res, err)
+	}
+	return e.ws.server(0)
+}
+
+// say sends a status and waits until the manager has it.
+func (e *loadingEnv) say(quiescent bool, health, message string) {
+	e.t.Helper()
+	s := e.m.servers[0]
+	s.mu.Lock()
+	l := s.load
+	s.mu.Unlock()
+	l.mu.Lock()
+	changed := l.changed
+	l.mu.Unlock()
+	e.ws.server(0).status(quiescent, health, message)
+	select {
+	case <-changed:
+	case <-time.After(testWait):
+		e.t.Fatal("the status did not arrive")
+	}
+}
+
+type answered struct {
+	res LocationsResult
+	err error
+}
+
+func (e *loadingEnv) define(ctx context.Context) <-chan answered {
+	ch := make(chan answered, 1)
+	go func() {
+		res, err := e.m.Definition(ctx, Position{File: "a.go", Line: 3, Column: 6})
+		ch <- answered{res, err}
+	}()
+	return ch
+}
+
+// waiting returns once a query has sent its file and, since the server is
+// loading, cannot go on.
+func (e *loadingEnv) waiting(ch <-chan answered) {
+	e.t.Helper()
+	f := e.ws.server(0)
+	eventually(e.t, "didOpen", func() bool { return len(f.calls("textDocument/didOpen")) > 0 })
+	select {
+	case a := <-ch:
+		e.t.Fatalf("the query did not wait: %+v, %v", a.res, a.err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	if n := len(f.calls("textDocument/definition")); n != 0 {
+		e.t.Fatalf("asked %d times while loading", n)
+	}
+}
+
+func got(t *testing.T, ch <-chan answered) LocationsResult {
+	t.Helper()
+	select {
+	case a := <-ch:
+		if a.err != nil {
+			t.Fatalf("query: %v", a.err)
+		}
+		return a.res
+	case <-time.After(testWait):
+		t.Fatal("the query did not return")
+		return LocationsResult{}
+	}
+}
+
+func wantAnswer(t *testing.T, res LocationsResult) {
+	t.Helper()
+	if !res.Answered || len(res.Locations) != 1 || res.Locations[0].File != "b.go" {
+		t.Fatalf("res = %+v", res)
+	}
+}
+
+func wantUnanswered(t *testing.T, res LocationsResult, words string) {
+	t.Helper()
+	if res.Answered || len(res.Locations) != 0 || !strings.Contains(res.Message, words) {
+		t.Fatalf("res = %+v, want unanswered with %q", res, words)
+	}
+}
+
+func TestLoadingBoundPasses(t *testing.T) {
+	tests := []struct {
+		name string
+		say  bool // whether the server says it is loading, or nothing
+	}{
+		{"never any status", false},
+		{"loading", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newLoadingEnv(t, Options{}, nil)
+			e.start()
+			if tt.say {
+				e.say(false, "ok", "")
+			}
+			ch := e.define(tctx(t))
+			e.waiting(ch)
+			// Nothing else waits on the query that waits.
+			if st := e.m.Status()[0]; st.State != StateReady {
+				t.Fatalf("status = %+v", st)
+			}
+			e.expire <- time.Time{}
+			res := got(t, ch)
+			wantUnanswered(t, res, "still loading the project; ask again")
+			if res.State != StateReady || res.Server.State != StateReady || res.Server.Starts != 1 {
+				t.Fatalf("meta = %+v", res.Meta)
+			}
+			e.say(true, "ok", "")
+			wantAnswer(t, got(t, e.define(tctx(t))))
+		})
+	}
+}
+
+func TestLoadingEndsLate(t *testing.T) {
+	e := newLoadingEnv(t, Options{}, nil)
+	f := e.start()
+	ch := e.define(tctx(t))
+	e.waiting(ch)
+	f.status(false, "ok", "")
+	f.status(true, "ok", "")
+	wantAnswer(t, got(t, ch))
+
+	// A reload later on: the next query waits again.
+	e.say(false, "ok", "")
+	ch = e.define(tctx(t))
+	select {
+	case a := <-ch:
+		t.Fatalf("the query did not wait for the reload: %+v", a.res)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if n := len(f.calls("textDocument/definition")); n != 1 {
+		t.Fatalf("definition calls = %d", n)
+	}
+	f.status(true, "ok", "")
+	wantAnswer(t, got(t, ch))
+}
+
+// The server's answer to the question it is asked first, and whether it
+// begins to load again before answering, as rust-analyzer does when a
+// change it has not yet taken up makes it reload.
+func TestLoadingAsksAgain(t *testing.T) {
+	gone := &jsonrpc.Error{Code: codeContentModified, Message: "content modified"}
+	cancelled := &jsonrpc.Error{Code: codeServerCancelled, Message: "server cancelled the request"}
+	tests := []struct {
+		name    string
+		reloads int     // the calls before which the server says it loads
+		errs    []error // the errors of the first calls
+		calls   int
+		words   string // of the message when unanswered
+	}{
+		{name: "content modified once", errs: []error{gone}, calls: 2},
+		{name: "server cancelled once", errs: []error{cancelled}, calls: 2},
+		{name: "content modified twice", errs: []error{gone, gone}, calls: 2, words: "ask again"},
+		{name: "reload during the query", reloads: 1, calls: 2},
+		{name: "reload during both", reloads: 2, calls: 2, words: "still loading"},
+		{name: "reload and content modified", reloads: 1, errs: []error{gone}, calls: 2},
+		{name: "another error is not asked again", errs: []error{&jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "boom"}}, calls: 1, words: "returned an error: boom"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var n atomic.Int32
+			e := newLoadingEnv(t, Options{}, func(ws *fakeWS, f *fakeServer) {
+				f.on("textDocument/definition", func(context.Context, jsonRaw) (any, error) {
+					i := int(n.Add(1)) - 1
+					if i < tt.reloads {
+						f.status(false, "ok", "")
+						go func() {
+							time.Sleep(10 * time.Millisecond)
+							f.status(true, "ok", "")
+						}()
+					}
+					if i < len(tt.errs) {
+						return nil, tt.errs[i]
+					}
+					return loc(ws.uri("b.go"), 2, 5, 6), nil
+				})
+			})
+			e.start()
+			e.say(true, "ok", "")
+			res := got(t, e.define(tctx(t)))
+			if tt.words == "" {
+				wantAnswer(t, res)
+			} else {
+				wantUnanswered(t, res, tt.words)
+			}
+			if int(n.Load()) != tt.calls || res.Server.State != StateReady {
+				t.Fatalf("calls = %d, want %d; %+v", n.Load(), tt.calls, res.Server)
+			}
+		})
+	}
+}
+
+func TestLoadingHealth(t *testing.T) {
+	tests := []struct {
+		name, health, message, want string
+	}{
+		{name: "ok", health: "ok"},
+		{name: "a warning is not shown", health: "warning", message: "proc macros are off"},
+		{name: "error", health: "error", message: "cargo metadata failed", want: "reports an error, so the answer may be incomplete: cargo metadata failed"},
+		{name: "a long error is clipped", health: "error", message: strings.Repeat("x", 100), want: ": " + strings.Repeat("x", 40) + "..."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newLoadingEnv(t, Options{MaxFailureBytes: 40}, nil)
+			e.start()
+			e.say(true, tt.health, tt.message)
+			res := got(t, e.define(tctx(t)))
+			wantAnswer(t, res)
+			if tt.want == "" && res.Message != "" || !strings.HasSuffix(res.Message, tt.want) {
+				t.Fatalf("message = %q, want %q", res.Message, tt.want)
+			}
+		})
+	}
+}
+
+// A message already on the answer is kept beside the server's.
+func TestLoadingHealthJoinsMessage(t *testing.T) {
+	other := waitingPair
+	other.Ecosystem, other.Globs = "other", []string{"**/*.md"}
+	e := newLoadingEnv(t, Options{MaxRunning: 1}, nil, waitingPair, other)
+	if _, err := e.m.Start(tctx(t), "other", ""); err != nil {
+		t.Fatal(err)
+	}
+	ch := e.define(tctx(t))
+	eventually(t, "the second server", func() bool { return e.ws.startCount() == 2 && e.m.Status()[0].State == StateReady })
+	e.ws.server(1).status(true, "error", "no metadata")
+	res := got(t, ch)
+	wantAnswer(t, res)
+	if !strings.HasPrefix(res.Message, "stopped other to start go") || !strings.HasSuffix(res.Message, "incomplete: no metadata") {
+		t.Fatalf("message = %q", res.Message)
+	}
+}
+
+func TestLoadingWaitEnds(t *testing.T) {
+	tests := []struct {
+		name  string
+		end   func(t *testing.T, e *loadingEnv)
+		words string
+	}{
+		{"stop", func(t *testing.T, e *loadingEnv) {
+			if _, err := e.m.Stop(tctx(t), "go", ""); err != nil {
+				t.Error(err)
+			}
+		}, "stopped or restarted"},
+		{"close", func(t *testing.T, e *loadingEnv) {
+			if err := e.m.Close(); err != nil {
+				t.Error(err)
+			}
+		}, "stopped or restarted"},
+		{"close of a server that does not answer shutdown", func(t *testing.T, e *loadingEnv) {
+			release := make(chan struct{})
+			e.ws.server(0).on("shutdown", func(context.Context, jsonRaw) (any, error) {
+				<-release
+				return nil, nil
+			})
+			closed := make(chan error, 1)
+			go func() { closed <- e.m.Close() }()
+			t.Cleanup(func() { // after the query has returned
+				close(release)
+				if err := <-closed; err != nil {
+					t.Error(err)
+				}
+			})
+		}, "stopped or restarted"},
+		{"the server dies", func(_ *testing.T, e *loadingEnv) { e.ws.server(0).die() }, "ended"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newLoadingEnv(t, Options{CloseTimeout: time.Minute}, nil)
+			e.start()
+			ch := e.define(tctx(t))
+			e.waiting(ch)
+			tt.end(t, e)
+			wantUnanswered(t, got(t, ch), tt.words)
+		})
+	}
+}
+
+func TestLoadingCallerEnds(t *testing.T) {
+	e := newLoadingEnv(t, Options{}, nil)
+	e.start()
+	ctx, cancel := context.WithCancel(tctx(t))
+	ch := e.define(ctx)
+	e.waiting(ch)
+	cancel()
+	if a := <-ch; !errors.Is(a.err, context.Canceled) {
+		t.Fatalf("res = %+v, %v", a.res, a.err)
+	}
+}
+
+// A pair without the flag never waits, is told nothing new and reads no
+// status; a pair with it asks for the statuses and sends its options.
+func TestLoadingInitialize(t *testing.T) {
+	tests := []struct {
+		name string
+		pair Pair
+		want bool
+	}{
+		{"without", goPair, false},
+		{"with", waitingPair, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newLoadingEnv(t, Options{}, nil, tt.pair)
+			f := e.start()
+			var p struct {
+				Capabilities          map[string]json.RawMessage `json:"capabilities"`
+				InitializationOptions json.RawMessage            `json:"initializationOptions"`
+			}
+			if err := json.Unmarshal(f.calls("initialize")[0].Params, &p); err != nil {
+				t.Fatal(err)
+			}
+			experimental := string(p.Capabilities["experimental"])
+			options := string(p.InitializationOptions)
+			if tt.want {
+				if experimental != `{"serverStatusNotification":true}` || options != `{"checkOnSave":false}` {
+					t.Fatalf("initialize = %s, %s", experimental, options)
+				}
+				return
+			}
+			if experimental != "" || options != "" {
+				t.Fatalf("initialize = %s, %s", experimental, options)
+			}
+			f.status(false, "error", "not for this pair")
+			res := got(t, e.define(tctx(t)))
+			wantAnswer(t, res)
+			if res.Message != "" {
+				t.Fatalf("message = %q", res.Message)
+			}
+		})
+	}
+}
+
+// Without the flag an answer the server gave up on is its error, as ever.
+func TestContentModifiedWithoutTheFlag(t *testing.T) {
+	e := newLoadingEnv(t, Options{}, func(_ *fakeWS, f *fakeServer) {
+		f.on("textDocument/definition", func(context.Context, jsonRaw) (any, error) {
+			return nil, &jsonrpc.Error{Code: codeContentModified, Message: "content modified"}
+		})
+	}, goPair)
+	f := e.start()
+	wantUnanswered(t, got(t, e.define(tctx(t))), "returned an error: content modified")
+	if n := len(f.calls("textDocument/definition")); n != 1 {
+		t.Fatalf("calls = %d", n)
+	}
+}
+
+func TestLoadingWorkspaceSymbols(t *testing.T) {
+	var n atomic.Int32
+	e := newLoadingEnv(t, Options{}, func(ws *fakeWS, f *fakeServer) {
+		f.on("workspace/symbol", func(context.Context, jsonRaw) (any, error) {
+			// The first answer is given while loading begins again.
+			if n.Add(1) == 1 {
+				f.status(false, "ok", "")
+				f.status(true, "ok", "")
+			}
+			return []any{map[string]any{"name": "B", "kind": 12, "location": loc(ws.uri("b.go"), 2, 5, 6)}}, nil
+		})
+	})
+	e.start()
+	e.say(true, "ok", "")
+	res, err := e.m.WorkspaceSymbols(tctx(t), "B")
+	if err != nil || !res.Answered || len(res.Symbols) != 1 || n.Load() != 2 {
+		t.Fatalf("res = %+v, %v after %d calls", res, err, n.Load())
+	}
+}
+
+// pulling makes a fake server offer pull diagnostics and answer them.
+func pulling(answer func(f *fakeServer, call int) (any, error)) func(*fakeWS, *fakeServer) {
+	var n atomic.Int32
+	return func(_ *fakeWS, f *fakeServer) {
+		f.on("initialize", func(context.Context, jsonRaw) (any, error) {
+			return map[string]any{"capabilities": map[string]any{"diagnosticProvider": map[string]any{}}}, nil
+		})
+		f.on("textDocument/diagnostic", func(context.Context, jsonRaw) (any, error) {
+			return answer(f, int(n.Add(1))-1)
+		})
+	}
+}
+
+func full(messages ...string) map[string]any {
+	items := []map[string]any{}
+	for _, m := range messages {
+		items = append(items, map[string]any{"severity": 1, "message": m, "range": map[string]any{
+			"start": map[string]any{"line": 2, "character": 0}, "end": map[string]any{"line": 2, "character": 1},
+		}})
+	}
+	return map[string]any{"kind": "full", "items": items}
+}
+
+func TestPullDiagnostics(t *testing.T) {
+	gone := &jsonrpc.Error{Code: codeServerCancelled, Message: "server cancelled the request"}
+	tests := []struct {
+		name      string
+		answer    func(f *fakeServer, call int) (any, error)
+		file      string
+		answered  bool
+		settled   bool
+		messages  []string
+		unsettled int
+	}{
+		{name: "one file", file: "a.go", answered: true, settled: true, messages: []string{"bad"},
+			answer: func(*fakeServer, int) (any, error) { return full("bad"), nil }},
+		{name: "every open document", answered: true, settled: true, messages: []string{"bad"},
+			answer: func(*fakeServer, int) (any, error) { return full("bad"), nil }},
+		{name: "what was pulled replaces what was published", file: "a.go", answered: true, settled: true,
+			answer: func(f *fakeServer, _ int) (any, error) {
+				var p struct {
+					TextDocument struct {
+						URI string `json:"uri"`
+					} `json:"textDocument"`
+				}
+				_ = json.Unmarshal(f.calls("textDocument/diagnostic")[0].Params, &p)
+				f.publish(p.TextDocument.URI, nil, full("old")["items"].([]map[string]any)...)
+				return full(), nil
+			}},
+		{name: "cancelled once", file: "a.go", answered: true, settled: true, messages: []string{"bad"},
+			answer: func(_ *fakeServer, call int) (any, error) {
+				if call == 0 {
+					return nil, gone
+				}
+				return full("bad"), nil
+			}},
+		{name: "cancelled twice", file: "a.go",
+			answer: func(*fakeServer, int) (any, error) { return nil, gone }},
+		{name: "an answer with nothing in it", file: "a.go", answered: true, unsettled: 1,
+			answer: func(*fakeServer, int) (any, error) { return map[string]any{"kind": "unchanged"}, nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newLoadingEnv(t, Options{}, pulling(tt.answer))
+			e.start()
+			e.say(true, "ok", "")
+			// One document is open for the query with no file.
+			wantAnswer(t, got(t, e.define(tctx(t))))
+			res, err := e.m.Diagnostics(tctx(t), tt.file)
+			if err != nil || res.Answered != tt.answered || res.Settled != tt.settled || len(res.Unsettled) != tt.unsettled {
+				t.Fatalf("res = %+v, %v", res, err)
+			}
+			var messages []string
+			for _, d := range res.Diagnostics {
+				messages = append(messages, d.Message)
+			}
+			if strings.Join(messages, ",") != strings.Join(tt.messages, ",") || res.Total != len(tt.messages) {
+				t.Fatalf("diagnostics = %+v", res.Diagnostics)
+			}
+		})
+	}
+}
+
+func TestPullDiagnosticsUnanswered(t *testing.T) {
+	t.Run("loading", func(t *testing.T) {
+		e := newLoadingEnv(t, Options{}, pulling(func(*fakeServer, int) (any, error) { return full(), nil }))
+		f := e.start()
+		e.say(false, "ok", "")
+		ch := make(chan DiagnosticsResult, 1)
+		ctx := tctx(t)
+		go func() {
+			res, _ := e.m.Diagnostics(ctx, "a.go")
+			ch <- res
+		}()
+		eventually(t, "didOpen", func() bool { return len(f.calls("textDocument/didOpen")) == 1 })
+		e.expire <- time.Time{}
+		res := <-ch
+		if res.Answered || res.Settled || !strings.Contains(res.Message, "still loading") || len(f.calls("textDocument/diagnostic")) != 0 {
+			t.Fatalf("res = %+v", res)
+		}
+	})
+	t.Run("slower than the settle bound", func(t *testing.T) {
+		release := make(chan struct{})
+		e := newLoadingEnv(t, Options{SettleTimeout: 50 * time.Millisecond}, pulling(func(*fakeServer, int) (any, error) {
+			<-release
+			return full(), nil
+		}))
+		t.Cleanup(func() { close(release) })
+		e.start()
+		e.say(true, "ok", "")
+		res, err := e.m.Diagnostics(tctx(t), "a.go")
+		if err != nil || !res.Answered || res.Settled || len(res.Unsettled) != 1 || res.Unsettled[0].File != "a.go" {
+			t.Fatalf("res = %+v, %v", res, err)
+		}
+	})
+}
+
+// A waiting server with no pull diagnostics is waited on for its publish.
+func TestLoadingPublishedDiagnostics(t *testing.T) {
+	e := newLoadingEnv(t, Options{}, nil)
+	f := e.start()
+	e.say(true, "ok", "")
+	ch := make(chan DiagnosticsResult, 1)
+	ctx := tctx(t)
+	go func() {
+		res, _ := e.m.Diagnostics(ctx, "a.go")
+		ch <- res
+	}()
+	eventually(t, "didOpen", func() bool { return len(f.calls("textDocument/didOpen")) == 1 })
+	one := 1
+	f.publish(e.ws.uri("a.go"), &one, full("bad")["items"].([]map[string]any)...)
+	if res := <-ch; !res.Answered || !res.Settled || len(res.Diagnostics) != 1 {
+		t.Fatalf("res = %+v", res)
+	}
+	if n := len(f.calls("textDocument/diagnostic")); n != 0 {
+		t.Fatalf("pulled %d times", n)
+	}
+}
+
+func TestPairCarriesLoadingFields(t *testing.T) {
+	ws := newEnv(t, map[string]string{"Cargo.toml": "[package]\n"}, false)
+	pairs, _, err := Discover(tctx(t), ws, DiscoverOptions{Ecosystems: []string{"rust"}, Overrides: map[string][]string{"rust": {"ra"}}})
+	if err != nil || len(pairs) != 1 || !pairs[0].AwaitQuiescent || !json.Valid(pairs[0].InitializationOptions) {
+		t.Fatalf("pairs = %+v, %v", pairs, err)
+	}
+	want := string(pairs[0].InitializationOptions)
+	m := newManager(t, ws, Options{}, pairs...)
+	pairs[0].InitializationOptions[0] = 'x' // the caller's copy
+	m.Pairs()[0].InitializationOptions[0] = 'y'
+	p := m.Pairs()[0]
+	if !p.AwaitQuiescent || string(p.InitializationOptions) != want {
+		t.Fatalf("pair = %+v", p)
+	}
+	b, err := json.Marshal(p)
+	if err != nil || !strings.Contains(string(b), `"awaitQuiescent":true,"initializationOptions":{`) {
+		t.Fatalf("json = %s, %v", b, err)
+	}
+	p.InitializationOptions = json.RawMessage("{")
+	if _, err := NewManager(ws, []Pair{p}, Options{}); err == nil {
+		t.Fatal("options that are not JSON were accepted")
+	}
+}

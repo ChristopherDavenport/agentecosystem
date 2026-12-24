@@ -54,7 +54,9 @@ type DiagnosticsResult struct {
 	// when false the list is not final and Unsettled says which files.
 	// A server that publishes without versions cannot say which content
 	// a publish is for, so for it any publish after the send counts as
-	// the answer, and it may be for the old content.
+	// the answer, and it may be for the old content. For a pair with
+	// AwaitQuiescent nothing is settled until the server has loaded, and a
+	// server that offers pull diagnostics is asked for them.
 	Settled   bool        `json:"settled"`
 	Unsettled []Unsettled `json:"unsettled,omitempty"`
 }
@@ -105,22 +107,43 @@ type serverDiagnostics struct {
 func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResult, error) {
 	res := DiagnosticsResult{Diagnostics: []Diagnostic{}}
 	var parts []serverDiagnostics
+	// collect leaves what it gathered in part, since a query's body may
+	// run twice and only an answered run's part counts.
+	var part serverDiagnostics
 	collect := func(ctx context.Context, q *asked, only string) error {
 		uris := q.s.syncedDocs()
 		if only != "" {
 			uris = []string{fileURI(q.s.absPath(only))}
 		}
-		open := q.s.waitSettled(ctx, q.sess, uris)
-		parts = append(parts, q.s.gather(only, open))
+		var pulled map[string]*published
+		var open []string
+		if l := q.sess.load; l != nil && l.pullsDiagnostics() {
+			var err error
+			if pulled, open, err = q.s.pull(ctx, q.sess, uris); err != nil {
+				return err
+			}
+		} else {
+			open = q.s.waitSettled(ctx, q.sess, uris)
+		}
+		part = q.s.gather(only, open, pulled)
 		return nil
+	}
+	one := func(only string) func(ctx context.Context, q *asked) error {
+		return func(ctx context.Context, q *asked) error { return collect(ctx, q, only) }
+	}
+	keep := func(meta Meta, err error) (Meta, error) {
+		if meta.Answered {
+			parts = append(parts, part)
+		}
+		return meta, err
 	}
 	var meta Meta
 	var err error
 	if file != "" {
-		meta, err = m.ask(ctx, file, func(ctx context.Context, q *asked) error { return collect(ctx, q, file) })
+		meta, err = keep(m.ask(ctx, file, one(file)))
 	} else {
 		meta, err = m.acrossReady(ctx, func(s *server) (Meta, error) {
-			return m.askServer(ctx, s, "", func(ctx context.Context, q *asked) error { return collect(ctx, q, "") })
+			return keep(m.askServer(ctx, s, "", one("")))
 		})
 	}
 	res.Meta = meta
@@ -186,12 +209,45 @@ func (s *server) syncedDocs() []string {
 	return out
 }
 
+// pull asks the server for the diagnostics of each document, within the
+// settle bound. Such an answer is about the content last sent, which a
+// publish need not be: a server that publishes only what changed sends
+// nothing after an edit that leaves the diagnostics as they were. open
+// names the documents the bound left unasked or unanswered.
+func (s *server) pull(ctx context.Context, sess session, uris []string) (got map[string]*published, open []string, err error) {
+	bctx, cancel := s.m.withBound(ctx, s.m.opts.SettleTimeout)
+	defer cancel()
+	got = map[string]*published{}
+	for i, u := range uris {
+		var report struct {
+			Kind  string          `json:"kind"`
+			Items []rawDiagnostic `json:"items"`
+		}
+		err := sess.conn.Call(bctx, "textDocument/diagnostic", map[string]any{
+			"textDocument": map[string]any{"uri": u},
+		}, &report)
+		switch {
+		case err != nil && ctx.Err() == nil && timedOut(bctx):
+			return got, append(open, uris[i:]...), nil
+		case err != nil:
+			return nil, nil, err
+		case report.Kind != "full": // nothing was given to hold on to
+			open = append(open, u)
+		default:
+			items, cut := s.bounded(report.Items)
+			got[u] = &published{items: items, cut: cut}
+		}
+	}
+	return got, open, nil
+}
+
 // gather reads the stored diagnostics: those of one file, or of every
-// document the server has published for. open names the uris the server
-// has not answered for. It orders and cuts to the result bounds from
+// document the server has published for, with what was pulled in place of
+// what was published. open names the uris the server has not answered
+// for. It orders and cuts to the result bounds from
 // what the server sent, by name and position, before it reads any file
 // for line text, so only the files that survive the cut are read.
-func (s *server) gather(only string, open []string) serverDiagnostics {
+func (s *server) gather(only string, open []string, pulled map[string]*published) serverDiagnostics {
 	var out serverDiagnostics
 	root := s.m.ws.Root()
 	type candidate struct {
@@ -213,11 +269,20 @@ func (s *server) gather(only string, open []string) serverDiagnostics {
 	}
 	if only != "" {
 		uri := fileURI(s.absPath(only))
-		if p := s.diags[uri]; p != nil {
+		p := pulled[uri]
+		if p == nil {
+			p = s.diags[uri]
+		}
+		if p != nil {
 			add(uri, p)
 		}
 	} else {
 		for uri, p := range s.diags {
+			if pulled[uri] == nil {
+				add(uri, p)
+			}
+		}
+		for uri, p := range pulled {
 			add(uri, p)
 		}
 	}

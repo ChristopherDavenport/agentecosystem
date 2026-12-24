@@ -20,7 +20,9 @@ package lsp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -58,6 +60,25 @@ type Pair struct {
 	Globs []string `json:"globs"`
 	// LanguageID is the languageId sent in didOpen, such as "go".
 	LanguageID string `json:"languageId"`
+	// AwaitQuiescent says that the server answers initialize before it
+	// has loaded the project, and says through experimental/serverStatus
+	// when it has. A query waits for that, within its own bound, and is
+	// unanswered when the bound passes first. A server that never says so
+	// is never taken to be loaded. When the server offers pull
+	// diagnostics, Diagnostics asks for them: such a server publishes only
+	// what changed, so no publish need follow an edit.
+	AwaitQuiescent bool `json:"awaitQuiescent,omitempty"`
+	// InitializationOptions, when not empty, is sent as initialize's
+	// initializationOptions. It must be JSON.
+	InitializationOptions json.RawMessage `json:"initializationOptions,omitempty"`
+}
+
+// clone returns a pair that shares no slice with p.
+func (p Pair) clone() Pair {
+	p.Command = slices.Clone(p.Command)
+	p.Globs = slices.Clone(p.Globs)
+	p.InitializationOptions = slices.Clone(p.InitializationOptions)
+	return p
 }
 
 // A PairStatus is one pair's state, as Status lists it.

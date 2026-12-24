@@ -77,7 +77,7 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, fn func
 		meta.Message = roomNote + trail(note)
 	}
 	if err == nil {
-		err = fn(qctx, &asked{s: s, sess: sess, meta: &meta})
+		err = s.consult(qctx, sess, &meta, fn)
 	}
 	if err == nil {
 		meta.Answered = true
