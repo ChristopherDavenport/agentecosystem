@@ -34,6 +34,11 @@ and not prevented.
   lockfile of its own is a member and no project: its package manager
   installs it from the project's. A name the pattern grammar cannot take, or
   that leads out of the project, is left out with a note.
+- Where the search for `package.json` files stopped at a bound (4 levels
+  down, by default) below a project and there is one further down, or too much
+  to tell, the project's `Unproven` says so: such a package or project is
+  neither found nor checked. A tree that is merely deeper than that says
+  nothing.
 - A lockfile that cannot be read (over 16 MiB, or in a form not expected)
   leaves the project alone, its members unknown, with `Unproven` saying so.
 - Where the project's own `test` script is understood, it is the one command.

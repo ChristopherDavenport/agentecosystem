@@ -379,6 +379,26 @@ func findNode(ctx context.Context, t *nodeTree, marked []string, opts walk.Optio
 	return found, rep, nil
 }
 
+// unfound says whether below dir, where the search stopped, there is a
+// package.json it did not come to, or more than can be told.
+func (t *nodeTree) unfound(dir string, cut, packages []string) bool {
+	for _, c := range cut {
+		if !within(c, dir) {
+			continue
+		}
+		below := t.directories(c)
+		if len(below) >= maxScanDirs {
+			return true
+		}
+		for _, d := range below {
+			if t.isFile(d, "package.json") && !slices.Contains(packages, d) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // within says whether d is dir or below it.
 func within(d, dir string) bool {
 	return dir == "" || d == dir || strings.HasPrefix(d, dir+"/")

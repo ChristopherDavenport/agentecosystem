@@ -320,6 +320,15 @@ func nodeChecks(ctx context.Context, fsys *nodeTree, marked []string, opts walk.
 			}
 			checked = append(checked, p.dir)
 		}
+		// What was not searched may hold a package or a project of its own.
+		// A member is known from the lockfile, however far down it is.
+		known := slices.Clone(found.packages)
+		for _, m := range p.members {
+			known = append(known, m.dir)
+		}
+		if wrep.EntriesCut || fsys.unfound(p.dir, wrep.Cut, known) {
+			p.doubt("the search for packages did not go through all that is below %s, so one further down is neither found nor checked", dirName(p.dir))
+		}
 		def := p.check(ctx, fsys, &found, r)
 		if err := ctx.Err(); err != nil {
 			return nil, err

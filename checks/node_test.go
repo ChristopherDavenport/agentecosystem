@@ -376,6 +376,40 @@ func TestNodeReasonsAreGrouped(t *testing.T) {
 	}
 }
 
+// A project below which the search stopped is not proven; one beside it is.
+func TestNodeSearchCutShortIsSaid(t *testing.T) {
+	// Below "a" there is a package further down than is searched; below "m"
+	// only other files.
+	deep := map[string]string{
+		"a/package.json": pkg("node --test"), "a/b/c/d/e/package.json": pkg(""),
+		"m/package.json": pkg("node --test"), "m/b/c/d/e/f.txt": "",
+		"z/package.json": pkg("node --test"), "z/b.txt": "",
+		// A member that far down is known all the same.
+		"y/package.json": pkg("node --test", `"workspaces":["b/c/d/e"]`), "y/package-lock.json": npmLock("b/c/d/e"), "y/b/c/d/e/package.json": pkg(""),
+	}
+	for name, tt := range map[string]struct {
+		opts Options
+		cut  []bool
+	}{
+		"too deep":        {Options{}, []bool{true, false, false, false}},
+		"deep enough":     {Options{MaxDepth: 8}, []bool{false, false, false, false}},
+		"too many files":  {Options{MaxEntries: 9}, []bool{true}},
+		"too many places": {Options{MaxDirs: 4}, []bool{true}},
+	} {
+		tt.opts.Enabled = []string{"typescript"}
+		ds, rep, err := Discover(context.Background(), mapTree(deep), tt.opts)
+		if err != nil || len(ds) < len(tt.cut) {
+			t.Fatalf("%s: checks = %s, %+v, %v", name, names(ds), rep, err)
+		}
+		for i, want := range tt.cut {
+			got := strings.Contains(strings.Join(ds[i].Default.Unproven, "\n"), "did not go through all")
+			if got != want {
+				t.Errorf("%s: %s unproven = %q", name, ds[i].Name, ds[i].Default.Unproven)
+			}
+		}
+	}
+}
+
 // lacks gives the names that are not on a list.
 func lacks(list []string, names ...string) []string {
 	return slices.DeleteFunc(names, func(n string) bool { return slices.Contains(list, n) })
