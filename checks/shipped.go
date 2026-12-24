@@ -148,8 +148,10 @@ func cargoTestCmd() agentworkspace.PlanCommand {
 // the caller may change.
 //
 // Only the test entries of Go and Rust are run for real by this
-// repository's tests. Node's and Python's are the usual commands of those
-// ecosystems, unrun here.
+// repository's tests, as is the check [Discover] makes of a Node project.
+// Without a tree nothing is known of a Node project's runner, so "typescript"
+// here is the fallback: npm test judged by its exit status. Python's is the
+// usual command of that ecosystem, unrun here.
 func Shipped() map[string][]Default {
 	goTests := []string{"**/*_test.go", "**/testdata/**"}
 	goBuild := func() *agentworkspace.Baseline {
@@ -204,23 +206,7 @@ func Shipped() map[string][]Default {
 			Manifests: []string{"Cargo.toml", "Cargo.lock"},
 			Tested:    true,
 		}},
-		"typescript": {{
-			Kind:        "test",
-			Description: "npm test, with the test files laid back from the start",
-			Plan: agentworkspace.Plan{
-				Run: []agentworkspace.PlanCommand{cmd("", "npm", "test")},
-				Restore: []string{
-					"**/*.test.ts", "**/*.test.js", "**/*.spec.ts", "**/*.spec.js", "**/__tests__/**",
-				},
-				TimeoutSeconds: 600,
-			},
-			// What npm test prints depends on the runner the project picked,
-			// so the exit status judges.
-			Reader: "exit",
-			Tests: []string{
-				"**/*.test.ts", "**/*.test.js", "**/*.spec.ts", "**/*.spec.js", "**/__tests__/**",
-			},
-		}},
+		"typescript": {nodeFallback("npm")},
 		"python": {{
 			Kind:        "test",
 			Description: "pytest, with the test files and conftest.py laid back from the start",

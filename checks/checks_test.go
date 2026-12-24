@@ -88,7 +88,8 @@ func TestDiscover(t *testing.T) {
 		{"kinds", []string{"go.mod"}, Options{Kinds: []string{"vet"}}, "go-vet"},
 		{"nested modules", []string{"go.mod", "tools/go.mod", "x/y/go.mod"}, Options{Kinds: []string{"test"}}, "go-test,go-test-tools,go-test-x-y"},
 		{"go.work: a check for each module", []string{"go.work", "go.mod", "a/go.mod", "b/go.mod"}, Options{Kinds: []string{"test"}}, "go-test,go-test-a,go-test-b"},
-		{"mixed go and node", []string{"go.mod", "web/package.json", "web/tsconfig.json"}, Options{Kinds: []string{"test"}}, "go-test,typescript-test-web"},
+		// An empty package.json has no test script; node_test.go has the rest.
+		{"mixed go and node", []string{"go.mod", "web/package.json", "web/tsconfig.json"}, Options{Kinds: []string{"test"}}, "go-test"},
 		{"only the enabled", []string{"go.mod", "Cargo.toml", "pyproject.toml"}, Options{Enabled: []string{"rust", "python"}}, "python-test,rust-test"},
 		{"all by name", []string{"Cargo.toml"}, Options{Enabled: []string{"all"}}, "rust-test"},
 		{"skipped directories", []string{"vendor/go.mod", "node_modules/p/go.mod", "ok/go.mod"}, Options{Kinds: []string{"test"}}, "go-test-ok"},
