@@ -5,6 +5,16 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Changed
+
+- `checks`: the Go checks run with the Go version the project asks for.
+  Every Go command sets GOTOOLCHAIN=auto, not local, so a go.mod that needs
+  a newer Go than the installed one uses that toolchain, from the module
+  cache or fetched where GOPROXY allows, instead of failing before anything
+  compiles. A place with GOSUMDB=off still runs only the installed go.
+
 ## v0.0.4 - 2026-12-19
 
 ### Added

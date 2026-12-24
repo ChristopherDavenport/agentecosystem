@@ -53,11 +53,16 @@ func cmd(dir string, argv ...string) agentworkspace.PlanCommand {
 	return agentworkspace.PlanCommand{Argv: argv, Dir: dir}
 }
 
-// goCmd is a go command with the environment that keeps a project from
-// choosing its own toolchain or flags:
+// goCmd is a go command that runs with the Go version its project asks for
+// and with no flags from outside the plan:
 //
-//   - GOTOOLCHAIN=local: the same as the ecosystem's own setting (so no
-//     toolchain is fetched), repeated so a plan does not depend on it.
+//   - GOTOOLCHAIN=auto: the installed go, unless the go or toolchain line
+//     of the project's go.mod (or go.work) asks for a newer one, which go
+//     then takes from the module cache, or fetches where GOPROXY allows.
+//     It never goes below the installed go, and what it takes is a release
+//     checked against the checksum database. A place that sets GOSUMDB=off
+//     has go refuse even a cached toolchain, so there only the installed
+//     go runs.
 //   - GOFLAGS empty: a flag set in the place's environment (such as
 //     -mod=mod, which lets go test rewrite go.mod and go.sum) does not
 //     reach the run. The ecosystem sets no GOFLAGS for a run; its
@@ -69,7 +74,7 @@ func cmd(dir string, argv ...string) agentworkspace.PlanCommand {
 // does not undo them.
 func goCmd(argv ...string) agentworkspace.PlanCommand {
 	c := cmd("", argv...)
-	c.Env = map[string]string{"GOTOOLCHAIN": "local", "GOFLAGS": "", "GOENV": "off"}
+	c.Env = map[string]string{"GOTOOLCHAIN": "auto", "GOFLAGS": "", "GOENV": "off"}
 	return c
 }
 

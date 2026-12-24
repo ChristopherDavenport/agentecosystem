@@ -295,7 +295,7 @@ func TestGoExtrasRemoveManifestsAndEnv(t *testing.T) {
 				}
 				for _, c := range append(slices.Clone(p.Run), p.Baseline.Build...) {
 					e, ok := c.Env["GOFLAGS"]
-					if c.Env["GOTOOLCHAIN"] != "local" || c.Env["GOENV"] != "off" || !ok || e != "" || len(c.Env) != 3 {
+					if c.Env["GOTOOLCHAIN"] != "auto" || c.Env["GOENV"] != "off" || !ok || e != "" || len(c.Env) != 3 {
 						t.Errorf("%s: env = %v", d.Name, c.Env)
 					}
 					if c.Dir != tt.dir {
@@ -368,6 +368,52 @@ func TestExpectAgreesWithARealRun(t *testing.T) {
 			missing, failed, skipped := Judge(ds[0].Default.Expect, s)
 			if len(missing) != c.missing || len(failed) != c.failed || len(skipped) != c.skipped {
 				t.Fatalf("missing %v, failed %v, skipped %v; expect %v; output %s", missing, failed, skipped, ds[0].Default.Expect, out)
+			}
+		})
+	}
+}
+
+// TestGoChecksFollowTheProjectsGoVersion runs the derived commands' own
+// environment, offline and with an empty module cache: a project that asks
+// for a newer Go has go look for that toolchain, where GOTOOLCHAIN=local
+// would refuse the module, and an older one runs on the installed go.
+func TestGoChecksFollowTheProjectsGoVersion(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go is not on PATH")
+	}
+	tests := []struct {
+		name, mod string
+		wantErr   string // in the output; "" is a run that succeeds
+	}{
+		{"older go line", "module example.com/m\n\ngo 1.21\n", ""},
+		{"newer go line", "module example.com/m\n\ngo 1.999.1\n", "download go1.999.1"},
+		{"newer toolchain line", "module example.com/m\n\ngo 1.21\n\ntoolchain go1.999.2\n", "download go1.999.2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(tt.mod), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ds, _, err := Discover(context.Background(), os.DirFS(dir), Options{Kinds: []string{"test"}})
+			if err != nil || len(ds) != 1 {
+				t.Fatalf("checks = %v, %v", names(ds), err)
+			}
+			cmd := exec.Command("go", "list", "-m")
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "GOMODCACHE="+t.TempDir())
+			for k, v := range ds[0].Default.Plan.Run[0].Env {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+			out, err := cmd.CombinedOutput()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(string(out), tt.wantErr) {
+				t.Fatalf("err = %v, output %q does not hold %q", err, out, tt.wantErr)
 			}
 		})
 	}
