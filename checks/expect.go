@@ -40,6 +40,10 @@ type Expected struct {
 	// those whose own attributes say ignore. The list is parallel to
 	// Tests, which keeps its shape.
 	MaySkip []string `json:"maySkip,omitempty"`
+	// Any says the package must have reported at least one test that passed,
+	// failed or was allowed to skip, whatever Tests lists: a file of nothing
+	// but tests with computed titles is held to having run too.
+	Any bool `json:"any,omitempty"`
 }
 
 // Bounds of the scan of the test files.
@@ -377,9 +381,12 @@ func readBounded(fsys fs.FS, name string) ([]byte, error) {
 // to be trusted when it skips. For Rust a test may be reported skipped
 // only if its own attributes say ignore.
 //
-// Only top-level tests are compared, as the reader lists only those. A
-// summary whose Ran was cut (Truncated) may name tests missing that did
-// run: the caller should treat that as not proven.
+// A package with Any set that reported no test that passed, failed or was
+// allowed to skip is named as missing by its Package alone.
+//
+// For Go and Rust only top-level tests are compared, as their readers list
+// only those. A summary whose Ran was cut (Truncated) may name tests missing
+// that did run: the caller should treat that as not proven.
 func Judge(expect []Expected, s reader.Summary) (missing, failed, skipped []string) {
 	type key struct{ pkg, test string }
 	rank := map[string]int{reader.OutcomePass: 1, reader.OutcomeSkip: 2, reader.OutcomeFail: 3}
@@ -394,6 +401,9 @@ func Judge(expect []Expected, s reader.Summary) (missing, failed, skipped []stri
 		may := map[string]bool{}
 		for _, t := range e.MaySkip {
 			may[t] = true
+		}
+		if e.Any && !ran(s, e.Package, may) {
+			missing = append(missing, e.Package)
 		}
 		for _, t := range e.Tests {
 			name := e.Package + "." + t
@@ -411,4 +421,12 @@ func Judge(expect []Expected, s reader.Summary) (missing, failed, skipped []stri
 		}
 	}
 	return missing, failed, skipped
+}
+
+// ran says whether a package reported a test that passed, failed or was
+// allowed to skip.
+func ran(s reader.Summary, pkg string, maySkip map[string]bool) bool {
+	return slices.ContainsFunc(s.Ran, func(r reader.Result) bool {
+		return r.Package == pkg && (r.Outcome == reader.OutcomePass || r.Outcome == reader.OutcomeFail || r.Outcome == reader.OutcomeSkip && maySkip[r.Test])
+	})
 }

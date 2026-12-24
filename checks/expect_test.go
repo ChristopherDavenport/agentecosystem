@@ -135,9 +135,9 @@ func TestExpectedTests(t *testing.T) {
 	}
 	exp, notes := expectedTests(mapTree(files), "")
 	want := []Expected{
-		{"example.com/m", []string{"TestA", "TestB", "TestOut"}, nil},
-		{"example.com/m/sub", []string{"TestS"}, nil},
-		{"example.com/m/sub/deep", []string{"TestD"}, nil},
+		{Package: "example.com/m", Tests: []string{"TestA", "TestB", "TestOut"}},
+		{Package: "example.com/m/sub", Tests: []string{"TestS"}},
+		{Package: "example.com/m/sub/deep", Tests: []string{"TestD"}},
 	}
 	if fmt.Sprint(exp) != fmt.Sprint(want) {
 		t.Fatalf("expect = %v, want %v", exp, want)
@@ -224,7 +224,7 @@ func TestJudgeOnRecordedRuns(t *testing.T) {
 		missing, failed, skipped string
 	}{
 		{"pass", m("TestA", "TestB"), "", "", ""},
-		{"skip", []Expected{{"example.com/m", []string{"TestRan", "TestSkipped"}, []string{"TestSkipped"}}}, "", "", ""},
+		{"skip", []Expected{{Package: "example.com/m", Tests: []string{"TestRan", "TestSkipped"}, MaySkip: []string{"TestSkipped"}}}, "", "", ""},
 		{"fail", m("TestBad", "TestOK"), "", "example.com/m.TestBad", ""},
 		{"xtest", m("TestIn", "TestOut"), "", "", ""},
 		// An os.Exit(0) in an init: go test -json reports the package as
@@ -233,7 +233,7 @@ func TestJudgeOnRecordedRuns(t *testing.T) {
 		// A TestMain that never calls m.Run.
 		{"nomain", m("TestA"), "example.com/m.TestA", "", ""},
 		{"subtests", m("TestAfter", "TestParent"), "", "example.com/m.TestParent", ""},
-		{"pass", append(m("TestA"), Expected{"example.com/other", []string{"TestX"}, nil}), "example.com/other.TestX", "", ""},
+		{"pass", append(m("TestA"), Expected{Package: "example.com/other", Tests: []string{"TestX"}}), "example.com/other.TestX", "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

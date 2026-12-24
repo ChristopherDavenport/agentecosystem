@@ -307,8 +307,8 @@ func TestRustExpectedTests(t *testing.T) {
 			if len(manifests) == 0 {
 				manifests = nil
 			}
-			if fmt.Sprintf("%q", expect) != fmt.Sprintf("%q", tt.expect) {
-				t.Errorf("expect = %q\nwant %q", expect, tt.expect)
+			if fmt.Sprintf("%v", expect) != fmt.Sprintf("%v", tt.expect) {
+				t.Errorf("expect = %v\nwant %v", expect, tt.expect)
 			}
 			if !slices.Equal(manifests, tt.manifests) {
 				t.Errorf("manifests = %q, want %q", manifests, tt.manifests)

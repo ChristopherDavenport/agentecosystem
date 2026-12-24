@@ -42,6 +42,10 @@ type Report struct {
 	ChecksCut bool `json:"checksCut,omitempty"`
 	// Unknown lists the asked-for ecosystems with no shipped checks.
 	Unknown []string `json:"unknown,omitempty"`
+	// Skipped names the projects that were found and get no check, each with
+	// its directory and why. At most 32 are listed, with a last line for the
+	// rest. The directory names are untrusted project text.
+	Skipped []string `json:"skipped,omitempty"`
 }
 
 // A Derived is a Default made for one project directory.
@@ -178,6 +182,8 @@ func moveTo(d Default, dir string) (Default, []string) {
 	p := d.Plan
 	p.Run = mapCmds(p.Run, join)
 	p.Build = mapCmds(p.Build, join)
+	d.Setup = mapCmds(d.Setup, join)
+	d.Unproven = slices.Clone(d.Unproven)
 	if p.Baseline != nil {
 		b := *p.Baseline
 		b.Build = mapCmds(b.Build, join)
