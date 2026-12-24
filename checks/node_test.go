@@ -228,7 +228,7 @@ func TestDiscoverNode(t *testing.T) {
 				"p/nested/tsconfig.json": "{}",
 			},
 			checks: []wantCheck{{name: "typescript-test-p", run: []string{"p: node --test " + nodeR}, setup: "p: " + npmCI, reader: "js-test",
-				notes: []string{`member "../out" is left out`, `member "a*" is left out`, `member "/abs" is left out`, `member "gone" has no package.json`}}},
+				notes: []string{`3 packages ("../out", "/abs", "a*") the lockfile names are left out`, `member "gone" has no package.json`}}},
 			skipped: []string{`"out": it has no lockfile`},
 		},
 		{
@@ -340,6 +340,39 @@ func TestNodePlansStayInTheirRepository(t *testing.T) {
 	}
 	if !slices.Contains(p.Remove, "a/vite.config.ts") || !slices.Contains(p.Remove, "a/.npmrc") {
 		t.Errorf("remove = %v", p.Remove)
+	}
+}
+
+// What is said of many packages is said once, with the first few named.
+func TestNodeReasonsAreGrouped(t *testing.T) {
+	files := map[string]string{}
+	var members []string
+	for i := range 57 {
+		m := fmt.Sprintf("p%02d", i)
+		members = append(members, m)
+		files[m+"/package.json"] = `{"scripts":{"test":"wireit","prepare":"x"}}`
+	}
+	members = append(members, "ok", "gone")
+	files["ok/package.json"] = pkg("vitest run")
+	files["ok/vitest.config.ts"] = "export default mergeConfig(a, b)"
+	files["package.json"] = pkg("", `"workspaces":["*"]`)
+	files["package-lock.json"] = npmLock(append(members, "node_modules/vitest")...)
+	ds, _, err := Discover(context.Background(), mapTree(files), Options{Enabled: []string{"typescript"}})
+	if err != nil || len(ds) != 1 {
+		t.Fatalf("checks = %s, %v", names(ds), err)
+	}
+	want := []string{
+		`the test scripts of 57 packages ("p00", "p01", "p02" and 54 more) are not understood, so their tests may not be run: it calls "wireit"`,
+		`which files vitest runs in "ok" cannot be told, so no test there is expected: "ok/vitest.config.ts": what it exports is not written out`,
+	}
+	if got := ds[0].Default.Unproven; !slices.EqualFunc(got, want, strings.HasPrefix) {
+		t.Errorf("unproven = %q", got)
+	}
+	notes := strings.Join(ds[0].Notes, "\n")
+	for _, note := range []string{`the lockfile's member "gone" has no package.json`, `the prepare scripts of 57 packages ("p00", "p01", "p02" and 54 more) are not run`} {
+		if !strings.Contains(notes, note) {
+			t.Errorf("notes = %q, lack %q", ds[0].Notes, note)
+		}
 	}
 }
 

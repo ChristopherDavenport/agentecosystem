@@ -3,6 +3,7 @@ package checks
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -244,7 +245,14 @@ func (p *nodeProject) expect(ctx context.Context, t *nodeTree, found *nodeFound,
 	for _, run := range runs {
 		sels, err := p.selections(t, run)
 		if err != nil {
-			p.doubt("which files %s runs in %s cannot be told, so no test there is expected: %v", run.script.runner, dirName(run.dir), err)
+			// Packages with a config each, wrong in one way, are one thing.
+			why := err
+			var config configError
+			if errors.As(err, &config) {
+				why = config.why
+			}
+			told := "which files " + run.script.runner + " runs in " + place + " cannot be told, so no test there is expected: "
+			p.unproven.say(run.dir, told+err.Error(), told+why.Error())
 			continue
 		}
 		for _, sel := range sels {

@@ -91,6 +91,16 @@ func (t *nodeTree) scan(bytes int) bool {
 	return true
 }
 
+// A configError is why one config file does not say which files are run.
+type configError struct {
+	file string
+	why  error
+}
+
+func (e configError) Error() string { return fmt.Sprintf("%q: %v", e.file, e.why) }
+
+func (e configError) Unwrap() error { return e.why }
+
 // config reads a config file of the tree, once however many packages share
 // it.
 func (t *nodeTree) config(name string) (jsLit, error) {
@@ -253,11 +263,11 @@ func (t *nodeTree) vitestAt(root, named string, version int) (vitestConfig, stri
 		c, err = readVitestConfig(v)
 	}
 	if err != nil {
-		return c, "", fmt.Errorf("%q: %w", file, err)
+		return c, "", configError{file, err}
 	}
 	// A config above names files from where, is not plain.
 	if at != root && named == "" && c.narrows() {
-		return c, "", fmt.Errorf("%q above the package says which files are run", file)
+		return c, "", configError{file, errors.New("it is above the package and says which files are run")}
 	}
 	return c, at, nil
 }
@@ -332,7 +342,7 @@ func (t *nodeTree) vitestProjects(at string, c vitestConfig, version int, filter
 				own, err = readVitestConfig(v)
 			}
 			if err != nil || own.projects != nil {
-				return nil, fmt.Errorf("a project's config %q cannot be read", path.Join(dir, name))
+				return nil, configError{path.Join(dir, name), errors.New("a project's config cannot be read")}
 			}
 			break
 		}
@@ -414,7 +424,7 @@ func (t *nodeTree) jestConfigOf(run *nodeRun) (jsLit, string, error) {
 		}
 		v, err := t.config(file)
 		if err != nil {
-			return empty, "", fmt.Errorf("%q: %w", file, err)
+			return empty, "", configError{file, err}
 		}
 		if file = path.Dir(file); file == "." {
 			file = ""
@@ -444,7 +454,7 @@ func (t *nodeTree) jestConfigOf(run *nodeRun) (jsLit, string, error) {
 	}
 	v, err := t.config(there[0])
 	if err != nil {
-		return empty, "", fmt.Errorf("%q: %w", there[0], err)
+		return empty, "", configError{there[0], err}
 	}
 	return v, run.dir, nil
 }

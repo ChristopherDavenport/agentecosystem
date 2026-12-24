@@ -173,22 +173,21 @@ type nodeProject struct {
 	// under one.
 	outsideWorkspace bool
 	members          []nodeMember
-	notes            []string
-	unproven         []string
+	notes, unproven  sayings
 }
 
 func (p *nodeProject) pnpm() bool { return p.lockfile == "pnpm-lock.yaml" }
 
+// note and doubt say a thing of the project; a directory the message names is
+// written into it.
 func (p *nodeProject) note(format string, args ...any) {
-	if len(p.notes) < maxExpectNotes {
-		p.notes = append(p.notes, fmt.Sprintf(format, args...))
-	}
+	message := fmt.Sprintf(format, args...)
+	p.notes.say(p.dir, message, message)
 }
 
 func (p *nodeProject) doubt(format string, args ...any) {
-	if len(p.unproven) < maxExpectNotes {
-		p.unproven = append(p.unproven, fmt.Sprintf(format, args...))
-	}
+	message := fmt.Sprintf(format, args...)
+	p.unproven.say(p.dir, message, message)
 }
 
 // dirName is a directory as it is shown: its name is project text.
@@ -299,17 +298,18 @@ func (t *nodeTree) members(p *nodeProject) {
 			p.doubt("the workspace has more than %d members, and the rest are not looked at", maxNodeMembers)
 			return
 		case !memberName(rel):
-			p.note("the lockfile's member %q is left out: it is not a directory of the project that can be named", rel)
+			p.notes.say(rel, "the lockfile's member "+place+" is left out: it is not a directory of the project that can be named",
+				place+" the lockfile names are left out: they are not directories of the project that can be named")
 			continue
 		}
 		dir := path.Join(p.dir, rel)
 		if !t.isDir(dir) || !t.isFile(dir, "package.json") {
-			p.note("the lockfile's member %q has no package.json in the tree", rel)
+			p.notes.say(rel, "the lockfile's member "+place+" has no package.json in the tree", place+" the lockfile names have no package.json in the tree")
 			continue
 		}
 		pkg, err := t.readPackage(dir)
 		if err != nil {
-			p.doubt("the package.json of %s cannot be read: %v", dirName(dir), err)
+			p.unproven.say(dir, "the package.json of "+place+" cannot be read: "+err.Error(), "the package.json of "+place+" cannot be read: "+err.Error())
 			continue
 		}
 		p.members = append(p.members, nodeMember{dir: dir, rel: rel, pkg: pkg})

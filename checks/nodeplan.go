@@ -119,9 +119,9 @@ func (p *nodeProject) runs() nodeRuns {
 		scripted = scripted || m.pkg.test != ""
 	}
 	switch {
-	case !scripted && len(p.unproven) > 0:
+	case !scripted && len(p.unproven.list) > 0:
 		// The members are not known, so it cannot be said that none has one.
-		return nodeRuns{skip: "it has no test script of its own, and " + p.unproven[0]}
+		return nodeRuns{skip: "it has no test script of its own, and " + p.unproven.lines()[0]}
 	case !scripted:
 		return nodeRuns{skip: "no package in it has a test script"}
 	// Node's own runner with nothing to install needs no lockfile.
@@ -136,12 +136,14 @@ func (p *nodeProject) runs() nodeRuns {
 		r, err := p.run(m.dir, m.rel, m.pkg)
 		switch {
 		case err != nil:
-			p.doubt("the test script of %s is not understood, so its tests may not be run: %v", dirName(m.dir), err)
+			p.unproven.say(m.dir, "the test script of "+place+" is not understood, so its tests may not be run: "+err.Error(),
+				"the test scripts of "+place+" are not understood, so their tests may not be run: "+err.Error())
 		case r == nil:
 		case root == nil:
 			out.runs = append(out.runs, r)
 		case r.script.runner != root.script.runner:
-			p.doubt("the tests of %s are not run: it uses %s and the project's own script, which is the one command, %s", dirName(m.dir), r.script.runner, root.script.runner)
+			own := " and the project's own script, which is the one command, " + root.script.runner
+			p.unproven.say(m.dir, "the tests of "+place+" are not run: it uses "+r.script.runner+own, "the tests of "+place+" are not run: they use "+r.script.runner+own)
 		}
 	}
 	switch {
@@ -256,7 +258,7 @@ func (p *nodeProject) check(ctx context.Context, t *nodeTree, found *nodeFound, 
 	if !r.fallback {
 		d.Expect, d.ExpectNotes = p.expect(ctx, t, found, r.runs)
 	}
-	d.Unproven = p.unproven
+	d.Unproven = p.unproven.lines()
 	return d
 }
 
@@ -265,7 +267,8 @@ func (p *nodeProject) check(ctx context.Context, t *nodeTree, found *nodeFound, 
 func (p *nodeProject) notRun() {
 	note := func(dir string, pkg nodePackage) {
 		for _, name := range pkg.unrun {
-			p.note("the %s script of %s is not run, and no install script is, so what it would make is not there", name, dirName(dir))
+			p.notes.say(dir, "the "+name+" script of "+place+" is not run, and no install script is, so what it would make is not there",
+				"the "+name+" scripts of "+place+" are not run, and no install script is, so what they would make is not there")
 		}
 	}
 	note(p.dir, p.root)
@@ -321,7 +324,7 @@ func nodeChecks(ctx context.Context, fsys *nodeTree, marked []string, opts walk.
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		out = append(out, nodeCheck{dir: p.dir, def: def, notes: p.notes})
+		out = append(out, nodeCheck{dir: p.dir, def: def, notes: p.notes.lines()})
 	}
 	slices.Reverse(out)
 	rep.skip(skipped)
