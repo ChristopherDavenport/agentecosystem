@@ -54,6 +54,7 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, noWait 
 		st := s.status()
 		meta.Server = &st
 		meta.State = st.State
+		meta.explain()
 		return meta
 	}
 	sess, stopped, err := s.acquire(ctx)

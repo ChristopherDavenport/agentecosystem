@@ -536,6 +536,7 @@ func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsRe
 			res.Symbols = append(res.Symbols, symbols...)
 		}
 	}
+	meta.explain()
 	res.Meta = meta
 	return res, err
 }

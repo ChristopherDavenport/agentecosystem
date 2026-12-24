@@ -390,6 +390,12 @@ type watchedChange struct {
 	Type int    `json:"type"`
 }
 
+// What is said beside an answer that may be behind.
+const (
+	noteUnlisted = "git could not list what changed here, so the language server may not have seen the latest changes"
+	noteUntold   = "the language server could not be told of the latest changes, so it may be behind"
+)
+
 // syncListing compares the place's files that differ from HEAD with the
 // last look and tells the server of what differs. It says whether it had
 // to skip, with a note for the caller when that needs explaining. The
@@ -401,7 +407,7 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		if sess.ts != nil {
 			_ = s.tsReload(ctx, sess)
 		}
-		return true, ""
+		return true, noteUnlisted
 	}
 	if over || g.lost {
 		// A fresh baseline. Over the bound the files are known by name,
@@ -509,7 +515,7 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 			}
 			if text != nil {
 				if err := s.syncText(ctx, sess, rel, text); err != nil {
-					return true, ""
+					return true, noteUntold
 				}
 			}
 			continue
@@ -528,12 +534,12 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 	}
 	if len(watched) > 0 {
 		if err := sess.conn.Notify(ctx, "workspace/didChangeWatchedFiles", map[string]any{"changes": watched}); err != nil {
-			return true, ""
+			return true, noteUntold
 		}
 		// A file that is not open is read again only a moment later.
 		if sess.ts != nil {
 			if err := s.tsReload(ctx, sess); err != nil {
-				return true, ""
+				return true, noteUntold
 			}
 		}
 	}

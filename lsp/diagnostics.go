@@ -250,6 +250,7 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 		res.UnsettledOmitted = over
 		res.Truncated = true
 	}
+	res.explain()
 	return res, nil
 }
 

@@ -25,6 +25,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -288,4 +289,20 @@ type Meta struct {
 	// diagnostics), when the count is known; zero does not mean none
 	// were cut, Truncated says that.
 	More int `json:"more,omitempty"`
+}
+
+// explain gives a reason to an answer marked as short or behind that has
+// none yet: neither mark is left without a word.
+func (m *Meta) explain() {
+	if m.Message != "" {
+		return
+	}
+	var why []string
+	if m.Behind {
+		why = append(why, "the language server may not have seen the latest changes")
+	}
+	if m.Truncated {
+		why = append(why, "the answer was cut to a bound and does not hold everything")
+	}
+	m.Message = strings.Join(why, "; ")
 }
