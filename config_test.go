@@ -314,6 +314,8 @@ func TestHomePlaceholderInConfig(t *testing.T) {
 			c.Env["TOOL_STORE"] = "{home}/tool"
 			c.Caches[0].Under = "store"
 		}, false},
+		{"a cache env that is a credential is refused", func(c *agentecosystem.Config) { c.Caches[0].Env = "NPM_TOKEN" }, true},
+		{"a cache env that is HOME is refused", func(c *agentecosystem.Config) { c.Caches[0].Env = "HOME" }, true},
 		{"a literal dir leads with home is refused", func(c *agentecosystem.Config) { c.Caches[0].Dir.Path = "{home}/store" }, true},
 		{"a literal dir that is home alone is refused", func(c *agentecosystem.Config) { c.Caches[0].Dir.Path = "{home}" }, true},
 		{"a command dir with home in an argument is refused", func(c *agentecosystem.Config) {

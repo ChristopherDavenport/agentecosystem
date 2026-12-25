@@ -194,7 +194,8 @@ func warmCaches(t *testing.T, eco ecosystem.Ecosystem, project fs.FS, add []stri
 		t.Errorf("warm caches: %v", err)
 		return warm
 	}
-	prep, err := fetch.Prepare(root, req, nil, work, fetch.Options{})
+	dirs := eco.Dirs()
+	prep, err := fetch.Prepare(root, req, nil, work, fetch.Options{Never: dirs.Never, OnlyTracked: dirs.OnlyTracked})
 	if err != nil {
 		t.Errorf("warm caches: Prepare: %v", err)
 		return warm

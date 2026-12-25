@@ -227,7 +227,8 @@ func Run(t *testing.T, eco ecosystem.Ecosystem, place Place, fetchRunner fetch.R
 			t.Fatal(err)
 		}
 		defer root.Close()
-		prep, err := fetch.Prepare(root, req, c.Head, work, fetch.Options{})
+		dirs := eco.Dirs()
+		prep, err := fetch.Prepare(root, req, c.Head, work, fetch.Options{Never: dirs.Never, OnlyTracked: dirs.OnlyTracked})
 		if err != nil {
 			t.Fatalf("Prepare: %v", err)
 		}

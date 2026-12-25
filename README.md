@@ -88,8 +88,14 @@ for _, f := range found {
 
 A program that used `ecosystem.Shipped`, `FromConfig`, `ParseConfig`,
 `Config` or `Defaults` of `agentworkspace/ecosystem` calls the same names in
-this module, and takes the contract types from there as before. The copies in
-agentworkspace, and its `ecosystemtest`, go away in a later release there.
+this module, and takes the contract types from there as before. agentworkspace
+has no copy of them since v0.0.32, and names no language: an entry says what it
+needs. `dirs` are the directories its tools fill: a fetch's walk never enters
+the names in `never`, and enters those in `only_tracked` only where git tracks a
+file under them. A cache whose `dir` is a command has `dir_env`, the variables
+set for it, and `dir_pass`, those it takes from the host beside HOME, PATH, the
+XDG cache and data homes and the cache's own `env`. The shipped entries
+are in `ecosystems.json`.
 
 `Detect` is not the old one:
 
