@@ -255,7 +255,7 @@ func (p Pair) name() string {
 // and has checked the policy.
 func (s *server) startWithRoom() (stopped []string, err error) {
 	if s.removed {
-		return nil, &notAnswered{state: StateOff, msg: s.describe() + " was removed to make room for another added pair; ask again"}
+		return nil, &notAnswered{state: StateOff, msg: s.describe() + " was removed from the manager; ask again"}
 	}
 	m := s.m
 	m.roomMu.Lock()

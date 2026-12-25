@@ -20,6 +20,8 @@ versions may break the API.
 - `Manager.Add(pair)`: adds a pair to a running manager and starts nothing.
   At most 16 added pairs are kept; at the bound the oldest one whose server is
   off or failed is removed. `PairStatus.Added` says which pairs were added.
+  `Manager.Remove(pair)` removes an added pair whose server is off or failed,
+  and says whether it did.
 
 ## v0.0.8 - 2026-12-25
 

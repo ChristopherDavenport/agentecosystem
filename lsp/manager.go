@@ -138,29 +138,46 @@ func (m *Manager) Add(p Pair) error {
 	return nil
 }
 
-// removeOne marks the oldest added server that is off or failed as removed,
-// so that it is not started by a caller that still holds it, and returns its
-// place in list, or -1.
-func removeOne(list []*server) int {
-	for i, s := range list {
-		// Holding startMu, no start is under way and none begins. One that
-		// is held is left alone: waiting here is not needed.
-		if !s.added || !s.startMu.TryLock() {
-			continue
-		}
-		s.mu.Lock()
-		ok := s.state == StateOff || s.state == StateFailed
-		if ok && s.cancel != nil {
-			s.cancel() // the context of the start that failed
-		}
-		s.mu.Unlock()
-		s.removed = ok
-		s.startMu.Unlock()
-		if ok {
-			return i
-		}
+// Remove removes a pair given to Add, by its ecosystem and Dir, whose server
+// is off or failed, such as one whose directory is gone. It says whether it
+// did: not for a pair given to NewManager, one the manager does not have, one
+// starting or running, or after Close.
+func (m *Manager) Remove(p Pair) bool {
+	m.addMu.Lock()
+	defer m.addMu.Unlock()
+	s, err := m.find(p.Ecosystem, p.Dir)
+	if err != nil || m.isClosed() || !s.retire() {
+		return false
 	}
-	return -1
+	list := slices.DeleteFunc(slices.Clone(m.list()), func(o *server) bool { return o == s })
+	m.servers.Store(&list)
+	return true
+}
+
+// removeOne retires the oldest added server that can be and returns its place
+// in list, or -1.
+func removeOne(list []*server) int { return slices.IndexFunc(list, (*server).retire) }
+
+// retire marks an added server that is off or failed as removed, so that it
+// is not started by a caller that still holds it, and says whether it did.
+// The caller holds addMu and takes it off the list.
+func (s *server) retire() bool {
+	// Holding startMu, no start is under way and none begins. One that is
+	// held is left alone: waiting here is not needed.
+	if !s.added || !s.startMu.TryLock() {
+		return false
+	}
+	defer s.startMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != StateOff && s.state != StateFailed {
+		return false
+	}
+	if s.cancel != nil {
+		s.cancel() // the context of the start that failed
+	}
+	s.removed = true
+	return true
 }
 
 // list is the servers as they are now. It is not to be changed.

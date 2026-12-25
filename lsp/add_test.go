@@ -163,8 +163,80 @@ func TestAddBound(t *testing.T) {
 	add(p[0])
 }
 
+func TestRemove(t *testing.T) {
+	ws, m := addEnv(t, Options{}, goIn("a"))
+	for _, d := range []string{"b", "c"} {
+		if err := m.Add(goIn(d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if res, err := m.Start(tctx(t), "go", "c"); err != nil || res.Status.State != StateReady {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	for name, p := range map[string]Pair{
+		"given to NewManager": goIn("a"),
+		"running":             goIn("c"),
+		"unknown directory":   goIn("p00"),
+		"unknown ecosystem":   {Ecosystem: "rust", Dir: "b"},
+	} {
+		if m.Remove(p) || dirs(m) != "a,b,c" {
+			t.Fatalf("%s: removed, pairs = %q", name, dirs(m))
+		}
+	}
+	held, err := m.find("go", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Off, by its ecosystem and Dir alone.
+	if !m.Remove(Pair{Ecosystem: "go", Dir: "./b/"}) || dirs(m) != "a,c" || m.Remove(goIn("b")) {
+		t.Fatalf("pairs = %q", dirs(m))
+	}
+	if _, _, err := held.acquire(tctx(t)); err == nil || !strings.Contains(err.Error(), "was removed") {
+		t.Fatalf("a removed server: %v", err)
+	}
+	// Failed.
+	if _, err := m.Stop(tctx(t), "go", "c"); err != nil {
+		t.Fatal(err)
+	}
+	ws.startErr = errors.New("no such program")
+	if res, err := m.Start(tctx(t), "go", "c"); err != nil || res.Status.State != StateFailed {
+		t.Fatalf("a failing start: %+v, %v", res, err)
+	}
+	ws.startErr = nil
+	if !m.Remove(goIn("c")) || dirs(m) != "a" {
+		t.Fatalf("pairs = %q", dirs(m))
+	}
+	// Starting.
+	if err := m.Add(goIn("b")); err != nil {
+		t.Fatal(err)
+	}
+	ws.hang = make(chan struct{})
+	started := make(chan error, 1)
+	go func() {
+		_, err := m.Start(tctx(t), "go", "b")
+		started <- err
+	}()
+	eventually(t, "the start", func() bool {
+		st, ok := m.PairFor("b/x.go")
+		return ok && st.State == StateStarting
+	})
+	if m.Remove(goIn("b")) {
+		t.Fatal("a starting pair was removed")
+	}
+	close(ws.hang)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	// Off again, but the manager is closed.
+	m.Close()
+	if m.Remove(goIn("b")) {
+		t.Fatal("removed after Close")
+	}
+}
+
 // Under the race detector: pairs are added past the bound, so some are
-// removed, while queries, starts and the reads of every pair run.
+// removed, and removed by hand, while queries, starts and the reads of every
+// pair run.
 func TestAddWhileInUse(t *testing.T) {
 	_, m := addEnv(t, Options{MaxRunning: 2}, goIn("a"))
 	ctx := tctx(t)
@@ -184,6 +256,7 @@ func TestAddWhileInUse(t *testing.T) {
 	// Every error here is one a removed or refused pair gives.
 	run(func(d string) { _ = m.Add(goIn(d)) })
 	run(func(d string) { _ = m.Add(goIn(d)) })
+	run(func(d string) { m.Remove(goIn(d)) })
 	run(func(d string) { _, _ = ping(ctx, m, d+"/x.go") })
 	run(func(d string) { _, _ = m.Start(ctx, "go", d) })
 	run(func(d string) { _, _ = m.Stop(ctx, "go", d) })
