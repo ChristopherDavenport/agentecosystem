@@ -57,13 +57,13 @@ var Markers = map[string][]string{
 // Known says whether the ecosystem has marker files.
 func Known(eco string) bool { return Markers[eco] != nil }
 
-// Walk looks through fsys for the markers of the ecosystems in want
-// (names Known accepts) and returns the directories that hold one, by
-// ecosystem, in walk order. Go: every directory with a go.mod. Rust,
-// TypeScript and Python: the top-most directory of a nest only. It reads
-// directories alone, never follows a symbolic link to a directory, and
-// reads no file.
-func Walk(ctx context.Context, fsys fs.FS, want []string, opts Options) (map[string][]string, Report, error) {
+// Dirs visits the directories of fsys within opts and calls visit with each
+// one it reads and its entries, sorted by name: a directory before its
+// subdirectories, subdirectories by name. The root is "". It does not enter
+// the names in Skip or those starting with ".", nor follow a symbolic link to
+// a directory, and passes over a directory that cannot be read. An error is
+// the context's or the root's.
+func Dirs(ctx context.Context, fsys fs.FS, opts Options, visit func(dir string, entries []fs.DirEntry)) (Report, error) {
 	var rep Report
 	if opts.MaxDepth <= 0 {
 		opts.MaxDepth = 4
@@ -78,15 +78,15 @@ func Walk(ctx context.Context, fsys fs.FS, want []string, opts Options) (map[str
 	if skip == nil {
 		skip = DefaultSkip
 	}
-	found := map[string][]string{} // ecosystem -> directories, in walk order
 	visited, entriesRead := 0, 0
-	var walk func(dir string, depth int, claimed map[string]bool) error
-	walk = func(dir string, depth int, claimed map[string]bool) error {
+	var walk func(dir string, depth int) error
+	walk = func(dir string, depth int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if visited >= opts.MaxDirs || rep.EntriesCut {
 			rep.DirsCut = true
+			rep.Cut = append(rep.Cut, dir)
 			return nil
 		}
 		visited++
@@ -105,34 +105,7 @@ func Walk(ctx context.Context, fsys fs.FS, want []string, opts Options) (map[str
 			}
 			return nil // a directory that cannot be read is passed over
 		}
-		files := map[string]bool{}
-		for _, e := range entries {
-			if e.Type().IsRegular() {
-				files[e.Name()] = true
-			}
-		}
-		next, copied := claimed, false
-		for _, eco := range want {
-			if eco == "go" {
-				if files["go.mod"] {
-					found[eco] = append(found[eco], dir)
-				}
-				continue
-			}
-			for _, mk := range Markers[eco] {
-				if !files[mk] {
-					continue
-				}
-				if !claimed[eco] {
-					found[eco] = append(found[eco], dir)
-					if !copied {
-						next, copied = cloneSet(claimed), true
-					}
-					next[eco] = true
-				}
-				break
-			}
-		}
+		visit(dir, entries)
 		for _, e := range entries {
 			if rep.EntriesCut {
 				break
@@ -146,27 +119,57 @@ func Walk(ctx context.Context, fsys fs.FS, want []string, opts Options) (map[str
 			}
 			if depth >= opts.MaxDepth {
 				rep.DirsCut = true
+				if len(rep.Cut) == 0 || rep.Cut[len(rep.Cut)-1] != dir {
+					rep.Cut = append(rep.Cut, dir)
+				}
 				continue
 			}
-			if err := walk(path.Join(dir, n), depth+1, next); err != nil {
+			if err := walk(path.Join(dir, n), depth+1); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	if err := walk("", 0, map[string]bool{}); err != nil {
-		return nil, rep, err
-	}
-
-	return found, rep, nil
+	err := walk("", 0)
+	return rep, err
 }
 
-func cloneSet(m map[string]bool) map[string]bool {
-	out := make(map[string]bool, len(m)+1)
-	for k, v := range m {
-		out[k] = v
+// Within reports whether dir, met after top in the walk of Dirs, is below it.
+// The root, "" or ".", holds every other directory. Since a directory's
+// subdirectories are visited before anything else, a caller that keeps only
+// the top-most directories of a kind need ask this of the last one it kept.
+func Within(dir, top string) bool {
+	return top == "" || top == "." || strings.HasPrefix(dir, top+"/")
+}
+
+// Walk looks through fsys for the markers of the ecosystems in want
+// (names Known accepts) and returns the directories that hold one, by
+// ecosystem, in walk order. Go: every directory with a go.mod. Rust,
+// TypeScript and Python: the top-most directory of a nest only. It walks as
+// Dirs does and reads no file.
+func Walk(ctx context.Context, fsys fs.FS, want []string, opts Options) (map[string][]string, Report, error) {
+	found := map[string][]string{} // ecosystem -> directories, in walk order
+	rep, err := Dirs(ctx, fsys, opts, func(dir string, entries []fs.DirEntry) {
+		files := map[string]bool{}
+		for _, e := range entries {
+			if e.Type().IsRegular() {
+				files[e.Name()] = true
+			}
+		}
+		for _, eco := range want {
+			if tops := found[eco]; eco != "go" && len(tops) > 0 && Within(dir, tops[len(tops)-1]) {
+				continue
+			}
+			if slices.ContainsFunc(Markers[eco], func(mk string) bool { return files[mk] }) {
+				found[eco] = append(found[eco], dir)
+			}
+		}
+	})
+	rep.Cut = nil // Files alone says where
+	if err != nil {
+		return nil, rep, err
 	}
-	return out
+	return found, rep, nil
 }
 
 // ApplyGoWork replaces the modules a go.work at the root names with one

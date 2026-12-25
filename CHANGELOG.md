@@ -5,6 +5,34 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- The root package holds what `agentworkspace/ecosystem` held beside the
+  contract: `Config`, `FetchConfig`, `BackConfig`, `RefuseConfig`, `Step`,
+  `ParseConfig`, `FromConfig`, `Shipped`, `Defaults` and the shipped
+  `ecosystems.json`. A program calls these here; the contract types
+  (`ecosystem.Ecosystem`, `Cache`, `Pin` and the rest) still come from
+  `agentworkspace/ecosystem`. The copies in agentworkspace go away in a later
+  release there.
+- `Detect(ctx, root, ecosystems)`, returning a `Found` (ecosystem, directory,
+  marker file) for each ecosystem in force and a `Report`. It differs from
+  agentworkspace's `Detect(root)`: it looks below the root as
+  `checks.Discover` and `lsp.Discover` do, not at the root alone; of a nest it
+  names the top-most directory, for every ecosystem; the caller gives the
+  ecosystems; and it returns an error where the old one panicked.
+- `ecosystemtest`, the conformance table, with its docker test under the
+  `docker` build tag (`AGENTECOSYSTEM_IMAGE`, `AGENTECOSYSTEM_RUNTIME`).
+
+### Changed
+
+- Requires agentworkspace v0.0.31.
+- With it, after a plan's build step a run lays the person's files back again
+  and removes literal `Remove` paths again.
+- With it, a literal `Remove` path that runs through a link out of its
+  repository ends the run.
+
 ## v0.0.7 - 2026-12-24
 
 ### Added

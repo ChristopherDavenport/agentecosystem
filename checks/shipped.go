@@ -75,18 +75,18 @@ func cmd(dir string, argv ...string) agentworkspace.PlanCommand {
 //     of the project's go.mod (or go.work) asks for a newer one, which go
 //     then takes from the module cache, or fetches where GOPROXY allows.
 //     It never goes below the installed go, and what it takes is a release
-//     checked against the checksum database. A place that sets GOSUMDB=off
-//     has go refuse even a cached toolchain, so there only the installed
-//     go runs.
+//     checked against the checksum database. With GOSUMDB=off go refuses
+//     even a cached toolchain, so the go ecosystem does not set it; it sets
+//     GONOSUMDB=* so that no module is asked of that database.
 //   - GOFLAGS empty: a flag set in the place's environment (such as
 //     -mod=mod, which lets go test rewrite go.mod and go.sum) does not
 //     reach the run. The ecosystem sets no GOFLAGS for a run; its
 //     -modcacherw belongs to the fetch step alone.
 //   - GOENV=off: no user config file (go env -w) is read.
 //
-// GOPROXY=off, GOSUMDB=off, GOMODCACHE and GOCACHE are the ecosystem's
-// (agentworkspace's ecosystems.json) and are not set here, so the plan
-// does not undo them.
+// GOPROXY=off, GONOSUMDB, GOPATH, GOMODCACHE and GOCACHE are the
+// ecosystem's (ecosystems.json at the module's root) and are not set here,
+// so the plan does not undo them.
 func goCmd(argv ...string) agentworkspace.PlanCommand {
 	c := cmd("", argv...)
 	c.Env = map[string]string{"GOTOOLCHAIN": "auto", "GOFLAGS": "", "GOENV": "off"}
@@ -124,7 +124,7 @@ func goCmd(argv ...string) agentworkspace.PlanCommand {
 // RUSTFLAGS is not set: an empty one would undo a project's own rustflags.
 // --locked is not given: it fails a library that does not commit its
 // Cargo.lock. The offline settings are the ecosystem's (CARGO_NET_OFFLINE in
-// agentworkspace's ecosystems.json) and are not repeated here.
+// ecosystems.json) and are not repeated here.
 //
 // CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR are the project's own target,
 // cargo's default, whatever a config or the place says: that is the

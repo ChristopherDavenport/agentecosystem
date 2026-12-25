@@ -4,7 +4,7 @@ Issues and pull requests are welcome.
 
 ## Before you start
 
-This repository is a scaffold; nothing is released. The design is
+This repository is before v1.0.0. The design is
 `docs/proposals/environments.md` in the agentworkspace repository; read
 it first. The `Ecosystem` contract and the `fetch` package stay in
 agentworkspace, and a change that needs them to move belongs there.

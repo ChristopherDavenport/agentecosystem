@@ -1,8 +1,9 @@
 # agentecosystem
 
 What a language or package ecosystem (Go, npm, pnpm, cargo, uv, and a
-project's own) needs for an agent working in an isolated place. The
-repository is mostly a scaffold: only the `lsp`, `checks`, `reader` and `project` packages and the nested module `workspacemd` are built. The design is
+project's own) needs for an agent working in an isolated place. Built are
+the root package, `ecosystemtest`, the `lsp`, `checks`, `reader` and `project`
+packages and the nested module `workspacemd`. The design is
 `docs/proposals/environments.md` in `../agentworkspace`; read its
 sections "A repository for ecosystems", "Several languages, and a
 project's own tooling", "Everything is offered over MCP" and "Stages"
@@ -10,19 +11,22 @@ before writing code.
 
 ## Planned contents
 
-Only the language server client exists (see "Built" below). The rest
-does not exist yet.
-
-- The ecosystem implementations and shipped configuration that today
-  live in `agentworkspace/ecosystem` (`FromConfig`, `Detect`, `Shipped`,
-  `ecosystems.json`) and its conformance table `agentworkspace/ecosystemtest`.
-- Checks: a named command with protected globs and a result reader such
-  as go-test-json, junit, tap or exit, and the readers.
 - The diagnostics event (the language server client itself is built).
 - Serving a project's `workspace.md` and its language servers in force (the reading is built: `project`, `workspacemd`).
 
 ## Layout
 
+- The root package: the ecosystems. `config.go` makes an
+  `ecosystem.Ecosystem` (the contract of `agentworkspace/ecosystem`) from
+  JSON (`Config`, `ParseConfig`, `FromConfig`) and refuses a config the
+  contract does not allow; `ecosystems.json` is the shipped entries
+  (`Shipped`, `Defaults`); `Detect` asks each ecosystem's `Recognise` at
+  every directory `internal/walk` visits and returns a `Found` for the
+  top-most directory of each nest. No contract type is copied or aliased
+  here.
+- `ecosystemtest`: the conformance table, with a fake place and fetch. Its
+  docker test (`-tags docker`, `AGENTECOSYSTEM_IMAGE`) runs it on real
+  containers. It alone imports `testing` outside tests.
 - `lsp`, `lsp/internal/jsonrpc`: the language server client (below).
 - `checks`: `Shipped()` is the check each ecosystem gets with no
   configuration (plan, the restore patterns that are the person's tests,
@@ -74,8 +78,9 @@ does not exist yet.
   `compose` does, and refuses aliases, anchors, merge keys, custom tags,
   repeated keys and depth over 16. No error quotes a value.
 - `internal/naming`: slug, short hash, name fitting and pattern moving that
-  `checks` and `project` share. `internal/walk`: the marker table and directory walk `lsp.Discover` and
-  `checks.Discover` share, so both name the same projects.
+  `checks` and `project` share. `internal/walk`: the marker table and the one directory walk (`Dirs`);
+  `lsp.Discover`, `checks.Discover`, `project.Find` and `Detect` go through
+  it, so all see the same projects.
 
 ## Built: `lsp`
 
@@ -119,8 +124,8 @@ does not exist yet.
 ## Module
 
 - Module path: `github.com/ChristopherDavenport/agentecosystem`.
-- Go 1.26 is the floor. One package, `agentecosystem`, at the root for
-  now, and the `lsp` package and its internal `lsp/internal/jsonrpc` under it.
+- Go 1.26 is the floor. The root package is `agentecosystem`, with the
+  packages above under it.
 - The module imports the standard library and
   `github.com/ChristopherDavenport/agentworkspace` alone. The allowed
   list is in the Makefile (`ALLOWED`) and in `boundary_test.go`; extend
