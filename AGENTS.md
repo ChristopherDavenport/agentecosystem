@@ -32,7 +32,9 @@ before writing code.
   configuration (plan, the restore patterns that are the person's tests,
   a reader name); `Discover` finds the projects of a tree by marker files
   and returns one named `Derived` check each, paths made relative to the
-  project directory. For Go it also lists the expected tests (`Expect`,
+  project directory. `Locate` gives the same for the one project that holds
+  a directory, at any depth, in its repository; a Node project gets none
+  there. For Go it also lists the expected tests (`Expect`,
   `Judge`), the files that must stay absent (`Remove`) and the manifests;
   `Derived.Dir` and `Expected.Package` are untrusted project text. For Rust
   it does the same from the `tests` directories of the workspace's packages
@@ -80,8 +82,8 @@ before writing code.
 - `internal/naming`: slug, short hash, name fitting and pattern moving that
   `checks` and `project` share. `internal/walk`: the marker table and the one directory walk (`Dirs`);
   `lsp.Discover`, `checks.Discover`, `project.Find` and `Detect` go through
-  it, so all see the same projects. `lsp.Locate` walks one path (`Above`) and
-  chooses with the same step (`mark`).
+  it, so all see the same projects. `lsp.Locate` and `checks.Locate` walk one
+  path (`Above`, `AboveDir`) and choose with the same step (`mark`).
 
 ## Built: `lsp`
 
