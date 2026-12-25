@@ -33,6 +33,8 @@ type server struct {
 	pair Pair
 	root string // the directory the server serves, absolute in the place
 
+	added   bool          // by Add, so it may be removed
+	removed bool          // by Add, under startMu; it is not started again
 	startMu sync.Mutex    // serialises the moves out of off and failed, and stop
 	turn    chan struct{} // one query at a time of a tsserver
 
@@ -107,6 +109,7 @@ func (s *server) status() PairStatus {
 		Failure:   s.failure,
 
 		StoppedFor: s.stoppedFor,
+		Added:      s.added,
 	}
 }
 
@@ -251,6 +254,9 @@ func (p Pair) name() string {
 // none to stop it refuses and starts nothing. The caller holds s.startMu
 // and has checked the policy.
 func (s *server) startWithRoom() (stopped []string, err error) {
+	if s.removed {
+		return nil, &notAnswered{state: StateOff, msg: s.describe() + " was removed from the manager; ask again"}
+	}
 	m := s.m
 	m.roomMu.Lock()
 	defer m.roomMu.Unlock()
@@ -272,7 +278,7 @@ func (s *server) startWithRoom() (stopped []string, err error) {
 // running counts the servers starting or ready, other than except.
 func (m *Manager) running(except *server) int {
 	n := 0
-	for _, o := range m.servers {
+	for _, o := range m.list() {
 		if o == except {
 			continue
 		}
@@ -294,7 +300,7 @@ func (m *Manager) makeRoom(forServer *server) *server {
 		used time.Time
 	}
 	var cands []cand
-	for _, o := range m.servers {
+	for _, o := range m.list() {
 		if o == forServer {
 			continue
 		}

@@ -86,7 +86,7 @@ func (e *loadingEnv) start() *fakeServer {
 // say sends a status and waits until the manager has it.
 func (e *loadingEnv) say(quiescent bool, health, message string) {
 	e.t.Helper()
-	s := e.m.servers[0]
+	s := e.m.list()[0]
 	s.mu.Lock()
 	l := s.load
 	s.mu.Unlock()

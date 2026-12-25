@@ -218,7 +218,7 @@ func TestTypeScriptLoadsNoMoreThanTheBound(t *testing.T) {
 	if n := asked("openExternalProject"); n != opened+1 {
 		t.Errorf("%d more projects were opened for one more", n-opened)
 	}
-	if n := len(m.servers[0].ts.held); n != maxTSProjects {
+	if n := len(m.list()[0].ts.held); n != maxTSProjects {
 		t.Errorf("%d projects are held", n)
 	}
 }
@@ -271,7 +271,7 @@ func TestTypeScriptHoldsFewDocumentsOpen(t *testing.T) {
 	if err != nil || !diags.Answered || !diags.Settled || len(diags.Diagnostics) != n {
 		t.Errorf("diagnostics = %+v, %v", diags, err)
 	}
-	if open := m.servers[0].syncedDocs(); len(open) != 0 {
+	if open := m.list()[0].syncedDocs(); len(open) != 0 {
 		t.Errorf("%d documents are open after diagnostics of files no query named", len(open))
 	}
 	for i := range n {
@@ -279,7 +279,7 @@ func TestTypeScriptHoldsFewDocumentsOpen(t *testing.T) {
 			t.Fatalf("hover = %+v, %v", res, err)
 		}
 	}
-	if open := m.servers[0].syncedDocs(); len(open) != maxTSOpen || slices.Contains(open, fileURI(ws.Root()+"/"+name(0))) {
+	if open := m.list()[0].syncedDocs(); len(open) != maxTSOpen || slices.Contains(open, fileURI(ws.Root()+"/"+name(0))) {
 		t.Errorf("open = %v", open)
 	}
 }

@@ -78,18 +78,8 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 		opts.MaxPairs = 16
 	}
 	shipped := Shipped()
-	var want []string
-	for _, e := range opts.Ecosystems {
-		if _, ok := shipped[e]; !ok || !walk.Known(e) {
-			if !slices.Contains(rep.Unknown, e) {
-				rep.Unknown = append(rep.Unknown, e)
-			}
-			continue
-		}
-		if !slices.Contains(want, e) {
-			want = append(want, e)
-		}
-	}
+	want, unknown := askedFor(opts.Ecosystems, shipped)
+	rep.Unknown = unknown
 	if len(want) == 0 {
 		return nil, rep, nil
 	}
@@ -109,14 +99,8 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 
 	var pairs []Pair
 	for _, eco := range want {
-		base := shipped[eco]
 		for _, dir := range found[eco] {
-			p := base.clone()
-			p.Dir = dir
-			if o := opts.Overrides[eco]; len(o) > 0 {
-				p.Command = slices.Clone(o)
-			}
-			pairs = append(pairs, p)
+			pairs = append(pairs, pairAt(shipped[eco], dir, opts.Overrides))
 		}
 	}
 	slices.SortFunc(pairs, func(a, b Pair) int {
@@ -131,4 +115,31 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 	}
 	slices.Sort(rep.Unknown)
 	return pairs, rep, nil
+}
+
+// askedFor splits the asked-for ecosystems into those there is something to
+// look for and those unknown, each once.
+func askedFor(asked []string, shipped map[string]Pair) (want, unknown []string) {
+	for _, e := range asked {
+		if _, ok := shipped[e]; !ok || !walk.Known(e) {
+			if !slices.Contains(unknown, e) {
+				unknown = append(unknown, e)
+			}
+			continue
+		}
+		if !slices.Contains(want, e) {
+			want = append(want, e)
+		}
+	}
+	return want, unknown
+}
+
+// pairAt is the shipped pair base in dir, with its override's command.
+func pairAt(base Pair, dir string, overrides map[string][]string) Pair {
+	p := base.clone()
+	p.Dir = dir
+	if o := overrides[p.Ecosystem]; len(o) > 0 {
+		p.Command = slices.Clone(o)
+	}
+	return p
 }

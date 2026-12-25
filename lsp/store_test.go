@@ -9,7 +9,7 @@ import (
 )
 
 func storedURIs(m *Manager) []string {
-	s := m.servers[0]
+	s := m.list()[0]
 	s.dmu.Lock()
 	defer s.dmu.Unlock()
 	var out []string
@@ -45,7 +45,7 @@ func publishedAll(t *testing.T, ws *fakeWS, m *Manager, n int, uris ...string) {
 		srv.publish(u, nil, diag(0, 0, 1, 1, nil, "x"))
 	}
 	eventually(t, "the publishes to arrive", func() bool {
-		s := m.servers[0]
+		s := m.list()[0]
 		s.dmu.Lock()
 		defer s.dmu.Unlock()
 		return s.pubSeq >= n
@@ -86,7 +86,7 @@ func TestFilesKeptAreBoundedAndTheCutIsReported(t *testing.T) {
 	// A file already kept can still be republished.
 	ws.server(0).publish(uris[0], nil, diag(0, 0, 1, 1, nil, "again"))
 	eventually(t, "the republish", func() bool {
-		s := m.servers[0]
+		s := m.list()[0]
 		s.dmu.Lock()
 		defer s.dmu.Unlock()
 		p := s.diags[uris[0]]
@@ -153,7 +153,7 @@ func TestHugeDiagnosticTextIsClippedWhenItArrives(t *testing.T) {
 		"message":  huge,
 	})
 	eventually(t, "the publish", func() bool { return len(storedURIs(m)) == 1 })
-	s := m.servers[0]
+	s := m.list()[0]
 	s.dmu.Lock()
 	d := s.diags[uri].items[0]
 	s.dmu.Unlock()

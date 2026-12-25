@@ -5,6 +5,24 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- `lsp.Locate(ctx, ws, file, opts)`: the pair of one file, found by walking the
+  directories from the workspace's root to the file. The project is chosen as
+  `Discover` chooses it, inside the nearest repository (a `.git`, a file or a
+  directory), and at any depth. It gives none for a file outside a repository,
+  through a link, or with a directory discovery skips anywhere on its path. A
+  `go.work` at the workspace's root that lists the module gives the root, as
+  `Discover` does; else one at the repository's top gives the top. It reads at most 20,000 directory entries. It takes any
+  `.git` and reads no ignore rules; the caller asks git about those.
+- `Manager.Add(pair)`: adds a pair to a running manager and starts nothing.
+  At most 16 added pairs are kept; at the bound the oldest one whose server is
+  off or failed is removed. `PairStatus.Added` says which pairs were added.
+  `Manager.Remove(pair)` removes an added pair whose server is off or failed,
+  and says whether it did.
+
 ## v0.0.8 - 2026-12-25
 
 ### Added

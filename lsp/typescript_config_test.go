@@ -124,7 +124,7 @@ func TestReadConfig(t *testing.T) {
 		"noref.json":         {problem: "references ../x, which is not there"},
 		"bad.json":           {problem: "bad.json cannot be read"},
 	} {
-		c := m.servers[0].readConfig(file)
+		c := m.list()[0].readConfig(file)
 		if c.aliased() != want.aliases || !slices.Equal(c.refs, want.refs) || (c.problem == "") != (want.problem == "") || !strings.HasPrefix(c.problem, want.problem) {
 			t.Errorf("%s: %+v", file, c)
 		}
@@ -136,7 +136,7 @@ func TestReadConfig(t *testing.T) {
 func TestTSFits(t *testing.T) {
 	lines := []string{"const greet = 1;", "", "this.#greet", "h[\"greet\"]"}
 	m := newManager(t, newEnv(t, nil, false), Options{}, goPair)
-	q := &asked{s: m.servers[0]}
+	q := &asked{s: m.list()[0]}
 	name := tsRenaming{old: "greet"}
 	for _, tt := range []struct {
 		name string
@@ -186,7 +186,7 @@ func TestTSImportsThroughAliases(t *testing.T) {
 		"a.ts": "import \"lib\";", "b.ts": "import \"dir\";", "c.ts": "import \"d\";", "d.ts": "import \"lib.js\";",
 		"e.ts": "import \"react\"; import \"./lib\";", "f.ts": "import \"@/x\";",
 	}, false)
-	s := newManager(t, ws, Options{}, goPair).servers[0]
+	s := newManager(t, ws, Options{}, goPair).list()[0]
 	for file, want := range map[string]bool{"a.ts": true, "b.ts": true, "c.ts": true, "d.ts": true, "e.ts": false, "f.ts": true, "gone.ts": true} {
 		if got := s.tsMayHide(file, []string{"@/*"}, []string{"src"}, &tsAliasRead{}); got != want {
 			t.Errorf("%s: may hide = %v", file, got)

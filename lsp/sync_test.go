@@ -521,7 +521,7 @@ func TestSyncOldHeadGitNoLongerHasIsOneBehindThenNormal(t *testing.T) {
 	ws, m := gitEnv(t, Options{})
 	mustPing(t, m, "a.go")
 	srv := ws.server(0)
-	s := m.servers[0]
+	s := m.list()[0]
 	s.syncMu.Lock()
 	s.head = strings.Repeat("ab", 20) // an object id git does not have
 	s.syncMu.Unlock()
