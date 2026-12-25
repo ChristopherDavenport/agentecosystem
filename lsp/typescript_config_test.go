@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -71,6 +72,87 @@ func TestTSBuiltEntry(t *testing.T) {
 	} {
 		if tsBuilt.MatchString(entry) != want {
 			t.Errorf("built %s = %v", entry, !want)
+		}
+	}
+}
+
+func TestTSProjectFiles(t *testing.T) {
+	for name, want := range map[string]bool{
+		"package.json": true, "a/pnpm-lock.yaml": true, "yarn.lock": true, "tsconfig.app.json": true,
+		"a/jsconfig.json": true, "data.json": false, "a.ts": false, "my-tsconfig.json": false,
+	} {
+		if tsProjectFile(name) != want {
+			t.Errorf("project file %s = %v", name, !want)
+		}
+	}
+}
+
+func TestReadConfig(t *testing.T) {
+	ws := newEnv(t, map[string]string{
+		"plain.json":                `{}`,
+		"aliased.json":              `{"compilerOptions":{"paths":{"@/*":["./*"]}},}`,
+		"from-base.json":            `{"extends":["./plain","./aliased.json"]}`,
+		"from-package.json":         `{"extends":"@c/base"}`,
+		"node_modules/@c/base.json": `{"compilerOptions":{"baseUrl":"."}}`,
+		"refs.json":                 `{"references":[{"path":"./dir"},{"path":"./plain.json"}]}`,
+		"dir/tsconfig.json":         `{}`,
+		"inherits-refs.json":        `{"extends":"./refs.json"}`,
+		"self.json":                 `{"extends":"./self.json"}`,
+		"a.json":                    `{"extends":"./b.json"}`,
+		"b.json":                    `{"extends":"./a.json"}`,
+		"gone.json":                 `{"extends":"./nothing.json"}`,
+		"uninstalled.json":          `{"extends":"@no/such"}`,
+		"noref.json":                `{"references":[{"path":"../x"}]}`,
+		"bad.json":                  `{ nope`,
+	}, false)
+	m := newManager(t, ws, Options{}, goPair)
+	for file, want := range map[string]struct {
+		aliases bool
+		refs    []string
+		problem string
+	}{
+		"plain.json":         {},
+		"aliased.json":       {aliases: true},
+		"from-base.json":     {aliases: true},
+		"from-package.json":  {aliases: true},
+		"refs.json":          {refs: []string{"dir/tsconfig.json", "plain.json"}},
+		"inherits-refs.json": {},
+		"self.json":          {problem: "extends itself"},
+		"a.json":             {problem: "extends itself"},
+		"gone.json":          {problem: "extends ./nothing.json, which is not there"},
+		"uninstalled.json":   {},
+		"noref.json":         {problem: "references ../x, which is not there"},
+		"bad.json":           {problem: "bad.json cannot be read"},
+	} {
+		c := m.servers[0].readConfig(file)
+		if c.aliases != want.aliases || !slices.Equal(c.refs, want.refs) || (c.problem == "") != (want.problem == "") || !strings.HasPrefix(c.problem, want.problem) {
+			t.Errorf("%s: %+v", file, c)
+		}
+	}
+}
+
+// An edit that does not replace the old name, as one computed from older
+// text does not, refuses a TypeScript rename and no other.
+func TestTSFits(t *testing.T) {
+	lines := []string{"const greet = 1;", "", "this.#greet"}
+	ts := &asked{sess: session{ts: &tsState{}}}
+	for _, tt := range []struct {
+		name string
+		edit rawTextEdit
+		line int
+		ok   bool
+	}{
+		{"the name", textEdit(0, 6, 11, "x"), 0, true},
+		{"a private name", textEdit(2, 5, 11, "x"), 0, true},
+		{"beside it", textEdit(0, 0, 5, "x"), 1, false},
+		{"past a line that became shorter", textEdit(1, 6, 11, "x"), 2, false},
+		{"nothing", textEdit(0, 6, 6, "x"), 1, false},
+	} {
+		if line, ok := ts.tsFits(lines, []rawTextEdit{tt.edit}, "greet"); line != tt.line || ok != tt.ok {
+			t.Errorf("%s: %d, %v", tt.name, line, ok)
+		}
+		if _, ok := (&asked{}).tsFits(lines, []rawTextEdit{tt.edit}, "greet"); !ok {
+			t.Errorf("%s: refused for a server that is not tsserver", tt.name)
 		}
 	}
 }
