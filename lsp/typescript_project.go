@@ -3,7 +3,6 @@ package lsp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -224,59 +223,20 @@ func (s *server) tsFiles(ctx context.Context) (tsListing, error) {
 		l.cut = l.cut || cut
 		return l, nil
 	}
-	base := s.pair.Dir
-	if base == "" {
-		base = "."
+	stamps, complete := s.tsScan(ctx)
+	if ctx.Err() != nil {
+		return tsListing{}, ctx.Err()
 	}
-	var names, left []string
-	entries, cut := 0, false
-	err := fs.WalkDir(s.m.ws.FS(), base, func(p string, d fs.DirEntry, err error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			cut = true // what cannot be read is not searched
-			return nil
-		}
-		if entries++; entries > maxTSEntries {
-			cut = true
-			return fs.SkipAll
-		}
-		name := p
-		if base != "." {
-			name = strings.TrimPrefix(p, base+"/")
-		}
-		if d.IsDir() {
-			if p != base && tsSkipped(name+"/x", false) {
-				// A directory of build output is not walked; that it
-				// holds something is noted.
-				if dir := tsBuildDir(name+"/x", false); dir != "" && s.holdsSource(p) {
-					left = append(left, dir)
-				}
-				return fs.SkipDir
-			}
-			return nil
+	var names []string
+	for name := range stamps {
+		if s.pair.Dir != "" {
+			name = strings.TrimPrefix(name, s.pair.Dir+"/")
 		}
 		names = append(names, name)
-		return nil
-	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return tsListing{}, err
 	}
 	l := s.tsNames(names, false)
-	l.cut = l.cut || cut
-	slices.Sort(left)
-	l.left = slices.Compact(left)
+	l.cut = l.cut || !complete
 	return l, nil
-}
-
-// holdsSource says whether a directory holds a source or a directory, which
-// may.
-func (s *server) holdsSource(dir string) bool {
-	entries, err := fs.ReadDir(s.m.ws.FS(), dir)
-	return err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
-		return e.IsDir() || slices.Contains(tsSourceExts, path.Ext(e.Name()))
-	})
 }
 
 // tsIgnored names the directories git ignores that hold sources no loaded
