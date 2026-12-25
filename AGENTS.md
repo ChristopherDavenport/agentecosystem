@@ -80,7 +80,8 @@ before writing code.
 - `internal/naming`: slug, short hash, name fitting and pattern moving that
   `checks` and `project` share. `internal/walk`: the marker table and the one directory walk (`Dirs`);
   `lsp.Discover`, `checks.Discover`, `project.Find` and `Detect` go through
-  it, so all see the same projects.
+  it, so all see the same projects. `lsp.Locate` walks one path (`Above`) and
+  chooses with the same step (`mark`).
 
 ## Built: `lsp`
 
@@ -112,6 +113,12 @@ before writing code.
   reads no file but a root `go.work` (64 KiB), and is bounded in depth,
   directories and pairs, with a report of what was cut. `Manager.Pairs`
   lists a manager's pairs; a manager may have none.
+- `lsp.Locate` finds the pair of one file when it is asked about, in the
+  file's repository (the nearest `.git`): through no link, and with no
+  directory `walk` skips by name anywhere on the path. It takes any `.git`
+  and reads no ignore rules; the caller asks git. `Manager.Add` adds the
+  pair, at most 16 of them. The list of servers is copy-on-write: a method
+  that indexes it loads it once.
 - A server that loads its project after `initialize` (rust-analyzer) has
   `Pair.AwaitQuiescent`: a query waits in `loading.go` until the server says
   it is quiescent, and is unanswered when its bound passes first. A query's

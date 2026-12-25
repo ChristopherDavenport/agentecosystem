@@ -128,8 +128,10 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 	res := DiagnosticsResult{Diagnostics: []Diagnostic{}}
 	// What each server gave, by its place: servers may be asked at the
 	// same time.
-	parts := make([]*serverDiagnostics, len(m.servers))
-	missed := make([]bool, len(m.servers)) // asked, and gave no answer
+	servers := m.list()
+	// A file's one part has a place even when its pair is added meanwhile.
+	parts := make([]*serverDiagnostics, max(len(servers), 1))
+	missed := make([]bool, len(servers)) // asked, and gave no answer
 	// collect writes to part when it succeeds. A query's body may run
 	// twice, so what is there counts only if the query was answered.
 	collect := func(ctx context.Context, q *asked, only string, part *serverDiagnostics) error {
@@ -187,7 +189,7 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 			return m.ask(ctx, file, fn)
 		})
 	} else {
-		meta, err = m.acrossReady(ctx, func(i int, s *server, noWait bool) (Meta, error) {
+		meta, err = m.acrossReady(ctx, servers, func(i int, s *server, noWait bool) (Meta, error) {
 			return run(i, "", func(fn func(context.Context, *asked) error) (Meta, error) {
 				return m.askServer(ctx, s, "", noWait, fn)
 			})

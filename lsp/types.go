@@ -10,6 +10,10 @@
 // about the tree as it is. Nothing is pushed: what a server knows reaches
 // the caller only when it asks.
 //
+// [Discover] finds a place's pairs from its marker files, within bounds.
+// [Locate] finds the pair of one file, in the file's repository, when it
+// is asked about, and [Manager.Add] adds it to a running manager.
+//
 // The server runs through the place's [agentworkspace.Starter] and is
 // spoken to over its standard input and output; files are read through
 // the place's file system and commands run through its Exec, so the
@@ -123,6 +127,8 @@ type PairStatus struct {
 	// MaxRunning, names the pair it made room for. It stays until the
 	// pair is started again.
 	StoppedFor string `json:"stoppedFor,omitempty"`
+	// Added says that the pair was given to Add, not to NewManager.
+	Added bool `json:"added,omitempty"`
 	// Failure, for a failed pair, says why and what the server printed,
 	// clipped.
 	Failure string `json:"failure,omitempty"`

@@ -38,7 +38,7 @@ func acrossEnv(t *testing.T, pairs ...Pair) *loadingEnv {
 func (e *loadingEnv) load(i int) {
 	e.t.Helper()
 	e.ws.server(i).status(true, "ok", "")
-	eventually(e.t, "the status", func() bool { return !e.m.servers[i].isLoading() })
+	eventually(e.t, "the status", func() bool { return !e.m.list()[i].isLoading() })
 }
 
 func (e *loadingEnv) symbols(ctx context.Context) <-chan SymbolsResult {
@@ -104,7 +104,7 @@ func TestAcrossWaitsSideBySide(t *testing.T) {
 	second.status(true, "ok", "")
 	eventually(t, "the second to be asked", func() bool { return len(second.calls("workspace/symbol")) == 1 })
 	eventually(t, "the second's query to end", func() bool {
-		s := e.m.servers[1]
+		s := e.m.list()[1]
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.inflight == 0
@@ -178,7 +178,7 @@ func TestAcrossSettled(t *testing.T) {
 				}
 				if tt.loaded {
 					e.ws.server(1).status(true, "ok", "")
-					eventually(t, "the status", func() bool { return !e.m.servers[1].isLoading() })
+					eventually(t, "the status", func() bool { return !e.m.list()[1].isLoading() })
 				}
 			}
 			e.ws.write(t, "x.a", "x\n")

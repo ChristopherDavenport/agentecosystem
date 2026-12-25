@@ -159,7 +159,7 @@ func TestProcessDiesWhileReady(t *testing.T) {
 	}
 	ws.server(0).log("panic: out of cheese")
 	eventually(t, "the log line to arrive", func() bool {
-		s := m.servers[0]
+		s := m.list()[0]
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return strings.Contains(string(s.printed), "cheese")

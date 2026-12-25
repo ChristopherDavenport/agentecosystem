@@ -403,7 +403,7 @@ func TestDiagnosticsOrderAndSettle(t *testing.T) {
 		diag(0, 0, 7, 1, 12, "an error"),
 		diag(1, 0, 1, 4, nil, "a hint"))
 	eventually(t, "the publish", func() bool {
-		s := m.servers[0]
+		s := m.list()[0]
 		s.dmu.Lock()
 		defer s.dmu.Unlock()
 		return s.diags[ws.uri("u.go")] != nil
@@ -478,7 +478,7 @@ func TestDiagnosticsBounds(t *testing.T) {
 	srv.publish(ws.uri("b.go"), &one,
 		diag(0, 0, 1, 1, nil, "e2"), diag(1, 0, 1, 3, nil, "i1"), diag(2, 0, 1, 2, nil, "w4"))
 	eventually(t, "both publishes", func() bool {
-		s := m.servers[0]
+		s := m.list()[0]
 		s.dmu.Lock()
 		defer s.dmu.Unlock()
 		return len(s.diags) == 2

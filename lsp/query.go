@@ -507,8 +507,9 @@ func (f *files) symbol(uri string, r rawSymbol) Symbol {
 // and a nil error; see Meta.
 func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsResult, error) {
 	res := SymbolsResult{Symbols: []Symbol{}}
-	found := make([][]Symbol, len(m.servers)) // each server's, by its place
-	meta, err := m.acrossReady(ctx, func(i int, s *server, noWait bool) (Meta, error) {
+	servers := m.list()
+	found := make([][]Symbol, len(servers)) // each server's, by its place
+	meta, err := m.acrossReady(ctx, servers, func(i int, s *server, noWait bool) (Meta, error) {
 		part, err := m.askServer(ctx, s, "", noWait, func(ctx context.Context, q *asked) error {
 			var raw []rawSymbol
 			if q.sess.ts != nil {
@@ -553,7 +554,7 @@ func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsRe
 }
 
 // acrossReady runs one query on every ready server and merges the Metas in
-// the servers' order. ask is given the server's place in m.servers, and
+// the servers' order. ask is given the server's place in servers, and
 // noWait for one that is not to be waited for; calls for different places
 // may run at the same time.
 //
@@ -562,12 +563,12 @@ func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsRe
 // loading one is asked without waiting and so says that it is loading.
 // With no answer to hand over, the loading ones are waited for side by
 // side, so that each has the one query bound and not one after another.
-func (m *Manager) acrossReady(ctx context.Context, ask func(i int, s *server, noWait bool) (Meta, error)) (Meta, error) {
+func (m *Manager) acrossReady(ctx context.Context, servers []*server, ask func(i int, s *server, noWait bool) (Meta, error)) (Meta, error) {
 	if m.isClosed() {
 		return Meta{}, ErrClosed
 	}
 	var loaded, loading []int
-	for i, s := range m.servers {
+	for i, s := range servers {
 		switch {
 		case s.status().State != StateReady:
 		case s.isLoading():
@@ -581,11 +582,11 @@ func (m *Manager) acrossReady(ctx context.Context, ask func(i int, s *server, no
 		out.Message = fmt.Sprintf("no language server is running; ask about a file to start the one that covers it, or start one with %s", m.opts.StartHint)
 		return out, nil
 	}
-	parts := make([]Meta, len(m.servers))
-	errs := make([]error, len(m.servers))
+	parts := make([]Meta, len(servers))
+	errs := make([]error, len(servers))
 	answered := false
 	for _, i := range loaded {
-		if parts[i], errs[i] = ask(i, m.servers[i], false); errs[i] != nil {
+		if parts[i], errs[i] = ask(i, servers[i], false); errs[i] != nil {
 			return Meta{}, errs[i]
 		}
 		answered = answered || parts[i].Answered
@@ -593,13 +594,13 @@ func (m *Manager) acrossReady(ctx context.Context, ask func(i int, s *server, no
 	var wg sync.WaitGroup
 	for _, i := range loading {
 		if answered {
-			parts[i], errs[i] = ask(i, m.servers[i], true)
+			parts[i], errs[i] = ask(i, servers[i], true)
 			continue
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			parts[i], errs[i] = ask(i, m.servers[i], false)
+			parts[i], errs[i] = ask(i, servers[i], false)
 		}()
 	}
 	wg.Wait()

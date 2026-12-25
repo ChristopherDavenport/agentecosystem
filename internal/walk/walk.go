@@ -150,26 +150,34 @@ func Within(dir, top string) bool {
 func Walk(ctx context.Context, fsys fs.FS, want []string, opts Options) (map[string][]string, Report, error) {
 	found := map[string][]string{} // ecosystem -> directories, in walk order
 	rep, err := Dirs(ctx, fsys, opts, func(dir string, entries []fs.DirEntry) {
-		files := map[string]bool{}
-		for _, e := range entries {
-			if e.Type().IsRegular() {
-				files[e.Name()] = true
-			}
-		}
-		for _, eco := range want {
-			if tops := found[eco]; eco != "go" && len(tops) > 0 && Within(dir, tops[len(tops)-1]) {
-				continue
-			}
-			if slices.ContainsFunc(Markers[eco], func(mk string) bool { return files[mk] }) {
-				found[eco] = append(found[eco], dir)
-			}
-		}
+		mark(found, want, dir, entries)
 	})
 	rep.Cut = nil // Files alone says where
 	if err != nil {
 		return nil, rep, err
 	}
 	return found, rep, nil
+}
+
+// mark adds dir to found for each ecosystem of want whose marker is among
+// its entries. It is the one choice of a project's directory, for directories
+// met a parent before its subdirectories: every directory for Go, the
+// top-most of a nest for the others.
+func mark(found map[string][]string, want []string, dir string, entries []fs.DirEntry) {
+	files := map[string]bool{}
+	for _, e := range entries {
+		if e.Type().IsRegular() {
+			files[e.Name()] = true
+		}
+	}
+	for _, eco := range want {
+		if tops := found[eco]; eco != "go" && len(tops) > 0 && Within(dir, tops[len(tops)-1]) {
+			continue
+		}
+		if slices.ContainsFunc(Markers[eco], func(mk string) bool { return files[mk] }) {
+			found[eco] = append(found[eco], dir)
+		}
+	}
 }
 
 // ApplyGoWork replaces the modules a go.work at the root names with one

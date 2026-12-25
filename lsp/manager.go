@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ChristopherDavenport/agentworkspace"
@@ -20,12 +22,18 @@ var ErrNoPair = errors.New("lsp: no such pair")
 
 var errBound = errors.New("the time bound passed")
 
+// maxAdded is how many pairs added with Add a manager keeps.
+const maxAdded = 16
+
 // Manager runs the language servers of a place, one state machine for
 // each pair. It is safe for concurrent use.
 type Manager struct {
-	ws      agentworkspace.Starter
-	opts    Options
-	servers []*server
+	ws   agentworkspace.Starter
+	opts Options
+	// servers is copied to change it, so a reader takes no lock. A reader
+	// that indexes it keeps the one list it loaded.
+	servers atomic.Pointer[[]*server]
+	addMu   sync.Mutex // serialises Add
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -47,40 +55,123 @@ func NewManager(ws agentworkspace.Starter, pairs []Pair, opts Options) (*Manager
 	m := &Manager{ws: ws, opts: opts.withDefaults()}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	seen := map[[2]string]bool{}
+	var list []*server
 	for _, p := range pairs {
-		p = p.clone()
-		if len(p.InitializationOptions) > 0 && !json.Valid(p.InitializationOptions) {
-			return nil, fmt.Errorf("lsp: the %s pair's initialization options are not JSON", p.Ecosystem)
+		p, err := checkPair(p)
+		if err != nil {
+			return nil, err
 		}
-		if len(p.Command) == 0 {
-			return nil, fmt.Errorf("lsp: the %s pair has no command", p.Ecosystem)
-		}
-		if len(p.Globs) == 0 {
-			return nil, fmt.Errorf("lsp: the %s pair has no globs", p.Ecosystem)
-		}
-		dir := path.Clean(p.Dir)
-		if dir == "." {
-			dir = ""
-		}
-		if dir != "" && !fs.ValidPath(dir) {
-			return nil, fmt.Errorf("lsp: the %s pair's directory %q is outside the workspace", p.Ecosystem, p.Dir)
-		}
-		p.Dir = dir
 		key := [2]string{p.Ecosystem, p.Dir}
 		if seen[key] {
 			return nil, fmt.Errorf("lsp: two pairs for %s in %q", p.Ecosystem, p.Dir)
 		}
 		seen[key] = true
-		m.servers = append(m.servers, newServer(m, p))
+		list = append(list, newServer(m, p))
 	}
+	m.servers.Store(&list)
 	return m, nil
 }
 
-// Pairs returns the pairs the manager was built with, in the order it
-// was given them.
+// checkPair returns a copy of p with its Dir as the manager names it, or
+// why p cannot be run.
+func checkPair(p Pair) (Pair, error) {
+	p = p.clone()
+	if len(p.InitializationOptions) > 0 && !json.Valid(p.InitializationOptions) {
+		return p, fmt.Errorf("lsp: the %s pair's initialization options are not JSON", p.Ecosystem)
+	}
+	if len(p.Command) == 0 {
+		return p, fmt.Errorf("lsp: the %s pair has no command", p.Ecosystem)
+	}
+	if len(p.Globs) == 0 {
+		return p, fmt.Errorf("lsp: the %s pair has no globs", p.Ecosystem)
+	}
+	dir := path.Clean(p.Dir)
+	if dir == "." {
+		dir = ""
+	}
+	if dir != "" && !fs.ValidPath(dir) {
+		return p, fmt.Errorf("lsp: the %s pair's directory %q is outside the workspace", p.Ecosystem, p.Dir)
+	}
+	p.Dir = dir
+	return p, nil
+}
+
+// Add adds a pair, such as one Locate found, and starts nothing. A pair
+// the manager has already, by ecosystem and Dir, is left as it is. A file
+// is served by the deepest pair that covers it, so a pair added inside
+// another takes over the files below it; the outer server is not touched.
+//
+// At most 16 added pairs are kept. At the bound the oldest added pair whose
+// server is off or failed is removed; with none, Add fails. A pair given to
+// NewManager is never removed.
+func (m *Manager) Add(p Pair) error {
+	p, err := checkPair(p)
+	if err != nil {
+		return err
+	}
+	m.addMu.Lock()
+	defer m.addMu.Unlock()
+	if m.isClosed() {
+		return ErrClosed
+	}
+	list := slices.Clone(m.list())
+	added := 0
+	for _, s := range list {
+		if s.pair.Ecosystem == p.Ecosystem && s.pair.Dir == p.Dir {
+			return nil
+		}
+		if s.added {
+			added++
+		}
+	}
+	if added >= maxAdded {
+		i := removeOne(list)
+		if i < 0 {
+			return fmt.Errorf("lsp: %d pairs have been added, the bound, and each has a server starting or ready; stop one with %s", added, m.opts.StopHint)
+		}
+		list = slices.Delete(list, i, i+1)
+	}
+	s := newServer(m, p)
+	s.added = true
+	list = append(list, s)
+	m.servers.Store(&list)
+	return nil
+}
+
+// removeOne marks the oldest added server that is off or failed as removed,
+// so that it is not started by a caller that still holds it, and returns its
+// place in list, or -1.
+func removeOne(list []*server) int {
+	for i, s := range list {
+		// Holding startMu, no start is under way and none begins. One that
+		// is held is left alone: waiting here is not needed.
+		if !s.added || !s.startMu.TryLock() {
+			continue
+		}
+		s.mu.Lock()
+		ok := s.state == StateOff || s.state == StateFailed
+		if ok && s.cancel != nil {
+			s.cancel() // the context of the start that failed
+		}
+		s.mu.Unlock()
+		s.removed = ok
+		s.startMu.Unlock()
+		if ok {
+			return i
+		}
+	}
+	return -1
+}
+
+// list is the servers as they are now. It is not to be changed.
+func (m *Manager) list() []*server { return *m.servers.Load() }
+
+// Pairs returns the manager's pairs: those it was built with, in the order
+// it was given them, then those added.
 func (m *Manager) Pairs() []Pair {
-	out := make([]Pair, 0, len(m.servers))
-	for _, s := range m.servers {
+	list := m.list()
+	out := make([]Pair, 0, len(list))
+	for _, s := range list {
 		out = append(out, s.pair.clone())
 	}
 	return out
@@ -88,8 +179,9 @@ func (m *Manager) Pairs() []Pair {
 
 // Status lists every pair with its state, command and start count.
 func (m *Manager) Status() []PairStatus {
-	out := make([]PairStatus, 0, len(m.servers))
-	for _, s := range m.servers {
+	list := m.list()
+	out := make([]PairStatus, 0, len(list))
+	for _, s := range list {
 		out = append(out, s.status())
 	}
 	return out
@@ -118,7 +210,7 @@ func (m *Manager) find(ecosystem, dir string) (*server, error) {
 	if dir == "." {
 		dir = ""
 	}
-	for _, s := range m.servers {
+	for _, s := range m.list() {
 		if s.pair.Ecosystem == ecosystem && s.pair.Dir == dir {
 			return s, nil
 		}
@@ -241,7 +333,7 @@ func (m *Manager) Close() error {
 	m.mu.Unlock()
 
 	var wg sync.WaitGroup
-	for _, s := range m.servers {
+	for _, s := range m.list() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -318,7 +410,7 @@ func timedOut(ctx context.Context) bool {
 // and whose globs match it, the deepest Dir first.
 func (m *Manager) pick(file string) *server {
 	var best *server
-	for _, s := range m.servers {
+	for _, s := range m.list() {
 		if !s.covers(file) {
 			continue
 		}
