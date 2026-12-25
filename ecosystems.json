@@ -221,7 +221,7 @@
         "version": ["uv", "python", "list", "--only-installed"]
       }
     ],
-    "after_fetch": [["uv", "sync", "--frozen", "--no-install-workspace"]],
+    "after_fetch": [["uv", "sync", "--frozen", "--no-install-workspace", "--all-packages", "--all-extras", "--all-groups"]],
     "notes": [
       "Packages come from the shared cache offline (UV_OFFLINE); a new package comes through the fetch step.",
       "A fetch builds no source distribution (--no-build, UV_NO_BUILD)."

@@ -43,8 +43,9 @@ type Report struct {
 	// Unknown lists the asked-for ecosystems with no shipped checks.
 	Unknown []string `json:"unknown,omitempty"`
 	// Skipped names the projects that were found and get no check, each with
-	// its directory and why. At most 32 are listed, with a last line for the
-	// rest. The directory names are untrusted project text.
+	// its directory and why. At most 32 of Node's, and of Python's, are listed,
+	// each with a last line for the rest. The directory names are untrusted
+	// project text.
 	Skipped []string `json:"skipped,omitempty"`
 }
 
@@ -79,8 +80,9 @@ var nameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 // by directory, ecosystem and kind.
 //
 // A Node project is found by its package.json instead, and one with a
-// lockfile of its own is a project wherever it is; rep.Skipped says which get
-// no check.
+// lockfile of its own is a project wherever it is. A Python project gets a
+// check when it is a uv project whose uv.lock holds pytest. rep.Skipped says
+// which get none.
 //
 // It follows no symbolic link to a directory, reads only the manifests,
 // lockfiles and test files it needs, each within a bound, and runs nothing.
@@ -116,9 +118,17 @@ func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report,
 			}
 			continue
 		}
+		var skipped [][2]string
 		for _, dir := range found[eco] {
+			if eco == "python" && opts.wants("test") {
+				if why := pythonSkip(fsys, dir); why != "" {
+					skipped = append(skipped, [2]string{dir, why})
+					continue
+				}
+			}
 			items = opts.items(items, eco, dir, shipped[eco])
 		}
+		rep.skip(skipped)
 	}
 	return derive(fsys, items, opts.MaxChecks, &rep), rep, nil
 }
@@ -200,6 +210,8 @@ func derive(fsys fs.FS, items []item, limit int, rep *Report) []Derived {
 				notes = append(notes, goExtras(fsys, it.dir, it.def.Kind, &def)...)
 			case "rust":
 				notes = append(notes, rustExtras(fsys, it.dir, it.def.Kind, &def)...)
+			case "python":
+				notes = append(notes, pythonExtras(fsys, it.dir, &def)...)
 			}
 		}
 		out = append(out, Derived{

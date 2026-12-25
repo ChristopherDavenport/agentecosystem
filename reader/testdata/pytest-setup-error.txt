@@ -1,0 +1,22 @@
+E.                                                                       [100%]<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="2" time="0.033" timestamp="2026-12-25T14:16:28.367153-08:00" hostname="host"><testcase classname="tests.test_a" name="test_x" time="0.001"><error message="failed on setup with &quot;RuntimeError: boom setup&quot;">@pytest.fixture
+    def f():
+&gt;       raise RuntimeError('boom setup')
+E       RuntimeError: boom setup
+
+tests/test_a.py:4: RuntimeError</error></testcase><testcase classname="tests.test_a" name="test_ok" time="0.000" /></testsuite></testsuites>
+==================================== ERRORS ====================================
+___________________________ ERROR at setup of test_x ___________________________
+
+    @pytest.fixture
+    def f():
+>       raise RuntimeError('boom setup')
+E       RuntimeError: boom setup
+
+tests/test_a.py:4: RuntimeError
+=========================== short test summary info ============================
+ERROR tests/test_a.py::test_x - RuntimeError: boom setup
+1 passed, 1 error in 0.03s
+/tmp/pytrial/pt/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))

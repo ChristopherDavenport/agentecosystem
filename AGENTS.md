@@ -48,16 +48,21 @@ before writing code.
   check: `Setup` installs from the lockfile and is not part of the plan, so a
   caller in place never runs it; `Unproven` says why a pass is not
   definitive, said once for many packages (`nodesay.go`); `Report.Skipped`
-  lists projects with no check. `Expect` comes from `nodeselect.go` (which
+  lists projects with no check. A Python project (`python.go`) gets a check
+  when it is a uv project whose `uv.lock` holds pytest and declares no
+  conflicts; no list of expected
+  tests is made for it, which `ExpectNotes` says. `Expect` comes from `nodeselect.go` (which
   files, over `nodeconfig.go` and `nodeglob.go`) and `nodeexpect.go` (which
   tests, over the scanner `nodescan.go` and `nodetests.go`), with what is
-  scanned bounded. Only Go's, Rust's and Node's `test` are run for real by
-  the tests, Node's where node, pnpm and the npm cache allow; the rest are
-  unrun defaults. It runs nothing, and reads only manifests, lockfiles,
+  scanned bounded. Only Go's, Rust's, Node's and Python's `test` are run for
+  real by the tests, Node's where node, pnpm and the npm cache allow, Python's
+  where uv and its cache do; the rest are unrun defaults. It runs nothing, and reads only manifests, lockfiles,
   configs and the test files `Expect` needs.
 - `reader`: `Read(name, r, opts)` turns a test run's output (`exit`,
-  `go-test-json`, `cargo-test`, `js-test`, `tap`, `junit`) into a bounded
-  `Summary`. `js-test` reads the JSON report of vitest or jest, or the lines
+  `go-test-json`, `cargo-test`, `js-test`, `tap`, `junit`, `pytest`) into a
+  bounded `Summary`. `pytest` finds the JUnit report pytest writes to standard
+  output and reads it with `junit`'s walk (`walkJUnit`); a report it cannot
+  read is a failure, never an error. `js-test` reads the JSON report of vitest or jest, or the lines
   of `JSTestNodeReporter` for `node --test`, from merged output; it names
   files relative to `Options.Root`, which the caller sets to the real path.
   The output is written by project code: every string in a `Failure` is

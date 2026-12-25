@@ -19,30 +19,63 @@ const maxXMLDepth = 32
 func readJUnit(r io.Reader, o Options) (Summary, error) {
 	var s Summary
 	in := newLimited(r, o.MaxInputBytes)
-	d := xml.NewDecoder(in)
+	err := walkJUnit(in, &s, o, false, func(c *junitCase) { s.addCase(c, o) })
+	if in.Cut {
+		s.Truncated = true
+	}
+	return s, err
+}
+
+// A junitCase is one testcase element of a report.
+type junitCase struct {
+	pkg, name       string
+	failed, skipped bool
+	out             *tail
+}
+
+// addCase counts how a testcase ended.
+func (s *Summary) addCase(c *junitCase, o Options) {
+	switch {
+	case c.failed:
+		s.fail(Failure{Package: c.pkg, Test: c.name, Output: strings.TrimSpace(c.out.String())}, o)
+	case c.skipped:
+		s.Skipped++
+	default:
+		s.Passed++
+	}
+}
+
+// fail counts a failure and keeps it while there is room.
+func (s *Summary) fail(f Failure, o Options) {
+	s.Failed++
+	if len(s.Failures) < o.MaxFailures {
+		s.Failures = append(s.Failures, f)
+	} else {
+		s.Truncated = true
+	}
+}
+
+// walkJUnit reads the elements of a report from r and hands each testcase to
+// end. With first set it stops where the first root element does. What it could
+// not read is counted in s.
+func walkJUnit(r io.Reader, s *Summary, o Options, first bool, end func(*junitCase)) error {
+	d := xml.NewDecoder(r)
 	d.Strict = true
 	d.Entity = nil
 	d.CharsetReader = nil
 
 	var suites []string
-	type caseState struct {
-		pkg, name string
-		failed    bool
-		skipped   bool
-		out       *tail
-	}
-	var cur *caseState
+	var cur *junitCase
 	var failDepth int // depth of the open failure/error element, 0 when none
 	depth := 0
-	var readErr error
 	for {
 		tok, err := d.Token()
 		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				readErr = err
-				s.Unparsed++
+			if errors.Is(err, io.EOF) {
+				return nil
 			}
-			break
+			s.Unparsed++
+			return err
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
@@ -50,8 +83,7 @@ func readJUnit(r io.Reader, o Options) (Summary, error) {
 			if depth > maxXMLDepth {
 				s.Unparsed++
 				s.Truncated = true
-				readErr = errors.New("reader: the XML is nested deeper than the bound")
-				goto done
+				return errors.New("reader: the XML is nested deeper than the bound")
 			}
 			attr := func(n string) string {
 				for _, a := range t.Attr {
@@ -69,7 +101,7 @@ func readJUnit(r io.Reader, o Options) (Summary, error) {
 				if pkg == "" && len(suites) > 0 {
 					pkg = suites[len(suites)-1]
 				}
-				cur = &caseState{pkg: pkg, name: attr("name"), out: &tail{max: o.MaxFailureBytes}}
+				cur = &junitCase{pkg: pkg, name: attr("name"), out: &tail{max: o.MaxFailureBytes}}
 			case "failure", "error":
 				if cur != nil {
 					cur.failed = true
@@ -99,28 +131,14 @@ func readJUnit(r io.Reader, o Options) (Summary, error) {
 				}
 			case "testcase":
 				if cur != nil {
-					switch {
-					case cur.failed:
-						s.Failed++
-						if len(s.Failures) < o.MaxFailures {
-							s.Failures = append(s.Failures, Failure{Package: cur.pkg, Test: cur.name, Output: strings.TrimSpace(cur.out.String())})
-						} else {
-							s.Truncated = true
-						}
-					case cur.skipped:
-						s.Skipped++
-					default:
-						s.Passed++
-					}
+					end(cur)
 					cur = nil
 				}
 			}
 			depth--
+			if first && depth == 0 {
+				return nil
+			}
 		}
 	}
-done:
-	if in.Cut {
-		s.Truncated = true
-	}
-	return s, readErr
 }

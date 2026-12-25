@@ -125,6 +125,7 @@ var readers = map[string]readFunc{
 	"js-test":      readJSTest,
 	"tap":          readTAP,
 	"junit":        readJUnit,
+	"pytest":       readPytest,
 }
 
 // Names lists the readers, sorted.
@@ -138,7 +139,8 @@ func Names() []string {
 }
 
 // Read reads r with the named reader. A read error of r is returned with
-// the summary of what was read before it. An unknown name is an error.
+// the summary of what was read before it, but for pytest, which counts it as a
+// failure. An unknown name is an error.
 func Read(name string, r io.Reader, o Options) (Summary, error) {
 	f, ok := readers[name]
 	if !ok {
@@ -227,6 +229,12 @@ func (t *tail) write(s string) {
 		t.b = append(t.b[:0], t.b[len(t.b)-t.max:]...)
 		t.cut = true
 	}
+}
+
+// Write is write, for a tail that is an io.Writer.
+func (t *tail) Write(p []byte) (int, error) {
+	t.write(string(p))
+	return len(p), nil
 }
 
 func (t *tail) String() string {

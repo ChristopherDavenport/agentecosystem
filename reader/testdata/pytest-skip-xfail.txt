@@ -1,0 +1,11 @@
+sxXF                                                                     [100%]<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="2" tests="4" time="0.037" timestamp="2026-12-25T14:16:27.955022-08:00" hostname="host"><testcase classname="tests.test_a" name="test_s" time="0.000"><skipped type="pytest.skip" message="later">/tmp/pytrial/c/skip_xfail_xpass/tests/test_a.py:2: later</skipped></testcase><testcase classname="tests.test_a" name="test_xf" time="0.001"><skipped type="pytest.xfail" message="known" /></testcase><testcase classname="tests.test_a" name="test_xp" time="0.001" /><testcase classname="tests.test_a" name="test_xps" time="0.000"><failure message="[XPASS(strict)] strict">[XPASS(strict)] strict</failure></testcase></testsuite></testsuites>
+=================================== FAILURES ===================================
+___________________________________ test_xps ___________________________________
+[XPASS(strict)] strict
+=========================== short test summary info ============================
+FAILED tests/test_a.py::test_xps - [XPASS(strict)] strict
+1 failed, 1 skipped, 1 xfailed, 1 xpassed in 0.03s
+/tmp/pytrial/pt/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))

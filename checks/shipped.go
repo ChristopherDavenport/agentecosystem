@@ -148,11 +148,11 @@ func cargoTestCmd() agentworkspace.PlanCommand {
 // uses ("go", "rust", "typescript", "python"). Each call returns copies
 // the caller may change.
 //
-// Only the test entries of Go and Rust are run for real by this
+// Only the test entries of Go, Rust and Python are run for real by this
 // repository's tests, as is the check [Discover] makes of a Node project.
 // Without a tree nothing is known of a Node project's runner, so "typescript"
-// here is the fallback: npm test judged by its exit status. Python's is the
-// usual command of that ecosystem, unrun here.
+// here is the fallback: npm test judged by its exit status. "python" is for a
+// uv project whose lock holds pytest, which [Discover] asks of the tree.
 func Shipped() map[string][]Default {
 	goTests := []string{"**/*_test.go", "**/testdata/**"}
 	goBuild := func() *agentworkspace.Baseline {
@@ -162,6 +162,7 @@ func Shipped() map[string][]Default {
 			goCmd("go", "test", "-count=1", "-run", "^$", "./..."),
 		}}
 	}
+	pyTests := []string{"**/tests/**", "**/test_*.py", "**/*_test.py", "**/conftest.py"}
 	return map[string][]Default{
 		"go": {
 			{
@@ -210,16 +211,24 @@ func Shipped() map[string][]Default {
 		"typescript": {nodeFallback("npm")},
 		"python": {{
 			Kind:        "test",
-			Description: "pytest, with the test files and conftest.py laid back from the start",
+			Description: "pytest in the project's uv environment, with the test files and conftest.py laid back from the start",
 			Plan: agentworkspace.Plan{
-				// A junit report would need a file the run writes, and the
-				// run step has {out} read-only, so the exit status judges.
-				Run:            []agentworkspace.PlanCommand{cmd("", "python", "-m", "pytest", "-q", "-rf")},
-				Restore:        []string{"tests/**", "**/test_*.py", "**/*_test.py", "**/conftest.py"},
+				Run:            []agentworkspace.PlanCommand{pytestCmd()},
+				Restore:        append([]string(nil), pyTests...),
 				TimeoutSeconds: 600,
+				// The output holds the report and then the failures again as
+				// text. The usual 4 MiB can be too little for that, and passing
+				// it fails the check; this is under the 64 MiB that package
+				// reader reads and that a maker allows by default.
+				MaxOutputBytes: 32 << 20,
 			},
-			Reader: "exit",
-			Tests:  []string{"tests/**", "**/test_*.py", "**/*_test.py", "**/conftest.py"},
+			// pytest may be in an extra or in any group. It installs the
+			// project, and is done again at every run.
+			Setup:     []agentworkspace.PlanCommand{uvCmd("uv", "sync", "--frozen", "--all-packages", "--all-extras", "--all-groups")},
+			Reader:    "pytest",
+			Tests:     pyTests,
+			Manifests: []string{"pyproject.toml", "uv.lock", "tox.ini", "setup.cfg", ".python-version"},
+			Tested:    true,
 		}},
 	}
 }
