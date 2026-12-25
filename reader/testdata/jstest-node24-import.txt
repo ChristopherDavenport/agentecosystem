@@ -1,0 +1,33 @@
+agentecosystem-node-test {"type":"test:pass","file":"/w/test/good.test.js","name":"good","nesting":0,"self":false,"skip":false,"todo":false,"kind":"test"}
+agentecosystem-node-test {"type":"test:summary","file":"/w/test/good.test.js","self":false,"skip":false,"todo":false,"counts":{"tests":1,"failed":0,"passed":1,"cancelled":0,"skipped":0,"todo":0,"topLevel":1,"suites":0},"success":true}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"node:internal/modules/esm/resolve:272\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"    throw new ERR_MODULE_NOT_FOUND(\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"          ^\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/w/test/nope.js' imported from /w/test/imp.test.js\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"    at finalizeResolution (node:internal/modules/esm/resolve:272:11)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"    at moduleResolve (node:internal/modules/esm/resolve:879:10)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"    at defaultResolve (node:internal/modules/esm/resolve:1006:11)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"    at #cachedDefaultResolve (node:internal/modules/esm/loader:705:20)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:725:38)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:763:56)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"    at #resolve (node:internal/modules/esm/loader:687:17)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:607:35)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"    at ModuleJob.syncLink (node:internal/modules/esm/module_job:276:33)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"    at ModuleJob.link (node:internal/modules/esm/module_job:381:17) {\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"  code: 'ERR_MODULE_NOT_FOUND',\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"  url: 'file:///w/test/nope.js'\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"}\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"test/imp.test.js","message":"Node.js v24.24.0\n"}
+agentecosystem-node-test {"type":"test:fail","file":"/w/test/imp.test.js","name":"test/imp.test.js","nesting":0,"self":true,"skip":false,"todo":false,"kind":"test","failure":"testCodeFailure","error":"test failed"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"tests 2\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"suites 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"pass 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"fail 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"cancelled 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"skipped 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"todo 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"duration_ms 144.026903\n"}
+agentecosystem-node-test {"type":"test:summary","self":false,"skip":false,"todo":false,"counts":{"tests":2,"failed":1,"passed":1,"cancelled":0,"skipped":0,"todo":0,"topLevel":2,"suites":0},"success":false}
+agentecosystem-node-test {"type":"end","counts":{"tests":2,"suites":0}}

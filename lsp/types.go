@@ -22,7 +22,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"path"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -60,6 +63,9 @@ type Pair struct {
 	Globs []string `json:"globs"`
 	// LanguageID is the languageId sent in didOpen, such as "go".
 	LanguageID string `json:"languageId"`
+	// LanguageIDs, by a file's extension with its dot, such as ".tsx",
+	// replaces LanguageID for the files that have it.
+	LanguageIDs map[string]string `json:"languageIds,omitempty"`
 	// AwaitQuiescent says that the server answers initialize before it
 	// has loaded the project, and says through experimental/serverStatus
 	// when it has. A query waits for that, within its own bound, and is
@@ -70,6 +76,18 @@ type Pair struct {
 	// pull diagnostics, Diagnostics asks for them: such a server publishes
 	// only what changed, so no publish need follow an edit.
 	AwaitQuiescent bool `json:"awaitQuiescent,omitempty"`
+	// TSServer says that the server is typescript-language-server, and
+	// takes effect when it offers its typescript.tsserverRequest command.
+	// Through it Diagnostics asks TypeScript for the diagnostics of each
+	// file, since the published ones are not final; before references, a
+	// rename or a search of the workspace's symbols the TypeScript projects
+	// under Dir are loaded, up to a bound, those nearest the asked file
+	// first; before every query the files are compared with what they were
+	// and tsserver is told of what differs; an answer says in Message when
+	// it may be short; and Rename gives no edit that does not replace, in
+	// the file as it is now, what tsserver says it renames. Few documents
+	// are held open, and one query at a time is asked of such a server.
+	TSServer bool `json:"tsserver,omitempty"`
 	// InitializationOptions, when not empty, is sent as initialize's
 	// initializationOptions. It must be JSON.
 	InitializationOptions json.RawMessage `json:"initializationOptions,omitempty"`
@@ -79,8 +97,17 @@ type Pair struct {
 func (p Pair) clone() Pair {
 	p.Command = slices.Clone(p.Command)
 	p.Globs = slices.Clone(p.Globs)
+	p.LanguageIDs = maps.Clone(p.LanguageIDs)
 	p.InitializationOptions = slices.Clone(p.InitializationOptions)
 	return p
+}
+
+// languageID is the languageId a file is opened as.
+func (p Pair) languageID(file string) string {
+	if id := p.LanguageIDs[path.Ext(file)]; id != "" {
+		return id
+	}
+	return p.LanguageID
 }
 
 // A PairStatus is one pair's state, as Status lists it.
@@ -263,4 +290,20 @@ type Meta struct {
 	// diagnostics), when the count is known; zero does not mean none
 	// were cut, Truncated says that.
 	More int `json:"more,omitempty"`
+}
+
+// explain gives a reason to an answer marked as short or behind that has
+// none yet: neither mark is left without a word.
+func (m *Meta) explain() {
+	if m.Message != "" {
+		return
+	}
+	var why []string
+	if m.Behind {
+		why = append(why, "the language server may not have seen the latest changes")
+	}
+	if m.Truncated {
+		why = append(why, "the answer was cut to a bound and does not hold everything")
+	}
+	m.Message = strings.Join(why, "; ")
 }

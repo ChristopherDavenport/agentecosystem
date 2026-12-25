@@ -176,10 +176,11 @@ func rustExpectedTests(fsys fs.FS, dir string, found []string) (expect []Expecte
 	// The counts go ahead of the single cases, which the bound may cut.
 	var counts []string
 	if l.declared > 0 {
-		counts = append(counts, fmt.Sprintf("%d test targets declared with [[test]] are not expected, such as %s", l.declared, l.declaredFirst))
+		counts = append(counts, fmt.Sprintf("%s declared with [[test]] %s not expected, such as %s", counted(l.declared, "test target", "test targets"), pick(l.declared, "is", "are"), l.declaredFirst))
 	}
 	if l.dropped > 0 {
-		counts = append(counts, fmt.Sprintf("%d tests are not expected, since an attribute, an import or their name may keep them out of a run or have them printed otherwise, such as %s", l.dropped, l.sample))
+		why := pick(l.dropped, "its name may keep it out of a run or have it printed otherwise", "their names may keep them out of a run or have them printed otherwise")
+		counts = append(counts, fmt.Sprintf("%s not expected, since an attribute, an import or %s, such as %s", counted(l.dropped, "test is", "tests are"), why, l.sample))
 	}
 	if l.outside != "" {
 		counts = append(counts, "modules written in other files are not followed, so tests in them are not expected, such as "+l.outside)
@@ -494,7 +495,7 @@ func (l *rustListing) nested(found []string, known map[string]bool) {
 		}
 	}
 	if count > 0 {
-		l.note("the tests of %d directories that hold a Cargo.toml are not expected, such as %s: no member pattern takes them in (a path dependency, which cargo may test all the same, an excluded crate or a project of its own)", count, first)
+		l.note("the tests of %s a Cargo.toml are not expected, such as %s: no member pattern takes %s in (a path dependency, which cargo may test all the same, an excluded crate or a project of its own)", counted(count, "directory that holds", "directories that hold"), first, pick(count, "it", "them"))
 	}
 }
 

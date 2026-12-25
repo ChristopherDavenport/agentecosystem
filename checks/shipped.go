@@ -38,8 +38,22 @@ type Default struct {
 	// runs. Paths are relative to the project directory; in a [Derived]
 	// check they are relative to the tree's root.
 	Manifests []string `json:"manifests,omitempty"`
+	// Setup are commands a place that was made for the check runs before
+	// Plan's build step, such as the install of a Node project from its
+	// lockfile. Their Dir is as Plan's. They are not in Plan.Build because a
+	// caller may run a plan in the person's own directory, build step and
+	// all, and there they would delete what is installed (npm ci removes
+	// node_modules first): a caller that runs a plan in place must not run
+	// them. A caller that does not know Setup has a check that fails, not one
+	// that deletes.
+	Setup []agentworkspace.PlanCommand `json:"setup,omitempty"`
+	// Unproven are reasons why a pass of the check is not definitive,
+	// whatever ran: tests that are not run, or only an exit status to judge
+	// by. They hold untrusted project text.
+	Unproven []string `json:"unproven,omitempty"`
 	// Expect are the tests the person's test files declare, set by
-	// Discover for ecosystems that can list them (Go, Rust), so a caller can
+	// Discover for ecosystems that can list them (Go, Rust, Node), so a
+	// caller can
 	// hold a run to it with Judge. Empty means no guard, and ExpectNotes
 	// says why when it should have one.
 	Expect []Expected `json:"expect,omitempty"`
@@ -135,8 +149,10 @@ func cargoTestCmd() agentworkspace.PlanCommand {
 // the caller may change.
 //
 // Only the test entries of Go and Rust are run for real by this
-// repository's tests. Node's and Python's are the usual commands of those
-// ecosystems, unrun here.
+// repository's tests, as is the check [Discover] makes of a Node project.
+// Without a tree nothing is known of a Node project's runner, so "typescript"
+// here is the fallback: npm test judged by its exit status. Python's is the
+// usual command of that ecosystem, unrun here.
 func Shipped() map[string][]Default {
 	goTests := []string{"**/*_test.go", "**/testdata/**"}
 	goBuild := func() *agentworkspace.Baseline {
@@ -191,23 +207,7 @@ func Shipped() map[string][]Default {
 			Manifests: []string{"Cargo.toml", "Cargo.lock"},
 			Tested:    true,
 		}},
-		"typescript": {{
-			Kind:        "test",
-			Description: "npm test, with the test files laid back from the start",
-			Plan: agentworkspace.Plan{
-				Run: []agentworkspace.PlanCommand{cmd("", "npm", "test")},
-				Restore: []string{
-					"**/*.test.ts", "**/*.test.js", "**/*.spec.ts", "**/*.spec.js", "**/__tests__/**",
-				},
-				TimeoutSeconds: 600,
-			},
-			// What npm test prints depends on the runner the project picked,
-			// so the exit status judges.
-			Reader: "exit",
-			Tests: []string{
-				"**/*.test.ts", "**/*.test.js", "**/*.spec.ts", "**/*.spec.js", "**/__tests__/**",
-			},
-		}},
+		"typescript": {nodeFallback("npm")},
 		"python": {{
 			Kind:        "test",
 			Description: "pytest, with the test files and conftest.py laid back from the start",

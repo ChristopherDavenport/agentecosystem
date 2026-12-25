@@ -1,0 +1,11 @@
+agentecosystem-node-test {"type":"test:fail","file":"file:///w/test/b.test.js","name":"a","nesting":0,"self":false,"skip":false,"todo":false,"failure":"hookFailed","error":"Error: top boom\n    at TestContext.<anonymous> (file:///w/test/b.test.js:2:22)\n    at TestHook.runInAsyncScope (node:async_hooks:203:9)\n    at TestHook.run (node:internal/test_runner/test:631:25)\n    at TestHook.run (node:internal/test_runner/test:856:18)\n    at TestHook.run (node:internal/util:530:12)\n    at node:internal/test_runner/test:565:20\n    at async Test.runHook (node:internal/test_runner/test:563:7)\n    at async Test.run (node:internal/test_runner/test:604:9)\n    at async startSubtest (node:internal/test_runner/harness:214:3)"}
+agentecosystem-node-test {"type":"test:fail","file":"file:///w/test/b.test.js","name":"s","nesting":0,"self":false,"skip":true,"todo":false,"failure":"hookFailed","error":"Error: top boom\n    at TestContext.<anonymous> (file:///w/test/b.test.js:2:22)\n    at TestHook.runInAsyncScope (node:async_hooks:203:9)\n    at TestHook.run (node:internal/test_runner/test:631:25)\n    at TestHook.run (node:internal/test_runner/test:856:18)\n    at TestHook.run (node:internal/util:530:12)\n    at node:internal/test_runner/test:565:20\n    at async Test.runHook (node:internal/test_runner/test:563:7)\n    at async Test.run (node:internal/test_runner/test:604:9)\n    at async startSubtest (node:internal/test_runner/harness:214:3)"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"tests 2\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"suites 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"pass 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"fail 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"cancelled 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"skipped 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"todo 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"duration_ms 150.670284\n"}
+agentecosystem-node-test {"type":"end","counts":{"tests":2,"suites":0}}

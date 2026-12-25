@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
@@ -19,6 +20,10 @@ type asked struct {
 	doubtful bool
 	// again is set for the second try of a body that is run twice.
 	again bool
+	// hidden are the sources a search of a TypeScript project may miss uses
+	// in for want of the aliases of the config hiding.
+	hidden []string
+	hiding string
 }
 
 // ask runs one query against the pair that covers file. It finds the
@@ -54,6 +59,7 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, noWait 
 		st := s.status()
 		meta.Server = &st
 		meta.State = st.State
+		meta.explain()
 		return meta
 	}
 	sess, stopped, err := s.acquire(ctx)
@@ -76,17 +82,31 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, noWait 
 	qctx, cancel := m.withBound(ctx, m.opts.QueryTimeout)
 	defer cancel()
 
-	behind, note, err := s.prepare(qctx, sess, file)
+	done, err := s.takeTurn(qctx, sess)
+	defer done()
+	var behind bool
+	var note string
+	if err == nil {
+		behind, note, err = s.prepare(qctx, sess, file)
+	}
 	meta.Behind = behind
 	meta.Message = note
 	if roomNote != "" {
 		meta.Message = roomNote + trail(note)
+	}
+	var about tsProjectInfo
+	if err == nil && sess.ts != nil && file != "" {
+		about, err = s.tsServes(qctx, sess, file)
 	}
 	caution := ""
 	if err == nil {
 		caution, err = s.consult(qctx, sess, &meta, noWait, fn)
 	}
 	if err == nil {
+		caution = beside(caution, s.tsCaution(sess.ts, file))
+		if u := s.tsUnaliased(about, file); !strings.Contains(meta.Message, u) {
+			caution = beside(caution, u)
+		}
 		meta.Answered = true
 		meta.Message = beside(meta.Message, caution)
 		return finish(), nil
@@ -138,7 +158,11 @@ func (m *Manager) refusal(ctx context.Context, s *server, sess session, qctx con
 	}
 	var je *jsonrpc.Error
 	if errors.As(err, &je) {
-		return fmt.Sprintf("%s returned an error: %s", s.describe(), je.Message), true
+		msg := je.Message
+		if sess.ts != nil {
+			msg = tsError(msg)
+		}
+		return fmt.Sprintf("%s returned an error: %s", s.describe(), msg), true
 	}
 	return "", false
 }

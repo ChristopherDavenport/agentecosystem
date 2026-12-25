@@ -42,6 +42,10 @@ type Report struct {
 	ChecksCut bool `json:"checksCut,omitempty"`
 	// Unknown lists the asked-for ecosystems with no shipped checks.
 	Unknown []string `json:"unknown,omitempty"`
+	// Skipped names the projects that were found and get no check, each with
+	// its directory and why. At most 32 are listed, with a last line for the
+	// rest. The directory names are untrusted project text.
+	Skipped []string `json:"skipped,omitempty"`
 }
 
 // A Derived is a Default made for one project directory.
@@ -74,9 +78,13 @@ var nameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 // returns the check of each of the enabled ecosystems and kinds, ordered
 // by directory, ecosystem and kind.
 //
-// It reads directories alone, follows no symbolic link to a directory,
-// reads no file, and runs nothing. The caller gives the tree: the working
-// tree, or the pinned one.
+// A Node project is found by its package.json instead, and one with a
+// lockfile of its own is a project wherever it is; rep.Skipped says which get
+// no check.
+//
+// It follows no symbolic link to a directory, reads only the manifests,
+// lockfiles and test files it needs, each within a bound, and runs nothing.
+// The caller gives the tree: the working tree, or the pinned one.
 func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report, error) {
 	var rep Report
 	if opts.MaxChecks <= 0 {
@@ -115,15 +123,31 @@ func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report,
 	type item struct {
 		eco, dir string
 		def      Default
+		// made says def is already the project's own, with these notes.
+		made  bool
+		notes []string
 	}
 	var items []item
 	for _, eco := range want {
+		if eco == "typescript" {
+			if len(opts.Kinds) > 0 && !slices.Contains(opts.Kinds, "test") {
+				continue
+			}
+			node, err := nodeChecks(ctx, newNodeTree(fsys), found[eco], walk.Options{MaxDepth: opts.MaxDepth, MaxDirs: opts.MaxDirs, MaxEntries: opts.MaxEntries, Skip: opts.Skip}, &rep)
+			if err != nil {
+				return nil, rep, err
+			}
+			for _, c := range node {
+				items = append(items, item{eco: eco, dir: c.dir, def: c.def, made: true, notes: c.notes})
+			}
+			continue
+		}
 		for _, dir := range found[eco] {
 			for _, d := range shipped[eco] {
 				if len(opts.Kinds) > 0 && !slices.Contains(opts.Kinds, d.Kind) {
 					continue
 				}
-				items = append(items, item{eco, dir, d})
+				items = append(items, item{eco: eco, dir: dir, def: d})
 			}
 		}
 	}
@@ -144,12 +168,15 @@ func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report,
 	used := map[string]bool{}
 	out := make([]Derived, 0, len(items))
 	for _, it := range items {
-		def, notes := moveTo(it.def, it.dir)
-		switch it.eco {
-		case "go":
-			notes = append(notes, goExtras(fsys, it.dir, it.def.Kind, &def)...)
-		case "rust":
-			notes = append(notes, rustExtras(fsys, it.dir, it.def.Kind, &def)...)
+		def, notes := it.def, it.notes
+		if !it.made {
+			def, notes = moveTo(it.def, it.dir)
+			switch it.eco {
+			case "go":
+				notes = append(notes, goExtras(fsys, it.dir, it.def.Kind, &def)...)
+			case "rust":
+				notes = append(notes, rustExtras(fsys, it.dir, it.def.Kind, &def)...)
+			}
 		}
 		out = append(out, Derived{
 			Name:      uniqueName(it.eco, it.def.Kind, it.dir, used),
@@ -178,6 +205,8 @@ func moveTo(d Default, dir string) (Default, []string) {
 	p := d.Plan
 	p.Run = mapCmds(p.Run, join)
 	p.Build = mapCmds(p.Build, join)
+	d.Setup = mapCmds(d.Setup, join)
+	d.Unproven = slices.Clone(d.Unproven)
 	if p.Baseline != nil {
 		b := *p.Baseline
 		b.Build = mapCmds(b.Build, join)

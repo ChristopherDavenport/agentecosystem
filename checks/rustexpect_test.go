@@ -197,7 +197,7 @@ func TestRustExpectedTests(t *testing.T) {
 			},
 			expect: []Expected{{Package: "m::a", Tests: []string{"works"}}, {Package: "m::b-c", Tests: []string{"works"}},
 				{Package: "m::s", Tests: []string{"quick", "slow"}, MaySkip: []string{"slow"}}},
-			notes: []string{"unit tests inside source files", "1 tests are not expected", "tests/s.rs: r", "mod common in tests/s.rs"},
+			notes: []string{"unit tests inside source files", "1 test is not expected", "tests/s.rs: r", "mod common in tests/s.rs"},
 		},
 		{
 			name: "a workspace",
@@ -307,8 +307,8 @@ func TestRustExpectedTests(t *testing.T) {
 			if len(manifests) == 0 {
 				manifests = nil
 			}
-			if fmt.Sprintf("%q", expect) != fmt.Sprintf("%q", tt.expect) {
-				t.Errorf("expect = %q\nwant %q", expect, tt.expect)
+			if fmt.Sprintf("%v", expect) != fmt.Sprintf("%v", tt.expect) {
+				t.Errorf("expect = %v\nwant %v", expect, tt.expect)
 			}
 			if !slices.Equal(manifests, tt.manifests) {
 				t.Errorf("manifests = %q, want %q", manifests, tt.manifests)

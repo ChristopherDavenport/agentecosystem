@@ -1,0 +1,33 @@
+FAIL test/u.test.js
+  ✕ good (2 ms)
+  ✓ next (52 ms)
+
+  ● good
+
+    late boom
+
+    > 1 | test('good',async()=>{ setTimeout(()=>{throw new Error('late boom')},0); Promise.reject(new Error('floating')) })
+        |                                              ^
+      2 | test('next',async()=>{await new Promise(r=>setTimeout(r,50))})
+      3 |
+
+      at Timeout._onTimeout (test/u.test.js:1:46)
+
+  ● good
+
+    floating
+
+    > 1 | test('good',async()=>{ setTimeout(()=>{throw new Error('late boom')},0); Promise.reject(new Error('floating')) })
+        |                                                                                         ^
+      2 | test('next',async()=>{await new Promise(r=>setTimeout(r,50))})
+      3 |
+
+      at Object.<anonymous> (test/u.test.js:1:89)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 1 passed, 2 total
+Snapshots:   0 total
+Time:        0.514 s
+Ran all test suites.
+{"numFailedTestSuites":1,"numFailedTests":1,"numPassedTestSuites":0,"numPassedTests":1,"numPendingTestSuites":0,"numPendingTests":0,"numRuntimeErrorTestSuites":0,"numTodoTests":0,"numTotalTestSuites":1,"numTotalTests":2,"openHandles":[],"snapshot":{"added":0,"didUpdate":false,"failure":false,"filesAdded":0,"filesRemoved":0,"filesRemovedList":[],"filesUnmatched":0,"filesUpdated":0,"matched":0,"total":0,"unchecked":0,"uncheckedKeysByFile":[],"unmatched":0,"updated":0},"startTime":1798156499523,"success":false,"testResults":[{"assertionResults":[{"ancestorTitles":[],"duration":2,"failing":false,"failureDetails":[{},{}],"failureMessages":["Error: late boom\n    at Timeout._onTimeout (/w/test/u.test.js:1:46)\n    at listOnTimeout (node:internal/timers:605:17)\n    at processTimers (node:internal/timers:541:7)","Error: floating\n    at Object.<anonymous> (/w/test/u.test.js:1:89)\n    at Promise.finally.completed (/w/node_modules/jest-circus/build/jestAdapterInit.js:1834:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/w/node_modules/jest-circus/build/jestAdapterInit.js:1774:10)\n    at _callCircusTest (/w/node_modules/jest-circus/build/jestAdapterInit.js:1167:40)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at _runTestInContext (/w/node_modules/jest-circus/build/jestAdapterInit.js:1103:3)\n    at runTestWithContext (/w/node_modules/jest-circus/build/jestAdapterInit.js:996:5)\n    at _runTestsForDescribeBlockOnce (/w/node_modules/jest-circus/build/jestAdapterInit.js:1008:11)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/jestAdapterInit.js:824:5)\n    at run (/w/node_modules/jest-circus/build/jestAdapterInit.js:789:3)\n    at runAndTransformResultsToJestFormat (/w/node_modules/jest-circus/build/jestAdapterInit.js:2300:21)\n    at jestAdapter (/w/node_modules/jest-circus/build/runner.js:111:19)\n    at runTestInternal (/w/node_modules/jest-runner/build/index.js:247:16)\n    at runTest (/w/node_modules/jest-runner/build/index.js:315:7)"],"fullName":"good","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"failed","title":"good","startAt":1798156499951},{"ancestorTitles":[],"duration":52,"failing":false,"failureDetails":[],"failureMessages":[],"fullName":"next","invocations":1,"location":null,"numPassingAsserts":0,"retryMessages":[],"retryReasons":[],"status":"passed","title":"next","startAt":1798156499954}],"endTime":1798156500030,"message":"  ● good\n\n    late boom\n\n    > 1 | test('good',async()=>{ setTimeout(()=>{throw new Error('late boom')},0); Promise.reject(new Error('floating')) })\n        |                                              ^\n      2 | test('next',async()=>{await new Promise(r=>setTimeout(r,50))})\n      3 |\n\n      at Timeout._onTimeout (test/u.test.js:1:46)\n\n  ● good\n\n    floating\n\n    > 1 | test('good',async()=>{ setTimeout(()=>{throw new Error('late boom')},0); Promise.reject(new Error('floating')) })\n        |                                                                                         ^\n      2 | test('next',async()=>{await new Promise(r=>setTimeout(r,50))})\n      3 |\n\n      at Object.<anonymous> (test/u.test.js:1:89)\n","name":"/w/test/u.test.js","startTime":1798156499687,"status":"failed","summary":""}],"wasInterrupted":false}
+Test results written to: ../../../dev/stdout

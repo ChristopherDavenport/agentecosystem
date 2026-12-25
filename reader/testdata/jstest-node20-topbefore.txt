@@ -1,0 +1,11 @@
+agentecosystem-node-test {"type":"test:fail","file":"/w/test/b.test.js","name":"a","nesting":0,"self":false,"skip":false,"todo":false,"failure":"hookFailed","error":"Error: top boom\n    at TestContext.<anonymous> (file:///w/test/b.test.js:2:22)\n    at TestHook.runInAsyncScope (node:async_hooks:206:9)\n    at TestHook.run (node:internal/test_runner/test:796:25)\n    at TestHook.run (node:internal/test_runner/test:1041:18)\n    at TestHook.run (node:internal/util:527:20)\n    at Test.createHook (node:internal/test_runner/test:639:33)\n    at node:internal/test_runner/harness:297:12\n    at file:///w/test/b.test.js:2:1\n    at ModuleJob.run (node:internal/modules/esm/module_job:325:25)\n    at async ModuleLoader.import (node:internal/modules/esm/loader:606:24)"}
+agentecosystem-node-test {"type":"test:fail","file":"/w/test/b.test.js","name":"s","nesting":0,"self":false,"skip":true,"todo":false,"failure":"hookFailed","error":"Error: top boom\n    at TestContext.<anonymous> (file:///w/test/b.test.js:2:22)\n    at TestHook.runInAsyncScope (node:async_hooks:206:9)\n    at TestHook.run (node:internal/test_runner/test:796:25)\n    at TestHook.run (node:internal/test_runner/test:1041:18)\n    at TestHook.run (node:internal/util:527:20)\n    at Test.createHook (node:internal/test_runner/test:639:33)\n    at node:internal/test_runner/harness:297:12\n    at file:///w/test/b.test.js:2:1\n    at ModuleJob.run (node:internal/modules/esm/module_job:325:25)\n    at async ModuleLoader.import (node:internal/modules/esm/loader:606:24)"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"tests 2\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"suites 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"pass 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"fail 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"cancelled 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"skipped 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"todo 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"duration_ms 147.133036\n"}
+agentecosystem-node-test {"type":"end","counts":{"tests":2,"suites":0}}

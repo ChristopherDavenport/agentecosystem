@@ -1,0 +1,33 @@
+FAIL test/u.test.js
+  ✓ good (2 ms)
+  ✕ next (52 ms)
+
+  ● next
+
+    floating
+
+    > 1 | test('good',async()=>{ setTimeout(()=>{throw new Error('late boom')},0); Promise.reject(new Error('floating')) })
+        |                                                                                         ^
+      2 | test('next',async()=>{await new Promise(r=>setTimeout(r,50))})
+      3 |
+
+      at Object.<anonymous> (test/u.test.js:1:89)
+
+  ● next
+
+    late boom
+
+    > 1 | test('good',async()=>{ setTimeout(()=>{throw new Error('late boom')},0); Promise.reject(new Error('floating')) })
+        |                                              ^
+      2 | test('next',async()=>{await new Promise(r=>setTimeout(r,50))})
+      3 |
+
+      at Timeout._onTimeout (test/u.test.js:1:46)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 1 passed, 2 total
+Snapshots:   0 total
+Time:        0.474 s
+Ran all test suites.
+{"numFailedTestSuites":1,"numFailedTests":1,"numPassedTestSuites":0,"numPassedTests":1,"numPendingTestSuites":0,"numPendingTests":0,"numRuntimeErrorTestSuites":0,"numTodoTests":0,"numTotalTestSuites":1,"numTotalTests":2,"openHandles":[],"snapshot":{"added":0,"didUpdate":false,"failure":false,"filesAdded":0,"filesRemoved":0,"filesRemovedList":[],"filesUnmatched":0,"filesUpdated":0,"matched":0,"total":0,"unchecked":0,"uncheckedKeysByFile":[],"unmatched":0,"updated":0},"startTime":1798156493265,"success":false,"testResults":[{"assertionResults":[{"ancestorTitles":[],"duration":2,"failureDetails":[],"failureMessages":[],"fullName":"good","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"passed","title":"good"},{"ancestorTitles":[],"duration":52,"failureDetails":[{},{}],"failureMessages":["Error: floating\n    at Object.<anonymous> (/w/test/u.test.js:1:89)\n    at Promise.then.completed (/w/node_modules/jest-circus/build/utils.js:298:28)\n    at new Promise (<anonymous>)\n    at callAsyncCircusFn (/w/node_modules/jest-circus/build/utils.js:231:10)\n    at _callCircusTest (/w/node_modules/jest-circus/build/run.js:316:40)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at _runTest (/w/node_modules/jest-circus/build/run.js:252:3)\n    at _runTestsForDescribeBlock (/w/node_modules/jest-circus/build/run.js:126:9)\n    at run (/w/node_modules/jest-circus/build/run.js:71:3)\n    at runAndTransformResultsToJestFormat (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapterInit.js:122:21)\n    at jestAdapter (/w/node_modules/jest-circus/build/legacy-code-todo-rewrite/jestAdapter.js:79:19)\n    at runTestInternal (/w/node_modules/jest-runner/build/runTest.js:367:16)\n    at runTest (/w/node_modules/jest-runner/build/runTest.js:444:34)","Error: late boom\n    at Timeout._onTimeout (/w/test/u.test.js:1:46)\n    at listOnTimeout (node:internal/timers:605:17)\n    at processTimers (node:internal/timers:541:7)"],"fullName":"next","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"failed","title":"next"}],"endTime":1798156493734,"message":"  ● next\n\n    floating\n\n    > 1 | test('good',async()=>{ setTimeout(()=>{throw new Error('late boom')},0); Promise.reject(new Error('floating')) })\n        |                                                                                         ^\n      2 | test('next',async()=>{await new Promise(r=>setTimeout(r,50))})\n      3 |\n\n      at Object.<anonymous> (test/u.test.js:1:89)\n\n  ● next\n\n    late boom\n\n    > 1 | test('good',async()=>{ setTimeout(()=>{throw new Error('late boom')},0); Promise.reject(new Error('floating')) })\n        |                                              ^\n      2 | test('next',async()=>{await new Promise(r=>setTimeout(r,50))})\n      3 |\n\n      at Timeout._onTimeout (test/u.test.js:1:46)\n","name":"/w/test/u.test.js","startTime":1798156493324,"status":"failed","summary":""}],"wasInterrupted":false}
+Test results written to: ../../../dev/stdout

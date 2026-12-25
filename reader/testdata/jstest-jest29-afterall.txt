@@ -1,0 +1,21 @@
+FAIL test/x.test.js
+
+
+  ● Test suite failed to run
+
+    after boom
+
+    > 1 | describe('d',()=>{ afterAll(()=>{throw new Error('after boom')}); it('one',()=>{}); it.skip('sk',()=>{}) })
+        |                                        ^
+      2 | test('outside',()=>{})
+      3 |
+
+      at Object.<anonymous> (test/x.test.js:1:40)
+
+Test Suites: 1 failed, 1 total
+Tests:       1 skipped, 2 passed, 3 total
+Snapshots:   0 total
+Time:        0.432 s
+Ran all test suites.
+{"numFailedTestSuites":1,"numFailedTests":0,"numPassedTestSuites":0,"numPassedTests":2,"numPendingTestSuites":0,"numPendingTests":1,"numRuntimeErrorTestSuites":1,"numTodoTests":0,"numTotalTestSuites":1,"numTotalTests":3,"openHandles":[],"snapshot":{"added":0,"didUpdate":false,"failure":false,"filesAdded":0,"filesRemoved":0,"filesRemovedList":[],"filesUnmatched":0,"filesUpdated":0,"matched":0,"total":0,"unchecked":0,"uncheckedKeysByFile":[],"unmatched":0,"updated":0},"startTime":1798156483178,"success":false,"testResults":[{"assertionResults":[{"ancestorTitles":["d"],"duration":2,"failureDetails":[],"failureMessages":[],"fullName":"d one","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"passed","title":"one"},{"ancestorTitles":["d"],"duration":null,"failureDetails":[],"failureMessages":[],"fullName":"d sk","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"pending","title":"sk"},{"ancestorTitles":[],"duration":0,"failureDetails":[],"failureMessages":[],"fullName":"outside","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"passed","title":"outside"}],"coverage":{},"endTime":1798156483612,"message":"\n\n  ● Test suite failed to run\n\n    after boom\n\n    > 1 | describe('d',()=>{ afterAll(()=>{throw new Error('after boom')}); it('one',()=>{}); it.skip('sk',()=>{}) })\n        |                                        ^\n      2 | test('outside',()=>{})\n      3 |\n\n      at Object.<anonymous> (test/x.test.js:1:40)\n","name":"/w/test/x.test.js","startTime":1798156483612,"status":"failed","summary":""}],"wasInterrupted":false}
+Test results written to: ../../../dev/stdout

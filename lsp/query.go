@@ -3,11 +3,16 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"path"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
 
 // A Position names a place in a file: a line and either a column or a
@@ -166,7 +171,11 @@ func (f *files) nameOf(uri string) (name string, outside bool) {
 		name, _ = clipBytes(uri, 200)
 		return name, true
 	}
-	return placeFile(f.s.m.ws.Root(), abs)
+	name, outside = placeFile(f.s.m.ws.Root(), abs)
+	if !outside && f.s.pair.TSServer {
+		f.s.tsNote(name) // answered about, so compared from now on
+	}
+	return name, outside
 }
 
 // resolve names a URI as the place does and gives the lines of the file
@@ -266,6 +275,16 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 		}
 		for k, v := range extra {
 			params[k] = v
+		}
+		if method == "textDocument/references" {
+			file := path.Clean(p.File)
+			done, l, err := q.wholeProject(ctx, file)
+			defer done()
+			if err != nil {
+				return err
+			}
+			q.tsBuiltCaution(l, file)
+			q.tsSayHidden(false)
 		}
 		var raw json.RawMessage
 		if err := q.sess.conn.Call(ctx, method, params, &raw); err != nil {
@@ -492,7 +511,12 @@ func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsRe
 	meta, err := m.acrossReady(ctx, func(i int, s *server, noWait bool) (Meta, error) {
 		part, err := m.askServer(ctx, s, "", noWait, func(ctx context.Context, q *asked) error {
 			var raw []rawSymbol
-			if err := q.sess.conn.Call(ctx, "workspace/symbol", map[string]any{"query": query}, &raw); err != nil {
+			if q.sess.ts != nil {
+				var err error
+				if raw, err = q.tsSymbols(ctx, query); err != nil {
+					return err
+				}
+			} else if err := q.sess.conn.Call(ctx, "workspace/symbol", map[string]any{"query": query}, &raw); err != nil {
 				return err
 			}
 			f := &files{s: q.s}
@@ -523,6 +547,7 @@ func (m *Manager) WorkspaceSymbols(ctx context.Context, query string) (SymbolsRe
 			res.Symbols = append(res.Symbols, symbols...)
 		}
 	}
+	meta.explain()
 	res.Meta = meta
 	return res, err
 }
@@ -616,6 +641,19 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 		if err != nil {
 			return err
 		}
+		file := path.Clean(p.File)
+		var name tsRenaming
+		if q.sess.ts != nil {
+			if name, err = q.tsRenames(ctx, file, pos, newName); err != nil {
+				return err
+			}
+		}
+		done, l, err := q.wholeProject(ctx, file)
+		defer done()
+		if err != nil {
+			return err
+		}
+		q.tsBuiltCaution(l, file)
 		var edit *rawWorkspaceEdit
 		q.doubtful = true // until there are edits: a refusal is doubted too
 		if err := q.sess.conn.Call(ctx, "textDocument/rename", map[string]any{
@@ -623,6 +661,12 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			"position":     pos,
 			"newName":      newName,
 		}, &edit); err != nil {
+			// What rust-analyzer says of a module's name, which is its
+			// file's: no client here is told how to move one.
+			var je *jsonrpc.Error
+			if errors.As(err, &je) && strings.Contains(je.Message, "does not support rename capability") {
+				return &notAnswered{state: StateReady, msg: "this rename needs a file moved, which is not done here"}
+			}
 			return err
 		}
 		if edit == nil {
@@ -681,11 +725,24 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			raw       []rawTextEdit
 		}
 		entries := make([]entry, 0, len(byURI))
-		for uri, edits := range byURI {
+		named2 := map[string]int{} // two URIs may name one file
+		for _, uri := range slices.Sorted(maps.Keys(byURI)) {
 			name, outside := f.nameOf(uri)
-			entries = append(entries, entry{uri, name, outside, edits})
+			if i, ok := named2[name]; ok {
+				entries[i].raw = append(entries[i].raw, byURI[uri]...)
+				continue
+			}
+			named2[name] = len(entries)
+			entries = append(entries, entry{uri, name, outside, byURI[uri]})
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
+		for i, e := range entries {
+			raw, ok := distinctEdits(e.raw)
+			if !ok {
+				return &notAnswered{state: StateReady, msg: fmt.Sprintf("the server gave edits of %s that overlap, so none of them is given", e.name)}
+			}
+			entries[i].raw = raw
+		}
 		// The budget is spent before any file is read: only the files
 		// that keep an edit are looked at.
 		budget := opts.MaxLocations
@@ -697,12 +754,6 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 				}
 				break
 			}
-			slices.SortStableFunc(e.raw, func(a, b rawTextEdit) int {
-				if a.Range.Start.Line != b.Range.Start.Line {
-					return a.Range.Start.Line - b.Range.Start.Line
-				}
-				return a.Range.Start.Character - b.Range.Start.Character
-			})
 			if len(e.raw) > budget {
 				q.meta.More += len(e.raw) - budget
 				e.raw = e.raw[:budget]
@@ -713,8 +764,18 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			if !e.outside {
 				lines = f.get(e.name)
 			}
+			if q.sess.ts != nil {
+				// Read now: the server may have answered from older text.
+				if err := q.tsFits(e.name, e.outside, lines, e.raw, name); err != nil {
+					return err
+				}
+			}
 			fe := FileEdits{File: e.name, Outside: e.outside}
 			for _, te := range e.raw {
+				// A private name keeps its "#", given with it or not.
+				if name.private() && !strings.HasPrefix(te.NewText, "#") {
+					te.NewText = "#" + te.NewText
+				}
 				text, cut := clipBytes(te.NewText, opts.MaxEditBytes)
 				if cut {
 					q.meta.Truncated = true
@@ -734,6 +795,8 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			}
 		}
 		q.doubtful = len(res.Files) == 0 && len(res.Unsupported) == 0
+		q.tsAliasCaution(res.Files)
+		q.tsSayHidden(true)
 		return nil
 	})
 	res.Meta = meta

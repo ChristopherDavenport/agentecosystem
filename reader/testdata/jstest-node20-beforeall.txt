@@ -1,0 +1,14 @@
+agentecosystem-node-test {"type":"test:fail","file":"/w/test/b.test.js","name":"one","nesting":1,"self":false,"skip":false,"todo":false,"failure":"cancelledByParent","error":"test did not finish before its parent and was cancelled"}
+agentecosystem-node-test {"type":"test:fail","file":"/w/test/b.test.js","name":"two","nesting":1,"self":false,"skip":false,"todo":false,"failure":"cancelledByParent","error":"test did not finish before its parent and was cancelled"}
+agentecosystem-node-test {"type":"test:fail","file":"/w/test/b.test.js","name":"sk","nesting":1,"self":false,"skip":true,"todo":false,"failure":"cancelledByParent","error":"test did not finish before its parent and was cancelled"}
+agentecosystem-node-test {"type":"test:fail","file":"/w/test/b.test.js","name":"db","nesting":0,"self":false,"skip":false,"todo":false,"kind":"suite","failure":"hookFailed","error":"Error: no db\n    at SuiteContext.<anonymous> (file:///w/test/b.test.js:2:42)\n    at TestHook.runInAsyncScope (node:async_hooks:206:9)\n    at TestHook.run (node:internal/test_runner/test:796:25)\n    at TestHook.run (node:internal/test_runner/test:1041:18)\n    at TestHook.run (node:internal/util:527:20)\n    at Suite.runHook (node:internal/test_runner/test:723:20)\n    at Suite.run (node:internal/test_runner/test:1129:18)\n    at async Test.processPendingSubtests (node:internal/test_runner/test:526:7)"}
+agentecosystem-node-test {"type":"test:pass","file":"/w/test/b.test.js","name":"outside","nesting":0,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:diagnostic","message":"tests 4\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"suites 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"pass 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"fail 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"cancelled 2\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"skipped 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"todo 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"duration_ms 143.371879\n"}
+agentecosystem-node-test {"type":"end","counts":{"tests":4,"suites":1}}

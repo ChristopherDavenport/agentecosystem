@@ -185,6 +185,12 @@ func TestRustAnalyzer(t *testing.T) {
 		t.Fatal("rename wrote to the file")
 	}
 
+	// A module's name is its file's, so renaming it moves one.
+	moved, err := m.Rename(ctx, Position{File: lib, Line: 14, Symbol: "one"}, "first")
+	if err != nil || moved.Answered || len(moved.Files) != 0 || !strings.Contains(moved.Message, "needs a file moved, which is not done here") {
+		t.Errorf("rename of a module = %+v, %v", moved, err)
+	}
+
 	// A type error written through the workspace is reported, settled.
 	broken := strings.Replace(before, "    42\n", "    true\n", 1)
 	if err := ws.WriteFile(ctx, lib, []byte(broken), 0o644); err != nil {

@@ -43,6 +43,7 @@ func Files(ctx context.Context, fsys fs.FS, name string, opts Options) ([]Hit, R
 		}
 		if visited >= opts.MaxDirs || rep.EntriesCut {
 			rep.DirsCut = true
+			rep.Cut = append(rep.Cut, dir)
 			return nil
 		}
 		visited++
@@ -83,6 +84,9 @@ func Files(ctx context.Context, fsys fs.FS, name string, opts Options) ([]Hit, R
 			}
 			if depth >= opts.MaxDepth {
 				rep.DirsCut = true
+				if len(rep.Cut) == 0 || rep.Cut[len(rep.Cut)-1] != dir {
+					rep.Cut = append(rep.Cut, dir)
+				}
 				continue
 			}
 			if err := walk(path.Join(dir, n), depth+1); err != nil {

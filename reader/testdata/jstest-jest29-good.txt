@@ -1,0 +1,10 @@
+PASS test/good.test.js
+  ✓ good (2 ms)
+
+Test Suites: 1 passed, 1 total
+Tests:       1 passed, 1 total
+Snapshots:   0 total
+Time:        0.404 s
+Ran all test suites.
+{"numFailedTestSuites":0,"numFailedTests":0,"numPassedTestSuites":1,"numPassedTests":1,"numPendingTestSuites":0,"numPendingTests":0,"numRuntimeErrorTestSuites":0,"numTodoTests":0,"numTotalTestSuites":1,"numTotalTests":1,"openHandles":[],"snapshot":{"added":0,"didUpdate":false,"failure":false,"filesAdded":0,"filesRemoved":0,"filesRemovedList":[],"filesUnmatched":0,"filesUpdated":0,"matched":0,"total":0,"unchecked":0,"uncheckedKeysByFile":[],"unmatched":0,"updated":0},"startTime":1798156489539,"success":true,"testResults":[{"assertionResults":[{"ancestorTitles":[],"duration":2,"failureDetails":[],"failureMessages":[],"fullName":"good","invocations":1,"location":null,"numPassingAsserts":0,"retryReasons":[],"status":"passed","title":"good"}],"endTime":1798156489937,"message":"","name":"/w/test/good.test.js","startTime":1798156489597,"status":"passed","summary":""}],"wasInterrupted":false}
+Test results written to: ../../../dev/stdout

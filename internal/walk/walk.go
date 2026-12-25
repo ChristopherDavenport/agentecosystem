@@ -33,6 +33,9 @@ type Options struct {
 type Report struct {
 	DirsCut    bool
 	EntriesCut bool
+	// Cut lists, for Files alone, the directories at or below which a bound
+	// on depth or directories left something unentered.
+	Cut []string
 }
 
 // MaxGoWorkBytes bounds the read of a root go.work.

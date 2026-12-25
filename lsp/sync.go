@@ -222,9 +222,16 @@ func (s *server) prepare(ctx context.Context, sess session, file string) (behind
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 	behind, note = s.syncListing(ctx, sess)
+	if sess.ts != nil {
+		// git's listing serves only to say what differs from the commit.
+		behind, note = s.tsSync(ctx, sess)
+	}
 	if file != "" {
 		if err := s.openDoc(ctx, sess, file); err != nil {
 			return behind, note, err
+		}
+		if sess.ts != nil {
+			s.tsKeepFew(ctx, sess, fileURI(s.absPath(file)))
 		}
 	}
 	return behind, note, nil
@@ -243,6 +250,9 @@ func (s *server) openDoc(ctx context.Context, sess session, rel string) error {
 func (s *server) syncText(ctx context.Context, sess session, rel string, text []byte) error {
 	uri := fileURI(s.absPath(rel))
 	hash := hashText(text)
+	if s.pair.TSServer {
+		s.tsNote(rel)
+	}
 	d, open := s.docs[uri]
 	switch {
 	case !open:
@@ -251,7 +261,7 @@ func (s *server) syncText(ctx context.Context, sess session, rel string, text []
 		if err := sess.conn.Notify(ctx, "textDocument/didOpen", map[string]any{
 			"textDocument": map[string]any{
 				"uri":        uri,
-				"languageId": s.pair.LanguageID,
+				"languageId": s.pair.languageID(rel),
 				"version":    d.version,
 				"text":       string(text),
 			},
@@ -271,6 +281,15 @@ func (s *server) syncText(ctx context.Context, sess session, rel string, text []
 		d.version, d.hash = next, hash
 	}
 	return nil
+}
+
+// closeDoc closes a document on the server. The caller holds syncMu.
+func (s *server) closeDoc(ctx context.Context, sess session, uri string) {
+	_ = sess.conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": uri}})
+	delete(s.docs, uri)
+	s.dmu.Lock()
+	delete(s.want, uri)
+	s.dmu.Unlock()
 }
 
 func (s *server) noteSent(uri string, version int) {
@@ -390,6 +409,12 @@ type watchedChange struct {
 	Type int    `json:"type"`
 }
 
+// What is said beside an answer that may be behind.
+const (
+	noteUnlisted = "git could not list what changed here, so the language server may not have seen the latest changes"
+	noteUntold   = "the language server could not be told of the latest changes, so it may be behind"
+)
+
 // syncListing compares the place's files that differ from HEAD with the
 // last look and tells the server of what differs. It says whether it had
 // to skip, with a note for the caller when that needs explaining. The
@@ -397,7 +422,7 @@ type watchedChange struct {
 func (s *server) syncListing(ctx context.Context, sess session) (behind bool, note string) {
 	g, over, ok := s.listGit(ctx, s.head)
 	if !ok {
-		return true, ""
+		return true, noteUnlisted
 	}
 	if over || g.lost {
 		// A fresh baseline. Over the bound the files are known by name,
@@ -492,17 +517,13 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		gone := now[rel] == "absent"
 		if _, open := s.docs[uri]; open {
 			if gone {
-				_ = sess.conn.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": uri}})
-				delete(s.docs, uri)
-				s.dmu.Lock()
-				delete(s.want, uri)
-				s.dmu.Unlock()
+				s.closeDoc(ctx, sess, uri)
 				watched = append(watched, watchedChange{URI: uri, Type: 3})
 				continue
 			}
 			if text != nil {
 				if err := s.syncText(ctx, sess, rel, text); err != nil {
-					return true, ""
+					return true, noteUntold
 				}
 			}
 			continue
@@ -521,7 +542,7 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 	}
 	if len(watched) > 0 {
 		if err := sess.conn.Notify(ctx, "workspace/didChangeWatchedFiles", map[string]any{"changes": watched}); err != nil {
-			return true, ""
+			return true, noteUntold
 		}
 	}
 	s.listing, s.head = cur, g.head

@@ -29,7 +29,8 @@ type Options struct {
 	// last bytes. Default 2048.
 	MaxFailureBytes int
 	// MaxLineBytes is the longest line read whole; a longer one is cut
-	// and counted as unparsed. Default 1 MiB.
+	// and counted as unparsed. A report of vitest or jest is one line that
+	// js-test reads as a stream, whatever its length. Default 1 MiB.
 	MaxLineBytes int
 	// MaxRan is how many top-level test results Summary.Ran keeps.
 	// Default 5000.
@@ -37,6 +38,12 @@ type Options struct {
 	// MaxInputBytes is how much of the input is read; the rest is left
 	// and Truncated is set. Default 64 MiB.
 	MaxInputBytes int64
+	// Root is the directory of the project as the run saw it: a path of a
+	// report under it is named relative to it, with forward slashes, and
+	// others stay as they are. It must be the real path, with symbolic
+	// links resolved, since the runners report real paths. Only the
+	// js-test reader uses it.
+	Root string
 }
 
 func (o Options) withDefaults() Options {
@@ -64,7 +71,8 @@ func (o Options) withDefaults() Options {
 type Failure struct {
 	Package string `json:"package,omitempty"`
 	Test    string `json:"test,omitempty"`
-	// Output is the last part of what the test printed.
+	// Output is the last part of what the test printed; from js-test, the
+	// first part of a test's error.
 	Output string `json:"output,omitempty"`
 }
 
@@ -75,8 +83,8 @@ const (
 	OutcomeSkip = "skip"
 )
 
-// A Result is how one top-level test ended. Both fields are untrusted
-// text.
+// A Result is how one test ended: a top-level one, except for js-test.
+// Both fields are untrusted text.
 type Result struct {
 	Package string `json:"package"`
 	Test    string `json:"test"`
@@ -95,7 +103,8 @@ type Summary struct {
 	Failures []Failure `json:"failures,omitempty"`
 	// Ran lists how each top-level test (no subtests) ended, for a
 	// caller that holds a run to a list of expected tests. Only the
-	// go-test-json and cargo-test readers fill it. A test the run never
+	// go-test-json, cargo-test and js-test readers fill it; js-test lists
+	// every test, not suites, by its joined name. A test the run never
 	// reported is not in it, which is what such a caller looks for. At
 	// most MaxRan; when more were reported Truncated is set.
 	Ran []Result `json:"ran,omitempty"`
@@ -113,6 +122,7 @@ var readers = map[string]readFunc{
 	"cargo-test":   readCargoTest,
 	"exit":         readExit,
 	"go-test-json": readGoTestJSON,
+	"js-test":      readJSTest,
 	"tap":          readTAP,
 	"junit":        readJUnit,
 }

@@ -162,7 +162,7 @@ func TestRustManifestsAreShown(t *testing.T) {
 		}
 	}
 	notes := strings.Join(ds[i].Default.ExpectNotes, "\n")
-	if !strings.Contains(notes, "the tests of 1 directories that hold a Cargo.toml are not expected, such as svc/dep:") {
+	if !strings.Contains(notes, "the tests of 1 directory that holds a Cargo.toml are not expected, such as svc/dep:") {
 		t.Errorf("notes = %s", notes)
 	}
 }

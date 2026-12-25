@@ -23,6 +23,8 @@ type session struct {
 	gen  int
 	// load is nil unless the pair has AwaitQuiescent.
 	load *loading
+	// ts is nil unless the server is a tsserver front (Pair.TSServer).
+	ts *tsState
 }
 
 // server is one pair's state machine and what its process holds.
@@ -31,7 +33,8 @@ type server struct {
 	pair Pair
 	root string // the directory the server serves, absolute in the place
 
-	startMu sync.Mutex // serialises the moves out of off and failed, and stop
+	startMu sync.Mutex    // serialises the moves out of off and failed, and stop
+	turn    chan struct{} // one query at a time of a tsserver
 
 	mu      sync.Mutex
 	state   State
@@ -46,12 +49,14 @@ type server struct {
 	stoppedFor string // the pair this one was stopped for, until it starts again
 	conn       *jsonrpc.Conn
 	load       *loading // what conn's server says about loading
+	ts         *tsState // what conn's server says of its TypeScript
 	proc       agentworkspace.Process
 	cancel     context.CancelFunc
 	printed    []byte // the tail of what the server logged
 
 	syncMu    sync.Mutex // one sync at a time; guards docs, listing and baselined
 	docs      map[string]*document
+	uses      int // counts the queries that named a document
 	listing   map[string]string
 	head      string // HEAD's object id at the last look
 	baselined bool
@@ -69,6 +74,7 @@ type server struct {
 type document struct {
 	version int
 	hash    string
+	used    int // when a query last named it, for a tsserver
 }
 
 func newServer(m *Manager, p Pair) *server {
@@ -80,6 +86,7 @@ func newServer(m *Manager, p Pair) *server {
 		root:  path.Join(m.ws.Root(), p.Dir),
 		state: StateOff,
 		ready: closed,
+		turn:  make(chan struct{}, 1),
 		docs:  map[string]*document{},
 		diags: map[string]*published{},
 		want:  map[string]wanted{},
@@ -167,7 +174,7 @@ func (s *server) acquire(ctx context.Context) (sess session, stopped []string, e
 		s.mu.Lock()
 		switch s.state {
 		case StateReady:
-			sess := session{conn: s.conn, gen: s.gen, load: s.load}
+			sess := session{conn: s.conn, gen: s.gen, load: s.load, ts: s.ts}
 			s.inflight++
 			s.lastUsed = s.m.opts.now()
 			s.mu.Unlock()
@@ -389,6 +396,16 @@ func (s *server) run(ctx context.Context, gen int) {
 			s.notification(method, params)
 		}
 	}
+	var ts *tsState
+	if s.pair.TSServer {
+		ts = &tsState{}
+		next := handle
+		handle = func(method string, params json.RawMessage) {
+			if !ts.hears(method, params) {
+				next(method, params)
+			}
+		}
+	}
 	conn := jsonrpc.NewConn(proc.Stdout(), proc.Stdin(), jsonrpc.WithNotificationHandler(handle))
 
 	s.mu.Lock()
@@ -438,6 +455,14 @@ func (s *server) run(ctx context.Context, gen int) {
 	}
 	if load != nil && answersPulls(result) {
 		load.setPulls()
+	}
+	if ts != nil && offersCommand(result, tsRequestCommand) {
+		ts.on.Store(true)
+		s.mu.Lock()
+		if s.gen == gen {
+			s.ts = ts
+		}
+		s.mu.Unlock()
 	}
 	if err := conn.Notify(ctx, "initialized", struct{}{}); err != nil {
 		fail(fmt.Sprintf("initialized could not be sent: %v", err))
@@ -516,7 +541,7 @@ func (s *server) stopWith(onlyIdle bool, forPair string) bool {
 	s.state = StateOff
 	s.gen++
 	s.failure = ""
-	s.conn, s.proc, s.cancel, s.load = nil, nil, nil, nil
+	s.conn, s.proc, s.cancel, s.load, s.ts = nil, nil, nil, nil, nil
 	s.mu.Unlock()
 	if conn != nil { // which also ends the waits for it to load
 		conn.Close()
@@ -549,7 +574,7 @@ func (s *server) shutdown(bound time.Duration) {
 	conn, proc, cancel, load := s.conn, s.proc, s.cancel, s.load
 	s.state = StateOff
 	s.gen++
-	s.conn, s.proc, s.cancel, s.load = nil, nil, nil, nil
+	s.conn, s.proc, s.cancel, s.load, s.ts = nil, nil, nil, nil, nil
 	s.mu.Unlock()
 	if load != nil {
 		load.end() // the waiting queries do not wait for the shutdown

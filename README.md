@@ -3,8 +3,7 @@
 What a language or package ecosystem needs for an agent working in an
 isolated place: Go, npm, pnpm, cargo, uv, and a project's own.
 
-Status: nothing released. The language server client is built; the rest
-is planned.
+Status: before v1.0.0. What is built is below, what is planned after it.
 
 ## Built
 
@@ -22,8 +21,8 @@ is planned.
   switch changed; files git ignores stay unseen. A
   diagnostics answer says which files the server has not answered for.
   `lsp.Shipped()` has the default pairs for Go, Rust, TypeScript and
-  Python; only gopls and rust-analyzer have been run. See
-  [Rust](#rust) for what rust-analyzer needs offline.
+  Python; pyright alone has not been run. See [Rust](#rust) and
+  [Node](#node) for what their servers need.
 - `lsp.Discover`: finds the pairs a place has from its marker files
   (`go.mod`, `Cargo.toml`, `tsconfig.json`/`package.json`,
   `pyproject.toml`/`setup.py`/`requirements.txt`), bounded, and says what
@@ -31,9 +30,9 @@ is planned.
 - `checks`: the checks an ecosystem gets with no configuration. `Shipped`
   has, for Go, a `test` check (build the tests at the pin, run
   `go test -json`, lay the person's `*_test.go` and `testdata` back) and
-  a `vet` check; for Rust, a `test` check ([below](#rust)); and the usual
-  test commands for TypeScript and Python (unrun here). `Discover` finds a tree's projects by marker
-  files and names one check each (`go-test`, `go-test-tools`), moving its
+  a `vet` check; for Rust and Node, a `test` check ([Rust](#rust),
+  [Node](#node)); and the usual test command for Python (unrun here).
+  `Discover` finds a tree's projects by marker files and names one check each (`go-test`, `go-test-tools`), moving its
   paths under the project's directory.
   For Go, `Discover` also lists the tests the person's files declare
   (`Default.Expect`) so `Judge` can tell a run that skipped them (a
@@ -42,7 +41,7 @@ is planned.
   helper or the source skipped it: `Judge`'s third list, a visible false
   finding for a test that skips through a helper), and removes a `go.work` or `vendor/` the tree did not have.
 - `reader`: bounded readers for what a check prints (`exit`,
-  `go-test-json`, `cargo-test`, `tap`, `junit`), giving counts and the
+  `go-test-json`, `cargo-test`, `js-test`, `tap`, `junit`), giving counts and the
   failing tests.
   The text is the project's own: untrusted.
 - `project`: a project's own `workspace.md` as plain data (`File`,
@@ -90,6 +89,33 @@ RUSTC_BOOTSTRAP=1 cargo fetch --locked --manifest-path \
 It is about 12 MB to download (tried with Rust 1.95) and is needed again
 after a change of toolchain. rust-analyzer builds build scripts and
 procedural macros, which writes a `target` directory into the project.
+
+## Node
+
+The `typescript-test` check, for JavaScript too, runs vitest (2 and later),
+jest (29 and later) or `node --test` for an npm or pnpm project. It reads the
+`test` script as it was at the start and calls the runner itself, so a
+script changed to `true` changes nothing, and it goes by the runner's
+report, so a run that ends early does not pass. In a workspace each member's
+tests are run. [docs/node-checks.md](docs/node-checks.md) has the rules.
+
+- The caller has to know `Default.Setup`, `Default.Unproven` and
+  `reader.Options.Root`. `Setup` installs from the lockfile, offline, and is
+  for a place made for the run: in the person's own directory `npm ci` would
+  delete `node_modules`.
+- What the lockfile names has to be in the npm or pnpm cache the place sees.
+- Workspace members that others import from an unbuilt `dist` are built first,
+  with their own `build` script. Install scripts do not run.
+- The source under test runs in the runner's process and can change what it
+  reports. The check holds against tests that were weakened, skipped or left
+  out, not against source written to fool the runner.
+- A project on yarn or bun, or with no lockfile, gets no check, unless it
+  runs `node --test` and has no dependencies.
+
+The language server is `typescript-language-server`. It needs Node.js, a
+TypeScript with a `tsserver` (the project's own, or one beside the server;
+TypeScript 7 has none) and the project's dependencies installed; an answer
+that may be short says so. At most 30 TypeScript projects are searched.
 
 ## Planned
 

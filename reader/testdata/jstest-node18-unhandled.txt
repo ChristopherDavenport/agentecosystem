@@ -1,0 +1,14 @@
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/u.test.js","name":"good","nesting":0,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/u.test.js","name":"next","nesting":0,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:diagnostic","message":"Warning: Test \"good\" generated asynchronous activity after the test ended. This activity created the error \"Error: floating\" and would have caused the test to fail, but instead triggered an unhandledRejection event.\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"Warning: Test \"good\" generated asynchronous activity after the test ended. This activity created the error \"Error: late boom\" and would have caused the test to fail, but instead triggered an uncaughtException event.\n"}
+agentecosystem-node-test {"type":"test:fail","file":"/w/test/u.test.js","name":"/w/test/u.test.js","nesting":0,"self":true,"skip":false,"todo":false,"failure":"testCodeFailure","error":"test failed"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"tests 3\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"suites 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"pass 2\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"fail 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"cancelled 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"skipped 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"todo 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"duration_ms 271.705929\n"}
+agentecosystem-node-test {"type":"end","counts":{"tests":3,"suites":0}}

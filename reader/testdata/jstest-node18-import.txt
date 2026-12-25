@@ -1,0 +1,30 @@
+agentecosystem-node-test {"type":"test:pass","file":"file:///w/test/good.test.js","name":"good","nesting":0,"self":false,"skip":false,"todo":false}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"node:internal/errors:496\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"    ErrorCaptureStackTrace(err);\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"    ^\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/w/test/nope.js' imported from /w/test/imp.test.js\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"    at new NodeError (node:internal/errors:405:5)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"    at finalizeResolution (node:internal/modules/esm/resolve:327:11)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"    at moduleResolve (node:internal/modules/esm/resolve:980:10)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"    at defaultResolve (node:internal/modules/esm/resolve:1206:11)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"    at ModuleLoader.defaultResolve (node:internal/modules/esm/loader:404:12)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"    at ModuleLoader.resolve (node:internal/modules/esm/loader:373:25)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"    at ModuleLoader.getModuleJob (node:internal/modules/esm/loader:250:38)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"    at ModuleWrap.<anonymous> (node:internal/modules/esm/module_job:76:39)\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"    at link (node:internal/modules/esm/module_job:75:36) {\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"  url: 'file:///w/test/nope.js',\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"  code: 'ERR_MODULE_NOT_FOUND'\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"}\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"\n"}
+agentecosystem-node-test {"type":"test:stderr","file":"/w/test/imp.test.js","message":"Node.js v18.20.8\n"}
+agentecosystem-node-test {"type":"test:fail","file":"/w/test/imp.test.js","name":"/w/test/imp.test.js","nesting":0,"self":true,"skip":false,"todo":false,"failure":"testCodeFailure","error":"test failed"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"tests 2\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"suites 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"pass 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"fail 1\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"cancelled 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"skipped 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"todo 0\n"}
+agentecosystem-node-test {"type":"test:diagnostic","message":"duration_ms 140.313973\n"}
+agentecosystem-node-test {"type":"end","counts":{"tests":2,"suites":0}}

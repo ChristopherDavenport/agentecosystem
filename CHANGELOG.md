@@ -5,6 +5,61 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- `reader`: `js-test` reads the merged output of one run of vitest, jest or
+  `node --test` (with `JSTestNodeReporter`) into counts, failures and
+  `Summary.Ran`, one result for each title in a file (the worst, where two
+  tests share it). Output with no report is a failure, and so is a run of
+  node's that reports no test. `Options.Root` names files relative to the
+  project.
+- `checks`: a Node project's `test` check is read from its `package.json` as
+  it was at the start: vitest (2 and later), jest (29 and later) or
+  `node --test` called directly and judged by its report, one command for the
+  project or one for each workspace member, over npm or pnpm. The person's
+  test files, snapshots and runner configs are laid back, and configs the tree
+  does not have are removed. `Expect` lists the test files and the tests
+  whose titles can be read. The plan's build step runs the `build` script of
+  each workspace member the tests need built, or the project's `pretest`; in
+  place that writes to the person's own `dist`. `docs/node-checks.md` has the
+  rules.
+- `checks`: `Default.Setup`, the commands a made place runs before the plan
+  (the install from the lockfile; never run it in the person's directory),
+  `Default.Unproven`, why a pass is not definitive, `Report.Skipped`, the
+  projects that get no check, and `Expected.Any`, a file that must have
+  reported some test.
+- `lsp`: the TypeScript pair works for real, with
+  `typescript-language-server`, on npm, pnpm and plain JavaScript projects:
+  definition, references, hover, symbols of a file and of the workspace,
+  rename and diagnostics. Diagnostics are asked of TypeScript file by file.
+  Before a search the projects under the pair's directory are loaded, at
+  most 30, and before every query TypeScript is told what changed in the
+  place. An answer says when it may be short: projects left out, a config
+  that cannot be read, sources git ignores, an import through a path alias
+  that is not followed, dependencies not installed. It needs Node.js,
+  `typescript-language-server`, a TypeScript with a `tsserver` (the
+  project's, or one installed beside the server; TypeScript 7 has none) and
+  the project's dependencies installed. `Shipped` has the details.
+- `lsp`: `Pair.LanguageIDs`, a languageId by file extension, and
+  `Pair.TSServer`, which marks a server that is asked through `tsserver`.
+  The shipped TypeScript pair sets both, and covers `.mts`, `.cts`, `.mjs` and
+  `.cjs` too.
+
+### Changed
+
+- `checks`: the Node check was `npm test` for every directory with a
+  `tsconfig.json` or `package.json`. It is now that, or `pnpm test`, only
+  where the script is not understood, with `Unproven` saying so; a project
+  with no `package.json`, no test script or no lockfile of npm's or pnpm's
+  gets no check.
+- `checks`: `Expected` has a new field, so an unkeyed literal of it no longer
+  compiles.
+- `lsp`: `Rename`, for every server, drops an edit given twice and refuses
+  the whole list, with a message, where edits overlap.
+- `lsp`: an answer with `Behind` or `Truncated` always has a `Message`.
+
 ## v0.0.6 - 2026-12-24
 
 ### Added
