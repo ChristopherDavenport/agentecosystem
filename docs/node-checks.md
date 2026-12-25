@@ -202,6 +202,10 @@ serves and so never does.
 
 ## Protected files
 
+A build that writes a protected file does not keep what it wrote: after the
+[build step](#builds) the run lays the restored files back again, and removes
+the literal paths of the removed ones again.
+
 - **Restored:** `**/*.{test,spec}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}`,
   `**/__tests__/**`, `**/__snapshots__/**`, `**/__mocks__/**`; for `node
   --test` also the names node finds by itself and the script's own paths (a

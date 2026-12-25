@@ -382,10 +382,10 @@ func goExtras(fsys fs.FS, dir, kind string, d *Default) (notes []string) {
 //     rust-toolchain.toml (or rust-toolchain), which rustup reads, in the
 //     project's directory and in each one above it: a runner that runs
 //     nothing, a toolchain that is a path. Above is up to the repository's
-//     top (repoTop), or the tree's root where none is seen. A pattern
-//     matches what the tree holds, which for a symbolic link called .cargo is the link and not
-//     the files read through it, so .cargo is kept out too where it is no
-//     link already. A literal matches no directory, only such a link.
+//     top (repoTop), or the tree's root where none is seen. A literal path is
+//     looked up through links, and .cargo itself is kept out too where it is
+//     no link already, so that a link added there goes. A literal matches no
+//     directory, only a file or a link.
 //   - Cargo.toml and Cargo.lock above the project: a workspace there, with
 //     its profiles and patches, changes the build.
 //

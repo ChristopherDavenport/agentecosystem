@@ -7,6 +7,13 @@ Status: before v1.0.0. What is built is below, what is planned after it.
 
 ## Built
 
+- The language ecosystems (the root package): `Config`, `ParseConfig` and
+  `FromConfig` make an `ecosystem.Ecosystem` (the contract of
+  `agentworkspace/ecosystem`) from JSON; `Shipped` and `Defaults` give the
+  entries for Go, npm, pnpm, cargo and uv; `Detect` says which are in force
+  where in a project. See [Ecosystems](#ecosystems).
+- `ecosystemtest`: the conformance table every `ecosystem.Ecosystem` holds
+  to, with a fake place and a fake fetch.
 - `lsp`: runs language servers in a place (a local directory, a
   container or a remote one) as state machines, one for each
   (ecosystem, directory) pair, and answers definition, references,
@@ -56,6 +63,38 @@ Status: before v1.0.0. What is built is below, what is planned after it.
 
 The package offers a Go API; the tools over it are written in
 workspace-mcp.
+
+## Ecosystems
+
+```go
+eco, err := agentecosystem.Defaults() // cargo, go, npm, pnpm, uv
+root, err := os.OpenRoot(dir)
+found, report, err := agentecosystem.Detect(ctx, root, eco)
+for _, f := range found {
+	fmt.Println(f.Ecosystem.Name(), f.Dir, f.File) // go . go.mod
+}
+```
+
+A program that used `ecosystem.Shipped`, `FromConfig`, `ParseConfig`,
+`Config` or `Defaults` of `agentworkspace/ecosystem` calls the same names in
+this module, and takes the contract types from there as before. The copies in
+agentworkspace, and its `ecosystemtest`, go away in a later release there.
+
+`Detect` is not the old one:
+
+- It looks through the whole tree, not at the root alone, within the walk
+  `checks.Discover` and `lsp.Discover` use (4 directories down, 5000 in all,
+  no links followed, `node_modules`, `vendor`, `target` and the like skipped),
+  and `Report` says when a bound cut it.
+- Each `Found` says at which directory, and by which marker file. Of a nest
+  only the top-most directory is named, for every ecosystem.
+- The caller gives the ecosystems, its own included.
+- It takes a context and returns an error instead of panicking.
+
+The table runs on real containers with `go test -tags docker
+./ecosystemtest/ -run DockerEcosystem -timeout 60m`;
+`AGENTECOSYSTEM_IMAGE` names an image with go, node and npm, cargo and uv
+(it skips when unset), and `AGENTECOSYSTEM_RUNTIME` the runtime.
 
 ## Rust
 
@@ -119,10 +158,6 @@ that may be short says so. At most 30 TypeScript projects are searched.
 
 ## Planned
 
-- The ecosystem implementations and shipped configuration now in
-  `agentworkspace/ecosystem`, and their conformance table.
-- Checks: a named command with protected globs and a result reader
-  (go-test-json, junit, tap, exit).
 - The diagnostics event.
 - Serving the project's `workspace.md` through workspace-mcp, and its
   language servers in force.
