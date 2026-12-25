@@ -9,6 +9,12 @@ versions may break the API.
 
 ### Added
 
+- `checks.Locate(ctx, fsys, dir, opts)`: the checks of the one project that
+  holds a directory, at any depth, inside the nearest repository. Of the
+  enabled ecosystems it takes those whose project is deepest. Each check is
+  what `Discover` gives for that directory, but its name depends on the
+  directory alone, so the caller refuses one it already has. A Node project
+  gets no check and a line in `Report.Skipped`. It runs nothing.
 - `lsp.Locate(ctx, ws, file, opts)`: the pair of one file, found by walking the
   directories from the workspace's root to the file. The project is chosen as
   `Discover` chooses it, inside the nearest repository (a `.git`, a file or a
