@@ -23,6 +23,16 @@ versions may break the API.
   `Manager.Remove(pair)` removes an added pair whose server is off or failed,
   and says whether it did.
 
+### Changed
+
+- Requires agentworkspace v0.0.32, which names no language.
+- `Config` gains `dirs`, the directory names the language's tools fill, and a
+  cache `dir_env` and `dir_pass`, what its command `dir` is given. `FromConfig`
+  refuses HOME, PATH, a credential's name, either on a literal `dir`, and a
+  directory name that is a path.
+- A config of your own with a command `dir` must supply the variables that
+  command needs: agentworkspace no longer sets or passes them.
+
 ## v0.0.8 - 2026-12-25
 
 ### Added

@@ -42,6 +42,9 @@ type Config struct {
 	AfterFetch [][]string `json:"after_fetch,omitempty"`
 	// Notes are what the model should know about the language here.
 	Notes []string `json:"notes,omitempty"`
+	// Dirs are the directory names the language's tools fill, which a fetch does
+	// not walk as the project's own. A maker joins those of all its languages.
+	Dirs ecosystem.Dirs `json:"dirs,omitzero"`
 }
 
 // FetchConfig is a language's fetch section: the hosts a fetch may reach, the
@@ -173,8 +176,10 @@ func ParseConfig(data []byte) (map[string]Config, error) {
 // from its config. It checks the config and refuses one the contract does not
 // allow: a name that is not a name, a cache with no access or two directories,
 // a variable the place would hold that is a credential or a URL with user
-// information, an after-fetch command with a placeholder, and a fetch section
-// package fetch would refuse. The error names the field and the value at fault.
+// information, a credential set for or passed to a cache's command, a directory
+// name that is a path, an after-fetch command with a placeholder, and a fetch
+// section package fetch would refuse. The error names the field and the value at
+// fault.
 func FromConfig(name string, c Config) (ecosystem.Ecosystem, error) {
 	if err := checkConfig(name, c); err != nil {
 		return nil, err
@@ -222,9 +227,16 @@ func (g *generic) Caches() []ecosystem.Cache {
 	out := make([]ecosystem.Cache, 0, len(g.c.Caches))
 	for _, c := range g.c.Caches {
 		c.Dir.Command = slices.Clone(c.Dir.Command)
+		c.DirEnv = maps.Clone(c.DirEnv)
+		c.DirPass = slices.Clone(c.DirPass)
 		out = append(out, c)
 	}
 	return out
+}
+
+// Dirs are the directory names the language's tools fill, as copies.
+func (g *generic) Dirs() ecosystem.Dirs {
+	return ecosystem.Dirs{Never: slices.Clone(g.c.Dirs.Never), OnlyTracked: slices.Clone(g.c.Dirs.OnlyTracked)}
 }
 
 // Offline is the language's offline variables.
@@ -367,6 +379,11 @@ func checkConfig(name string, c Config) error {
 		}
 		mounted[where] = cache.Name
 	}
+	for _, d := range slices.Concat(c.Dirs.Never, c.Dirs.OnlyTracked) {
+		if !plainPath(d) || d == ".." || strings.ContainsAny(d, "/\x00") {
+			return fmt.Errorf("%s dirs %q: want the name of one directory", field, d)
+		}
+	}
 	for _, p := range c.Pins {
 		if !plainPath(p.File) {
 			return fmt.Errorf("%s pin %q: want a plain relative file name", field, p.File)
@@ -435,6 +452,9 @@ func checkCache(entry string, c ecosystem.Cache) error {
 	if c.Env != "" && !envName.MatchString(c.Env) {
 		return fmt.Errorf("%s env %q: want a variable name", field, c.Env)
 	}
+	if err := checkDirVariables(field, c); err != nil {
+		return err
+	}
 	if c.Under != "" {
 		if c.Env == "" {
 			return fmt.Errorf("%s under %q: give env, the variable that names the home it is mounted under", field, c.Under)
@@ -452,6 +472,46 @@ func checkCache(entry string, c ecosystem.Cache) error {
 	for _, r := range c.Replace {
 		if !relativePattern(r) {
 			return fmt.Errorf("%s replace %q: want a relative pattern with no .. element", field, r)
+		}
+	}
+	return nil
+}
+
+// checkDirVariables refuses what a cache's command may not be given: dir_env or
+// dir_pass without a command, a name that is not a variable's, HOME or PATH,
+// which are the maker's, a credential, and a value that holds a NUL, {home} or a
+// URL with user information.
+func checkDirVariables(field string, c ecosystem.Cache) error {
+	if c.Dir.Command == nil && (len(c.DirEnv) > 0 || len(c.DirPass) > 0) {
+		return fmt.Errorf("%s: dir_env and dir_pass are for a command dir", field)
+	}
+	name := func(what, k string) error {
+		switch {
+		case !envName.MatchString(k):
+			return fmt.Errorf("%s %s %q: want a variable name", field, what, k)
+		case k == "HOME" || k == "PATH":
+			return fmt.Errorf("%s %s %q: HOME and PATH are the maker's", field, what, k)
+		case credentialName(k):
+			return fmt.Errorf("%s %s %q: a cache's command is given no credential; registry credentials stay on the fetch side", field, what, k)
+		}
+		return nil
+	}
+	for _, k := range sortedKeys(c.DirEnv) {
+		if err := name("dir_env", k); err != nil {
+			return err
+		}
+		switch v := c.DirEnv[k]; {
+		case strings.ContainsRune(v, 0):
+			return fmt.Errorf("%s dir_env %q: its value holds a NUL", field, k)
+		case strings.Contains(v, homePlaceholder):
+			return fmt.Errorf("%s dir_env %q: %s is the place's home, which a command on the host does not have", field, k, homePlaceholder)
+		case strings.Contains(v, "://") && strings.Contains(v, "@"):
+			return fmt.Errorf("%s dir_env %q: a URL with user information is a credential", field, k)
+		}
+	}
+	for _, k := range c.DirPass {
+		if err := name("dir_pass", k); err != nil {
+			return err
 		}
 	}
 	return nil

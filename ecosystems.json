@@ -1,9 +1,25 @@
 {
   "go": {
     "detect": ["go.mod", "go.work"],
+    "dirs": {"only_tracked": ["vendor"]},
     "caches": [
-      { "name": "mod", "dir": ["go", "env", "GOMODCACHE"], "env": "GOMODCACHE", "access": "shared", "overlay": true, "read_root": true },
-      { "name": "build", "dir": ["go", "env", "GOCACHE"], "env": "GOCACHE", "access": "place" }
+      {
+        "name": "mod",
+        "dir": ["go", "env", "GOMODCACHE"],
+        "dir_env": {"GOTOOLCHAIN": "local", "GOWORK": "off", "GOFLAGS": ""},
+        "dir_pass": ["GOPATH"],
+        "env": "GOMODCACHE",
+        "access": "shared",
+        "overlay": true,
+        "read_root": true
+      },
+      {
+        "name": "build",
+        "dir": ["go", "env", "GOCACHE"],
+        "dir_env": {"GOTOOLCHAIN": "local", "GOWORK": "off", "GOFLAGS": ""},
+        "env": "GOCACHE",
+        "access": "place"
+      }
     ],
     "env": { "GOPROXY": "off", "GONOSUMDB": "*", "GOTOOLCHAIN": "auto", "GOPATH": "{home}/go" },
     "version": ["go", "env", "GOVERSION"],
@@ -31,8 +47,17 @@
   },
   "npm": {
     "detect": ["package.json"],
+    "dirs": {"never": ["node_modules"], "only_tracked": ["dist", "build", ".next", ".cache"]},
     "caches": [
-      { "name": "cache", "dir": ["npm", "config", "get", "cache"], "env": "npm_config_cache", "access": "shared", "overlay": true, "replace": ["_cacache/index-v5/**"] }
+      {
+        "name": "cache",
+        "dir": ["npm", "config", "get", "cache"],
+        "dir_env": {"COREPACK_ENABLE_PROJECT_SPEC": "0", "COREPACK_ENABLE_NETWORK": "0", "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0", "npm_config_offline": "true"},
+        "env": "npm_config_cache",
+        "access": "shared",
+        "overlay": true,
+        "replace": ["_cacache/index-v5/**"]
+      }
     ],
     "env": { "npm_config_offline": "true", "npm_config_update_notifier": "false", "COREPACK_ENABLE_NETWORK": "0" },
     "version": ["node", "--version"],
@@ -70,11 +95,21 @@
   },
   "pnpm": {
     "detect": ["pnpm-lock.yaml", "pnpm-workspace.yaml"],
+    "dirs": {"never": ["node_modules"], "only_tracked": [".pnpm-store", "dist", "build", ".next", ".cache"]},
     "caches": [
-      { "name": "store", "dir": ["sh", "-c", "dirname \"$(pnpm store path)\""], "env": "npm_config_store_dir", "access": "shared", "overlay": true },
+      {
+        "name": "store",
+        "dir": ["sh", "-c", "dirname \"$(pnpm store path)\""],
+        "dir_env": {"COREPACK_ENABLE_PROJECT_SPEC": "0", "COREPACK_ENABLE_NETWORK": "0", "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0", "npm_config_offline": "true"},
+        "dir_pass": ["PNPM_HOME"],
+        "env": "npm_config_store_dir",
+        "access": "shared",
+        "overlay": true
+      },
       {
         "name": "metadata",
         "dir": ["sh", "-c", "d=$(pnpm config get cache-dir) || exit; case $d in ''|undefined) if [ \"$XDG_CACHE_HOME\" ]; then d=$XDG_CACHE_HOME/pnpm; elif [ \"$(uname)\" = Darwin ]; then d=$HOME/Library/Caches/pnpm; else d=$HOME/.cache/pnpm; fi;; '~/'*) d=$HOME/${d#??};; esac; printf '%s\\n' \"$d\""],
+        "dir_env": {"COREPACK_ENABLE_PROJECT_SPEC": "0", "COREPACK_ENABLE_NETWORK": "0", "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0", "npm_config_offline": "true"},
         "env": "npm_config_cache_dir",
         "access": "shared",
         "overlay": true,
@@ -129,6 +164,7 @@
   },
   "cargo": {
     "detect": ["Cargo.toml"],
+    "dirs": {"only_tracked": ["target", "vendor"]},
     "caches": [
       {
         "name": "registry",
@@ -171,6 +207,7 @@
   },
   "uv": {
     "detect": ["pyproject.toml", "uv.lock"],
+    "dirs": {"only_tracked": [".venv", "venv", "__pycache__", ".tox", "dist", "build"]},
     "caches": [
       { "name": "cache", "dir": ["uv", "cache", "dir"], "env": "UV_CACHE_DIR", "access": "shared", "overlay": true, "replace": ["simple-v*/**"] },
       { "name": "python", "dir": ["uv", "python", "dir"], "env": "UV_PYTHON_INSTALL_DIR", "access": "shared" }
