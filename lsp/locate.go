@@ -22,8 +22,9 @@ import (
 // file outside a repository or reached through a symbolic link. A directory
 // Skip names (node_modules, vendor and the rest by default) gives none
 // anywhere on the file's path, above the .git too, and one that starts with
-// "." gives none below it. Go: the nearest go.mod, or the repository's top
-// when its go.work names that module. Rust, TypeScript and Python: the
+// "." gives none below it. Go: the nearest go.mod; but the workspace root,
+// as Discover has it, when a go.work there names that module, and else the
+// repository's top when its go.work does. Rust, TypeScript and Python: the
 // top-most marker.
 //
 // Locate takes any .git, whatever it holds, and reads no ignore rules. A

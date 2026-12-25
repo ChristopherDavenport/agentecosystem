@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -154,6 +155,54 @@ func TestLocateOptions(t *testing.T) {
 	cancel()
 	if _, err := locate(ctx, "a.go", goOnly); err == nil {
 		t.Fatal("a cancelled context gave no error")
+	}
+}
+
+// A go.work at the root that joins repositories gives the root's pair for the
+// modules it names, as Discover does.
+func TestLocateUnderARootGoWork(t *testing.T) {
+	ws := discoverPlace(t,
+		`go.work=use (\n\t./one\n\t./two/a\n)\n`,
+		"one/.git/HEAD", "one/go.mod", "one/x.go", "one/tools/go.mod", "one/tools/x.go",
+		// Its own go.work names both; the root's wins for a.
+		"two/.git/HEAD", `two/go.work=use (\n\t./a\n\t./b\n)\n`,
+		"two/a/go.mod", "two/a/x.go", "two/b/go.mod", "two/b/x.go",
+		"other/.git/HEAD", "other/go.mod", "other/x.go",
+		".worktrees/wt/.git=gitdir: elsewhere\n", ".worktrees/wt/go.mod", ".worktrees/wt/x.go",
+	)
+	opts := DiscoverOptions{Ecosystems: []string{"go"}}
+	pairs, _, err := Discover(context.Background(), ws, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// two/b is the one Discover sees otherwise: it reads no repository's go.work.
+	if got := summary(pairs); got != "go:,go:one/tools,go:other,go:two/b" {
+		t.Fatalf("Discover = %q", got)
+	}
+	for file, want := range map[string]string{
+		"one/x.go": "go:", "two/a/x.go": "go:", "one/tools/x.go": "go:one/tools",
+		"other/x.go": "go:other", "two/b/x.go": "go:two", ".worktrees/wt/x.go": "go:.worktrees/wt",
+	} {
+		p, ok, err := Locate(context.Background(), ws, file, opts)
+		if got := summary([]Pair{p}); err != nil || !ok || got != want {
+			t.Errorf("Locate(%q) = %q, %v, %v; want %q", file, got, ok, err, want)
+		}
+		i := slices.IndexFunc(pairs, func(d Pair) bool { return d.Dir == p.Dir })
+		if i >= 0 && !reflect.DeepEqual(pairs[i], p) {
+			t.Errorf("Locate(%q) = %+v, Discover has %+v", file, p, pairs[i])
+		}
+	}
+}
+
+// Locate follows no link, so a go.work that is one names nothing.
+func TestLocateDoesNotReadALinkedGoWork(t *testing.T) {
+	ws := discoverPlace(t, `real.work=use ./one\n`, "one/.git/HEAD", "one/go.mod", "one/x.go")
+	if err := os.Symlink("real.work", filepath.Join(ws.Root(), "go.work")); err != nil {
+		t.Fatal(err)
+	}
+	p, ok, err := Locate(context.Background(), ws, "one/x.go", DiscoverOptions{Ecosystems: []string{"go"}})
+	if err != nil || !ok || p.Dir != "one" {
+		t.Fatalf("Locate = %+v, %v, %v; want one", p, ok, err)
 	}
 }
 

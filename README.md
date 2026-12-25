@@ -37,8 +37,9 @@ Status: before v1.0.0. What is built is below, what is planned after it.
 - `lsp.Locate`: finds the pair of one file when it is asked about, in the
   file's repository (the nearest `.git`), however deep. It follows no link,
   and a directory discovery skips anywhere on the path gives none. A Go
-  module that the `go.work` at the repository's top lists gets one pair for
-  the repository. It takes any `.git` and reads no ignore rules; the caller
+  module that the `go.work` at the workspace's root lists is in the root's
+  pair, as with `Discover`; else one that the repository's lists is in the
+  repository's. It takes any `.git` and reads no ignore rules; the caller
   asks git. `Manager.Add` adds the pair to a running manager and starts
   nothing. At most 16 added pairs are kept.
 - `checks`: the checks an ecosystem gets with no configuration. `Shipped`

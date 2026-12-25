@@ -14,8 +14,8 @@ versions may break the API.
   `Discover` chooses it, inside the nearest repository (a `.git`, a file or a
   directory), and at any depth. It gives none for a file outside a repository,
   through a link, or with a directory discovery skips anywhere on its path. A
-  `go.work` at the repository's top that lists the module gives the
-  repository's top. It reads at most 20,000 directory entries. It takes any
+  `go.work` at the workspace's root that lists the module gives the root, as
+  `Discover` does; else one at the repository's top gives the top. It reads at most 20,000 directory entries. It takes any
   `.git` and reads no ignore rules; the caller asks git about those.
 - `Manager.Add(pair)`: adds a pair to a running manager and starts nothing.
   At most 16 added pairs are kept; at the bound the oldest one whose server is

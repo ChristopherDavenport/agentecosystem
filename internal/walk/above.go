@@ -13,9 +13,11 @@ import (
 const maxAboveEntries = 20_000
 
 // Above returns the directory of the eco project that holds the file name,
-// a valid slash path in fsys, choosing as Walk and ApplyGoWork would in the
-// file's repository: the nearest directory at or above the file that holds
-// a .git. ok is false when the file is in no repository or no project of
+// a valid slash path in fsys, choosing as Walk would in the file's
+// repository: the nearest directory at or above the file that holds a .git.
+// A Go module that a regular go.work at fsys's root names, as ApplyGoWork
+// reads it, gives the root, else one that the repository's names gives the
+// repository's top. ok is false when the file is in no repository or no project of
 // eco, is not a regular file, or is reached through a symbolic link; when a
 // directory on its path is one Skip names; and when one below the
 // repository starts with ".". A nil skip is DefaultSkip. It reads at most
@@ -29,11 +31,12 @@ func Above(ctx context.Context, fsys fs.FS, name, eco string, skip []string) (di
 	}
 	parts := strings.Split(name, "/")
 	var (
-		repo   string // the deepest directory with a .git so far
-		inRepo bool   // one was met
-		hidden bool   // a directory below repo starts with "."
-		goWork bool   // repo holds a go.work
-		found  map[string][]string
+		repo     string // the deepest directory with a .git so far
+		inRepo   bool   // one was met
+		hidden   bool   // a directory below repo starts with "."
+		rootWork bool   // the root holds a go.work
+		repoWork bool   // repo holds one
+		found    map[string][]string
 	)
 	left := maxAboveEntries
 	for i, next := range parts {
@@ -53,12 +56,15 @@ func Above(ctx context.Context, fsys fs.FS, name, eco string, skip []string) (di
 		for _, e := range entries {
 			has[e.Name()] = e.Type()
 		}
+		m, ok := has["go.work"]
+		work := ok && m.IsRegular()
+		if at == "" {
+			rootWork = work
+		}
 		if mode, ok := has[".git"]; ok {
 			// A .git that is a link names no repository, and hides the one above.
 			inRepo = mode.IsDir() || mode.IsRegular()
-			repo, hidden, found = at, false, map[string][]string{}
-			m, ok := has["go.work"]
-			goWork = ok && m.IsRegular()
+			repo, hidden, found, repoWork = at, false, map[string][]string{}, work
 		}
 		if inRepo {
 			mark(found, []string{eco}, at, entries)
@@ -80,14 +86,24 @@ func Above(ctx context.Context, fsys fs.FS, name, eco string, skip []string) (di
 		return "", false, nil
 	}
 	dir = dirs[len(dirs)-1] // Go's nearest; the others have the top-most alone
-	if eco != "go" || !goWork {
-		return dir, true, nil
+	// The root's go.work, which Discover reads, comes before the repository's.
+	switch {
+	case eco == "go" && rootWork && used(fsys, "", dir):
+		return "", true, nil
+	case eco == "go" && repoWork && used(fsys, repo, dir):
+		return repo, true, nil
 	}
-	sub, err := fs.Sub(fsys, path.Join(".", repo))
+	return dir, true, nil
+}
+
+// used says whether the go.work in top, a directory above dir, gives the
+// module in dir to top.
+func used(fsys fs.FS, top, dir string) bool {
+	sub, err := fs.Sub(fsys, path.Join(".", top))
 	if err != nil {
-		return "", false, err
+		return false
 	}
-	rel := strings.TrimPrefix(strings.TrimPrefix(dir, repo), "/")
-	used, _ := ApplyGoWork(sub, []string{rel}) // rel, or "" when it is listed
-	return path.Join(repo, used[0]), true, nil
+	rel := strings.TrimPrefix(strings.TrimPrefix(dir, top), "/")
+	left, _ := ApplyGoWork(sub, []string{rel}) // rel, or "" when it is named
+	return left[0] == ""
 }
