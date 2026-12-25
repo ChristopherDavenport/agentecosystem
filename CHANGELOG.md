@@ -21,7 +21,10 @@ versions may break the API.
   project or one for each workspace member, over npm or pnpm. The person's
   test files, snapshots and runner configs are laid back, and configs the tree
   does not have are removed. `Expect` lists the test files and the tests
-  whose titles can be read. `docs/node-checks.md` has the rules.
+  whose titles can be read. The plan's build step runs the `build` script of
+  each workspace member the tests need built, or the project's `pretest`; in
+  place that writes to the person's own `dist`. `docs/node-checks.md` has the
+  rules.
 - `checks`: `Default.Setup`, the commands a made place runs before the plan
   (the install from the lockfile; never run it in the person's directory),
   `Default.Unproven`, why a pass is not definitive, `Report.Skipped`, the
