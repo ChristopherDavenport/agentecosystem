@@ -183,18 +183,12 @@ func TestTypeScriptLoadsAgainOnlyWhenItMust(t *testing.T) {
 	}
 }
 
-// No more projects are loaded than the bound, those above the asked file
-// and those that depend on it first; the answer says how many were not
-// searched.
+// No more projects are loaded than the bound, the nearest to the asked file
+// first; the answer says how many were not searched.
 func TestTypeScriptLoadsNoMoreThanTheBound(t *testing.T) {
 	needTypeScript(t)
 	const others = 34
-	files := map[string]string{
-		"lib/lib.ts": tsLib, "lib/tsconfig.json": "{}", "lib/package.json": `{"name":"lib"}`,
-		// Both would be loaded last by their names.
-		"zz-ref/use.ts": tsUse, "zz-ref/tsconfig.json": `{"references":[{"path":"../lib"}]}`,
-		"zz-dep/use.ts": tsUse, "zz-dep/tsconfig.json": "{}", "zz-dep/package.json": `{"name":"dep","dependencies":{"lib":"workspace:*"}}`,
-	}
+	files := map[string]string{"lib/lib.ts": tsLib, "lib/tsconfig.json": "{}"}
 	for i := range others {
 		dir := fmt.Sprintf("p%02d/", i)
 		files[dir+"use.ts"], files[dir+"tsconfig.json"] = tsUse, "{}"
@@ -206,12 +200,12 @@ func TestTypeScriptLoadsNoMoreThanTheBound(t *testing.T) {
 
 	res := refsOf(ctx, t, m)
 	got := placeLines(res.Locations)
-	want := fmt.Sprintf("%d of %d projects were not searched (at most %d are loaded, those nearest lib/lib.ts first)", others+3-maxTSProjects, others+3, maxTSProjects)
+	want := fmt.Sprintf("%d of %d projects were not searched (loading ends at %d,", others+1-maxTSProjects, others+1, maxTSProjects)
 	if !res.Truncated || !strings.Contains(res.Message, want) {
 		t.Errorf("references = %+v, want %q", res.Meta, want)
 	}
 	// The declaration, and two lines in each project loaded but lib's.
-	if len(got) != 1+2*(maxTSProjects-1) || !slices.Contains(got, "zz-ref/use.ts:2") || !slices.Contains(got, "zz-dep/use.ts:2") {
+	if len(got) != 1+2*(maxTSProjects-1) || !slices.Contains(got, "p00/use.ts:2") || slices.Contains(got, "p33/use.ts:2") {
 		t.Errorf("references = %d: %v", len(got), got)
 	}
 	// What is held is kept: a query from elsewhere opens only what it
@@ -249,7 +243,7 @@ func TestTypeScriptLoadsWithinTheTime(t *testing.T) {
 		return time.After(d)
 	}})
 	res := refsOf(ctx, t, m)
-	if !res.Truncated || !strings.Contains(res.Message, "loading them took half the query's time") {
+	if !res.Truncated || !strings.Contains(res.Message, "2 of 3 projects were not searched") {
 		t.Errorf("references = %v (%+v)", placeLines(res.Locations), res.Meta)
 	}
 }
@@ -292,8 +286,9 @@ func TestTypeScriptHoldsFewDocumentsOpen(t *testing.T) {
 
 const tsPaths = `"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler","noEmit":true,"paths":{"@/*":["./src/*"]}}`
 
-// A config that a tsconfig.json references, or that lies beside it under
-// another name, is searched, with its path aliases.
+// A config of another name that a tsconfig.json references is loaded, by
+// opening a file of it. One that nothing references is not: its files are
+// searched with the loose ones, and the answer says what that may miss.
 func TestTypeScriptSearchesConfigsOfOtherNames(t *testing.T) {
 	needTypeScript(t)
 	const test = "import { greet } from \"@/lib\";\ngreet(\"t\");\n"
@@ -302,10 +297,12 @@ func TestTypeScriptSearchesConfigsOfOtherNames(t *testing.T) {
 		"src/lib.ts":   "export const greet = (n: string): string => n;\n",
 		"src/use.ts":   "import { greet } from \"./lib\";\nexport const a = greet(\"a\");\n",
 	}
+	src := []string{"src/lib.ts:1", "src/use.ts:1", "src/use.ts:2"}
 	for _, tt := range []struct {
-		name    string
-		files   map[string]string
-		message string // what the diagnostics of the test file say
+		name  string
+		files map[string]string
+		want  []string
+		said  string // by the search and by the diagnostics of the test file
 	}{
 		{
 			// Vite's layout.
@@ -316,16 +313,17 @@ func TestTypeScriptSearchesConfigsOfOtherNames(t *testing.T) {
 				"tsconfig.test.json": `{` + tsPaths + `,"include":["test"]}`,
 				"test/lib.test.ts":   test,
 			},
+			want: append(slices.Clone(src), "test/lib.test.ts:1", "test/lib.test.ts:2"),
 		},
 		{
 			name: "beside",
 			files: map[string]string{
 				"tsconfig.json":      `{"compilerOptions":{"module":"esnext","moduleResolution":"bundler"},"include":["src"]}`,
-				"tsconfig.base.json": `{` + tsPaths + `}`,
-				"tsconfig.test.json": `{"extends":"./tsconfig.base","include":["test/**/*.test.ts"]}`,
+				"tsconfig.test.json": `{` + tsPaths + `,"include":["test"]}`,
 				"test/lib.test.ts":   test,
 			},
-			message: "test/lib.test.ts is in no project TypeScript loads for it",
+			want: src,
+			said: "without the path aliases of tsconfig.test.json",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -335,24 +333,23 @@ func TestTypeScriptSearchesConfigsOfOtherNames(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
 			defer cancel()
 			m := tsManager(ctx, t, ws)
-			want := []string{"src/lib.ts:1", "src/use.ts:1", "src/use.ts:2", "test/lib.test.ts:1", "test/lib.test.ts:2"}
 			at := Position{File: "src/lib.ts", Line: 1, Symbol: "greet"}
 			refs, err := m.References(ctx, at, true)
-			if err != nil || !refs.Answered || !slices.Equal(placeLines(refs.Locations), want) || refs.Truncated || refs.Message != "" {
+			if err != nil || !refs.Answered || !slices.Equal(placeLines(refs.Locations), tt.want) || refs.Truncated || (tt.said == "") != (refs.Message == "") || !strings.Contains(refs.Message, tt.said) {
 				t.Errorf("references = %v (%+v), %v", placeLines(refs.Locations), refs.Meta, err)
 			}
 			ren, err := m.Rename(ctx, at, "hello")
-			if err != nil || !ren.Answered || !slices.Equal(editedLines(ren.Files), want) || ren.Truncated {
+			if err != nil || !ren.Answered || !slices.Equal(editedLines(ren.Files), tt.want) || ren.Truncated {
 				t.Errorf("rename = %v (%+v), %v", editedLines(ren.Files), ren.Meta, err)
 			}
 			diags, err := m.Diagnostics(ctx, "test/lib.test.ts")
 			switch {
 			case err != nil || !diags.Answered || !diags.Settled:
 				t.Errorf("diagnostics = %+v, %v", diags, err)
-			case tt.message == "" && (diags.Message != "" || len(diags.Diagnostics) != 0):
+			case tt.said == "" && (diags.Message != "" || len(diags.Diagnostics) != 0):
 				t.Errorf("diagnostics = %+v", diags)
-			case tt.message != "" && strings.Count(diags.Message, tt.message) != 1:
-				t.Errorf("diagnostics = %q, want %q once", diags.Message, tt.message)
+			case tt.said != "" && strings.Count(diags.Message, tt.said) != 1:
+				t.Errorf("diagnostics = %q, want %q once", diags.Message, tt.said)
 			}
 		})
 	}
@@ -371,8 +368,9 @@ func TestTypeScriptSaysWhenAliasesAreNotFollowed(t *testing.T) {
 	defer cancel()
 	m := tsManager(ctx, t, ws)
 	refs, err := m.References(ctx, Position{File: "src/lib.ts", Line: 1, Symbol: "greet"}, true)
-	const want = "1 files are in no project, so the path aliases of tsconfig.json are not followed in them"
-	if err != nil || !refs.Answered || !refs.Truncated || !strings.Contains(refs.Message, want) {
+	const want = "1 files are in no project and are searched without the path aliases of tsconfig.json"
+	// It is searched, so nothing was cut.
+	if err != nil || !refs.Answered || refs.Truncated || !strings.Contains(refs.Message, want) {
 		t.Errorf("references = %v (%+v), %v", placeLines(refs.Locations), refs.Meta, err)
 	}
 }

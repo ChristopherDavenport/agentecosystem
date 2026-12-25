@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -14,10 +15,9 @@ import (
 
 type tsPackage struct {
 	Name            string            `json:"name"`
-	Main            string            `json:"main"`
-	Module          string            `json:"module"`
-	Types           string            `json:"types"`
-	Typings         string            `json:"typings"`
+	Main            json.RawMessage   `json:"main"`
+	Types           json.RawMessage   `json:"types"`
+	Typings         json.RawMessage   `json:"typings"`
 	Exports         json.RawMessage   `json:"exports"`
 	Dependencies    map[string]string `json:"dependencies"`
 	DevDependencies map[string]string `json:"devDependencies"`
@@ -115,104 +115,41 @@ func (s *server) tsUnaliased(info tsProjectInfo, file string) string {
 				continue
 			}
 			read++
-			if c := s.readConfig(path.Join(dir, e.Name())); len(c.paths) > 0 || c.baseURL != nil {
-				return fmt.Sprintf("%s is in no project TypeScript loads for it, so outside a search it is read without the path aliases of %s: imports through them are not resolved, and are reported as not found", file, c.rel)
+			if s.readConfig(path.Join(dir, e.Name())).aliases {
+				return fmt.Sprintf("%s is in no project TypeScript loads for it, so outside a search it is read without the path aliases of %s: imports through them are not resolved, and are reported as not found", file, path.Join(dir, e.Name()))
 			}
 		}
 	}
 	return ""
 }
 
-// builtPath says whether a package's entry point is build output, which
-// TypeScript does not trace back to the source it was made from.
-func builtPath(p string) bool {
-	p = strings.TrimPrefix(p, "./")
-	first, _, _ := strings.Cut(p, "/")
-	if first == "dist" || first == "build" || first == "out" {
-		return true
-	}
-	return strings.HasSuffix(p, ".d.ts") || strings.HasSuffix(p, ".d.mts") || strings.HasSuffix(p, ".d.cts")
-}
-
-// exportPaths lists the paths an exports field names.
-func exportPaths(raw json.RawMessage, into *[]string) {
-	var v any
-	if json.Unmarshal(raw, &v) != nil {
-		return
-	}
-	var walk func(v any, depth int)
-	walk = func(v any, depth int) {
-		if depth > 8 {
-			return
-		}
-		switch v := v.(type) {
-		case string:
-			*into = append(*into, v)
-		case []any:
-			for _, x := range v {
-				walk(x, depth+1)
-			}
-		case map[string]any:
-			for _, x := range v {
-				walk(x, depth+1)
-			}
-		}
-	}
-	walk(v, 0)
-}
-
-// builtEntry is the entry point through which a package is imported when
-// that is build output, and empty when some entry is a source.
-func (p tsPackage) builtEntry() string {
-	entries := []string{p.Types, p.Typings, p.Main, p.Module}
-	exportPaths(p.Exports, &entries)
-	built := ""
-	for _, e := range entries {
-		switch ext := path.Ext(e); {
-		case e == "":
-		case builtPath(e):
-			if built == "" {
-				built = e
-			}
-		case ext == ".ts" || ext == ".tsx" || ext == ".mts" || ext == ".cts":
-			return ""
-		}
-	}
-	return built
-}
+// tsBuilt matches an entry point of a package that is build output.
+var tsBuilt = regexp.MustCompile(`"(\./)?(dist|build|out)/|\.d\.[mc]?ts"`)
 
 // tsBuiltCaution says, for a search from a file of a package that others in
-// the project import through its build output, that their uses are not
-// found. l is what the search listed.
+// the project import through its build output, that TypeScript does not
+// trace those uses back to it.
 func (q *asked) tsBuiltCaution(l tsListing, file string) {
 	s := q.s
 	if q.sess.ts == nil {
 		return
 	}
-	var own tsPackage
-	ownFile := ""
 	for _, dir := range s.tsAbove(file) {
-		if rel := path.Join(dir, "package.json"); slices.Contains(l.packages, rel) {
-			if p := s.tsPackage(q.sess.ts, rel); p.Name != "" {
-				own, ownFile = p, rel
-				break
-			}
+		ownFile := path.Join(dir, "package.json")
+		own, ok := s.readPackage(ownFile)
+		if !ok || own.Name == "" {
+			continue
 		}
-	}
-	entry := own.builtEntry()
-	if entry == "" {
+		if !tsBuilt.Match(slices.Concat(own.Types, own.Typings, own.Main, own.Exports)) {
+			return
+		}
+		if slices.ContainsFunc(l.packages[:min(len(l.packages), maxTSConfigs)], func(rel string) bool {
+			p, ok := s.readPackage(rel)
+			return ok && rel != ownFile && (p.Dependencies[own.Name] != "" || p.DevDependencies[own.Name] != "")
+		}) {
+			q.meta.Message = beside(q.meta.Message, fmt.Sprintf("other packages import %s through its built files, which TypeScript does not trace back to this source, so uses in them may be missing", gist(own.Name)))
+		}
 		return
-	}
-	others := l.packages[:min(len(l.packages), maxTSConfigs)]
-	if slices.ContainsFunc(others, func(rel string) bool {
-		if rel == ownFile {
-			return false
-		}
-		p := s.tsPackage(q.sess.ts, rel)
-		return p.Dependencies[own.Name] != "" || p.DevDependencies[own.Name] != ""
-	}) {
-		q.meta.Message = beside(q.meta.Message, fmt.Sprintf("other packages import %s through its built files (%s), which TypeScript does not trace back to this source, so uses in them may be missing", gist(own.Name), gist(entry)))
-		q.meta.Truncated = true
 	}
 }
 

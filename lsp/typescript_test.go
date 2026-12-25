@@ -383,7 +383,7 @@ func TestTypeScriptSaysWhatItCannotSee(t *testing.T) {
 	}
 
 	refs, err := m.References(ctx, Position{File: "lib/src/index.ts", Line: 1, Symbol: "v"}, true)
-	if err != nil || !refs.Answered || !strings.Contains(refs.Message, "other packages import lib through its built files (dist/index.d.ts)") {
+	if err != nil || !refs.Answered || !strings.Contains(refs.Message, "other packages import lib through its built files") {
 		t.Errorf("references = %+v, %v", refs, err)
 	}
 	if strings.Contains(refs.Message, "node_modules") {

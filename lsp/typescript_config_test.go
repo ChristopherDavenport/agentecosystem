@@ -1,7 +1,7 @@
 package lsp
 
 import (
-	"strings"
+	"slices"
 	"testing"
 )
 
@@ -22,48 +22,55 @@ func TestStripJSON(t *testing.T) {
 	}
 }
 
-func TestTSConfigHolds(t *testing.T) {
+func TestTSNearest(t *testing.T) {
+	names := []string{"z/tsconfig.json", "a/b/c/tsconfig.json", "a/tsconfig.json", "tsconfig.json", "a/b/tsconfig.json", "a/x/tsconfig.json"}
 	for _, tt := range []struct {
-		name   string
-		config tsConfigFile
-		file   string
-		want   bool
+		file string
+		want []string
 	}{
-		{"every file below it", tsConfigFile{rel: "a/tsconfig.x.json"}, "a/b/c.ts", true},
-		{"none above it", tsConfigFile{rel: "a/tsconfig.x.json"}, "c.ts", false},
-		{"a directory", tsConfigFile{given: true, include: []string{"test"}}, "test/a/b.ts", true},
-		{"a pattern", tsConfigFile{given: true, include: []string{"src/**/*.test.ts"}}, "src/a.ts", false},
-		{"excluded", tsConfigFile{given: true, include: []string{"src"}, exclude: []string{"src/**/*.test.ts"}}, "src/a.test.ts", false},
-		{"named though excluded", tsConfigFile{given: true, files: []string{"src/a.ts"}, exclude: []string{"src"}}, "src/a.ts", true},
-		{"a bracket is a name's", tsConfigFile{given: true, include: []string{"app/[id]/*"}}, "app/[id]/page.tsx", true},
-		{"names none", tsConfigFile{given: true, empty: true}, "a.ts", false},
+		{"a/b/f.ts", []string{"a/b/tsconfig.json", "a/b/c/tsconfig.json", "a/tsconfig.json", "a/x/tsconfig.json", "tsconfig.json", "z/tsconfig.json"}},
+		{"", []string{"tsconfig.json", "a/tsconfig.json", "z/tsconfig.json", "a/b/tsconfig.json", "a/x/tsconfig.json", "a/b/c/tsconfig.json"}},
 	} {
-		if got := tt.config.holds(tt.file); got != tt.want {
-			t.Errorf("%s: holds(%q) = %v", tt.name, tt.file, got)
+		got := slices.SortedFunc(slices.Values(names), tsNearest(tt.file))
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("nearest %q = %v, want %v", tt.file, got, tt.want)
 		}
 	}
 }
 
-// The names a config lists are project text: no more are matched than the
-// bounds allow.
-func TestTSConfigBoundsItsPatterns(t *testing.T) {
-	many := strings.Repeat(`"a",`, maxTSPatterns+1)
-	deep := strings.Repeat("**/a/", maxTSStars+1) + "b"
-	ws := newEnv(t, map[string]string{
-		"many.json": `{"include":[` + many + `]}`,
-		"deep.json": `{"include":["` + deep + `","src"]}`,
-	}, false)
-	m := newManager(t, ws, Options{}, goPair)
-	for file, want := range map[string]struct {
-		kept    int
-		problem string
+func TestTSListingNames(t *testing.T) {
+	for _, tt := range []struct {
+		rel           string
+		git           bool
+		foreign, skip bool
 	}{
-		"many.json": {maxTSPatterns, "names in a list"},
-		"deep.json": {1, "a pattern with more than"},
+		{"src/a.ts", true, false, false},
+		{"node_modules/x/a.ts", true, true, true},
+		{".storybook/a.ts", true, true, true},
+		{"dist/a.ts", true, false, true},
+		{"build/a.ts", true, false, false},
+		{"build/a.ts", false, false, true},
+		{"build.ts", false, false, false},
 	} {
-		c := m.servers[0].readConfig(file)
-		if len(c.include) != want.kept || !strings.Contains(c.problem, want.problem) {
-			t.Errorf("%s: %d patterns, %q", file, len(c.include), c.problem)
+		if tsForeign(tt.rel) != tt.foreign || tsSkipped(tt.rel, tt.git) != tt.skip {
+			t.Errorf("%s (git %v): foreign %v, skipped %v", tt.rel, tt.git, tsForeign(tt.rel), tsSkipped(tt.rel, tt.git))
+		}
+	}
+	have := map[string]bool{"a.ts": true, "a.js": true, "b.mts": true, "c.d.ts": true, "d.js": true}
+	for rel, want := range map[string]bool{"a.js": true, "a.d.ts": true, "a.ts": false, "b.mjs": true, "c.d.ts": false, "d.js": false} {
+		if tsCompiled(rel, have) != want {
+			t.Errorf("compiled %s = %v", rel, !want)
+		}
+	}
+}
+
+func TestTSBuiltEntry(t *testing.T) {
+	for entry, want := range map[string]bool{
+		`"dist/index.js"`: true, `"./build/i.js"`: true, `"index.d.ts"`: true, `{"types":"./out/i.d.mts"}`: true,
+		`"src/index.ts"`: false, `"./index.js"`: false, `"src/distance.ts"`: false,
+	} {
+		if tsBuilt.MatchString(entry) != want {
+			t.Errorf("built %s = %v", entry, !want)
 		}
 	}
 }

@@ -82,11 +82,10 @@ type Pair struct {
 	// file, since the published ones are not final; before references, a
 	// rename or a search of the workspace's symbols the TypeScript projects
 	// under Dir are loaded, up to a bound, those nearest the asked file
-	// first: each tsconfig.json and jsconfig.json, the configs they
-	// reference and the ones beside them, with the files none lists; after
-	// files change TypeScript reads them again; and an answer says in
-	// Message when it may be short, as when projects were left out or
-	// dependencies are not installed. Few documents are held open, and one
+	// first; before every query the files are compared with what they were
+	// and tsserver is told of what differs; an answer says in Message when
+	// it may be short; and Rename gives no edit that does not replace the
+	// old name as the file holds it. Few documents are held open, and one
 	// query at a time is asked of such a server.
 	TSServer bool `json:"tsserver,omitempty"`
 	// InitializationOptions, when not empty, is sent as initialize's

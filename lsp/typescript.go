@@ -39,11 +39,10 @@ type tsState struct {
 	seen map[string]tsStamp // files told of or answered about, guarded by mu
 
 	// Guarded by the server's turn.
-	held     []string                 // the configs whose projects are held loaded
-	info     map[string]tsProject     // what they list; cleared when a source changes
-	configs  map[string]*tsConfigFile // what was read; cleared at a reload
-	packages map[string]tsPackage     // the same
-	stamps   map[string]tsStamp       // what a place without git last held
+	held    []string                 // the configs whose projects are held loaded
+	info    map[string]tsProject     // what they list; cleared when a file changes
+	configs map[string]*tsConfigFile // what was read; cleared at a reload
+	stamps  map[string]tsStamp       // the files at the last query
 }
 
 // hears records what the server says of its TypeScript, and reports
