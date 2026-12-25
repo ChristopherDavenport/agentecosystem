@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -254,5 +256,105 @@ func TestShippedNpmCacheReplacesItsIndex(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no npm cache")
+	}
+}
+
+// TestShippedMembersValidate holds each shipped language's made member to
+// workspace.Place's rules, with the caches the maker resolves and without.
+func TestShippedMembersValidate(t *testing.T) {
+	for name, e := range shipped(t) {
+		t.Run(name, func(t *testing.T) {
+			placed := map[string]string{}
+			for _, c := range e.Caches() {
+				placed[c.Name] = "/place/" + c.Name
+			}
+			for label, resolved := range map[string]map[string]string{"resolved": placed, "unresolved": nil} {
+				p := workspace.Place{Ecosystems: []workspace.Ecosystem{ecosystem.Member(e, resolved)}}
+				if err := p.Validate(); err != nil {
+					t.Errorf("%s: Validate: %v", label, err)
+				}
+			}
+		})
+	}
+}
+
+// TestShippedCargoMember holds the cargo member to what the entry states and the
+// maker resolves: its two caches in the place under the CARGO_HOME the maker
+// gives, both overlays, the variables it sets, its offline flag and its
+// after-fetch step, and no warm flag, which is observed. Without the resolved
+// places it states no cache, since its home is the maker's.
+func TestShippedCargoMember(t *testing.T) {
+	e := shipped(t)["cargo"]
+	resolved := map[string]string{"registry": "/home/dax/.cargo/registry", "git": "/home/dax/.cargo/git"}
+	got := ecosystem.Member(e, resolved)
+	want := workspace.Ecosystem{
+		Name:       "cargo",
+		Source:     workspace.SourceMade,
+		Env:        []string{"CARGO_HOME", "CARGO_NET_OFFLINE"},
+		Offline:    true,
+		AfterFetch: "cargo fetch --offline",
+		Caches: []workspace.Cache{
+			{Path: "/home/dax/.cargo/registry", Access: workspace.AccessOverlay},
+			{Path: "/home/dax/.cargo/git", Access: workspace.AccessOverlay},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Member(cargo) =\n %+v\nwant\n %+v", got, want)
+	}
+	if bare := ecosystem.Member(e, nil); len(bare.Caches) != 0 {
+		t.Errorf("Member(cargo, nil) states caches %+v; its home is the maker's", bare.Caches)
+	}
+}
+
+// replaceMatch reports whether a cache's replace pattern names the slash path
+// rel, as agentworkspace's checkout matches it, which does not export its
+// matcher: ** matches zero or more elements, any other element matches one by
+// path.Match.
+func replaceMatch(pattern, rel []string) bool {
+	if len(pattern) == 0 {
+		return len(rel) == 0
+	}
+	if pattern[0] == "**" {
+		for i := 0; i <= len(rel); i++ {
+			if replaceMatch(pattern[1:], rel[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(rel) == 0 {
+		return false
+	}
+	ok, err := path.Match(pattern[0], rel[0])
+	return err == nil && ok && replaceMatch(pattern[1:], rel[1:])
+}
+
+// TestShippedPnpmMetadataIsReplaced holds the pnpm metadata cache's replace
+// patterns to the names pnpm gives: its metadata files, which change when a
+// package gets a new version, are taken from the fetch, and everything else it
+// keeps in its cache directory is left as the place has it.
+func TestShippedPnpmMetadataIsReplaced(t *testing.T) {
+	patterns := pnpmCache(t, "metadata").Replace
+	for rel, want := range map[string]bool{
+		"metadata/registry.npmjs.org/vitest.json":                  true, // pnpm 8 and 9
+		"metadata-v1.2/registry.npmjs.org/vitest.json":             true,
+		"metadata-v1.3/registry.npmjs.org/vitest.json":             true, // pnpm 9 and 10
+		"metadata-v1.3/registry.npmjs.org/@vitest/expect.json":     true,
+		"metadata-full-v1.3/registry.npmjs.org/vitest.json":        true,
+		"metadata-ff-v1.3/registry.npmjs.org/vitest.json":          true,
+		"v11/metadata/https%3A+registry.npmjs.org/vitest.jsonl":    true,
+		"v12/metadata/https%3A+registry.npmjs.org/vitest.jsonl":    true, // pnpm 11 and 12
+		"v12/metadata-full/registry.npmjs.org/vitest.jsonl":        true,
+		"v12/metadata-full-filtered/registry.npmjs.org/a.jsonl":    true,
+		"lockfile-verified.jsonl":                                  false,
+		"dlx/0123abcd/pkg/node_modules/metadata-v1.3/package.json": false,
+		"v12/other/a.json": false,
+	} {
+		got := slices.ContainsFunc(patterns, func(p string) bool {
+			return replaceMatch(strings.Split(p, "/"), strings.Split(rel, "/"))
+		})
+		if got != want {
+			t.Errorf("%q: replaced %v, want %v (patterns %v)", rel, got, want, patterns)
+		}
 	}
 }
