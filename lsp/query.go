@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -10,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
 
 // A Position names a place in a file: a line and either a column or a
@@ -639,15 +642,11 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			return err
 		}
 		file := path.Clean(p.File)
-		old := ""
-		if text, err := q.s.readFile(file); err == nil {
-			if lines := splitLines(string(text)); pos.Line < len(lines) {
-				old = wordAt(lines[pos.Line], pos.Character)
+		var name tsRenaming
+		if q.sess.ts != nil {
+			if name, err = q.tsRenames(ctx, file, pos, newName); err != nil {
+				return err
 			}
-		}
-		if q.sess.ts != nil && tsIsName(old) && !tsIsName(newName) {
-			gave, _ := clipBytes(newName, 80)
-			return &notAnswered{state: StateReady, msg: fmt.Sprintf("%q is not a name TypeScript can give: it is a reserved word or no identifier", gave)}
 		}
 		done, l, err := q.wholeProject(ctx, file)
 		defer done()
@@ -662,6 +661,12 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			"position":     pos,
 			"newName":      newName,
 		}, &edit); err != nil {
+			// What rust-analyzer says of a module's name, which is its
+			// file's: no client here is told how to move one.
+			var je *jsonrpc.Error
+			if errors.As(err, &je) && strings.Contains(je.Message, "does not support rename capability") {
+				return &notAnswered{state: StateReady, msg: "this rename needs a file moved, which is not done here"}
+			}
 			return err
 		}
 		if edit == nil {
@@ -758,12 +763,19 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			var lines []string
 			if !e.outside {
 				lines = f.get(e.name)
-				if line, ok := q.tsFits(lines, e.raw, old); !ok {
-					return &notAnswered{state: StateReady, msg: fmt.Sprintf("line %d of %s does not hold %q where an edit would replace it, so none of the edits is given: the file changed, or the server is behind; ask again", line, e.name, old)}
+			}
+			if q.sess.ts != nil {
+				// Read now: the server may have answered from older text.
+				if err := q.tsFits(e.name, e.outside, lines, e.raw, name); err != nil {
+					return err
 				}
 			}
 			fe := FileEdits{File: e.name, Outside: e.outside}
 			for _, te := range e.raw {
+				// A private name keeps its "#", given with it or not.
+				if name.private() && !strings.HasPrefix(te.NewText, "#") {
+					te.NewText = "#" + te.NewText
+				}
 				text, cut := clipBytes(te.NewText, opts.MaxEditBytes)
 				if cut {
 					q.meta.Truncated = true

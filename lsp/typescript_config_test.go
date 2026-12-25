@@ -131,28 +131,31 @@ func TestReadConfig(t *testing.T) {
 	}
 }
 
-// An edit that does not replace the old name, as one computed from older
-// text does not, refuses a TypeScript rename and no other.
+// An edit that does not replace what tsserver said it renames, as one
+// computed from older text does not, refuses the rename.
 func TestTSFits(t *testing.T) {
-	lines := []string{"const greet = 1;", "", "this.#greet"}
-	ts := &asked{sess: session{ts: &tsState{}}}
+	lines := []string{"const greet = 1;", "", "this.#greet", "h[\"greet\"]"}
+	m := newManager(t, newEnv(t, nil, false), Options{}, goPair)
+	q := &asked{s: m.servers[0]}
+	name := tsRenaming{old: "greet"}
 	for _, tt := range []struct {
 		name string
 		edit rawTextEdit
-		line int
-		ok   bool
+		as   tsRenaming
+		said string
 	}{
-		{"the name", textEdit(0, 6, 11, "x"), 0, true},
-		{"a private name", textEdit(2, 5, 11, "x"), 0, true},
-		{"beside it", textEdit(0, 0, 5, "x"), 1, false},
-		{"past a line that became shorter", textEdit(1, 6, 11, "x"), 2, false},
-		{"nothing", textEdit(0, 6, 6, "x"), 1, false},
+		{"the name", textEdit(0, 6, 11, "x"), name, ""},
+		{"within quotes", textEdit(3, 3, 8, "x"), name, ""},
+		{"a private name", textEdit(2, 5, 11, "x"), tsRenaming{old: "#greet"}, ""},
+		{"beside it", textEdit(0, 0, 5, "x"), name, "line 1"},
+		{"without its mark", textEdit(2, 6, 11, "x"), tsRenaming{old: "#greet"}, "line 3"},
+		{"past a line that became shorter", textEdit(1, 6, 11, "x"), name, "line 2"},
+		{"a free name within quotes", textEdit(3, 3, 8, "x-y"), tsRenaming{old: "greet", quoted: true, free: true}, ""},
+		{"a free name without them", textEdit(0, 6, 11, "x-y"), tsRenaming{old: "greet", quoted: true, free: true}, "without quotes"},
 	} {
-		if line, ok := ts.tsFits(lines, []rawTextEdit{tt.edit}, "greet"); line != tt.line || ok != tt.ok {
-			t.Errorf("%s: %d, %v", tt.name, line, ok)
-		}
-		if _, ok := (&asked{}).tsFits(lines, []rawTextEdit{tt.edit}, "greet"); !ok {
-			t.Errorf("%s: refused for a server that is not tsserver", tt.name)
+		err := q.tsFits("a.ts", false, lines, []rawTextEdit{tt.edit}, tt.as)
+		if (err == nil) != (tt.said == "") || err != nil && !strings.Contains(err.Error(), tt.said) {
+			t.Errorf("%s: %v", tt.name, err)
 		}
 	}
 }

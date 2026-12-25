@@ -184,3 +184,70 @@ func TestTypeScriptRenameGivesEachEditOnceAndRefusesNoName(t *testing.T) {
 		}
 	}
 }
+
+// What tsserver says it renames is what is checked: a private name, asked at
+// its letters or its "#", keeps the "#"; a string and a quoted property may
+// take a name that is no identifier, where every use is within quotes.
+func TestTypeScriptRenamesWhatTsserverSays(t *testing.T) {
+	needTypeScript(t)
+	ws, _ := tsPlace(t, map[string]string{
+		"tsconfig.json": `{"compilerOptions":{"strict":true,"module":"esnext","moduleResolution":"bundler"}}`,
+		"p.ts":          "export class C {\n  #secret = 1;\n  get() { return this.#secret; }\n  seen = 1;\n}\n",
+		"s.ts":          "export type Mode = \"dark-mode\" | \"other\";\nexport const m: Mode = \"dark-mode\";\n",
+		"q.ts":          "export const h = { \"content-type\": \"x\", \"name\": 1 };\nexport const v = h[\"content-type\"] + h.name;\n",
+		"my-util.ts":    "export const u = 1;\n",
+		"i.ts":          "import { u } from \"./my-util\";\nexport const w = u;\n",
+	}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	defer cancel()
+	m := tsManager(ctx, t, ws)
+	for _, tt := range []struct {
+		name  string
+		at    Position
+		to    string
+		edits []string // "file:line:column text", or
+		said  string   // why none is given
+	}{
+		{name: "a private name at its letters", at: Position{File: "p.ts", Line: 2, Symbol: "secret"}, to: "token", edits: []string{"p.ts:2:3 #token", "p.ts:3:23 #token"}},
+		{name: "given with its mark", at: Position{File: "p.ts", Line: 3, Symbol: "secret"}, to: "#token", edits: []string{"p.ts:2:3 #token", "p.ts:3:23 #token"}},
+		{name: "a mark for a name that has none", at: Position{File: "p.ts", Line: 4, Symbol: "seen"}, to: "#seen", said: "is a private name"},
+		{name: "a string", at: Position{File: "s.ts", Line: 2, Symbol: "mode"}, to: "light-mode", edits: []string{"s.ts:1:21 light-mode", "s.ts:2:25 light-mode"}},
+		{name: "a quoted property", at: Position{File: "q.ts", Line: 2, Symbol: "type"}, to: "media-type", edits: []string{"q.ts:1:21 media-type", "q.ts:2:21 media-type"}},
+		{name: "one that is used unquoted", at: Position{File: "q.ts", Line: 1, Symbol: "name"}, to: "full-name", said: "without quotes"},
+		{name: "by an identifier", at: Position{File: "q.ts", Line: 1, Symbol: "name"}, to: "title", edits: []string{"q.ts:1:42 title", "q.ts:2:40 title"}},
+		{name: "a module", at: Position{File: "i.ts", Line: 1, Symbol: "util"}, to: "new-util", said: "needs its file, my-util.ts, moved"},
+	} {
+		ren, err := m.Rename(ctx, tt.at, tt.to)
+		var got []string
+		for _, f := range ren.Files {
+			for _, e := range f.Edits {
+				got = append(got, f.File+":"+strconv.Itoa(e.Line)+":"+strconv.Itoa(e.Column)+" "+e.NewText)
+			}
+		}
+		if err != nil || ren.Answered != (tt.said == "") || !slices.Equal(got, tt.edits) || !strings.Contains(ren.Message, tt.said) {
+			t.Errorf("%s: %v (%+v), %v", tt.name, got, ren.Meta, err)
+		}
+	}
+}
+
+// An edit in a file too large to be read here cannot be checked: the refusal
+// says so, and does not ask for the question again.
+func TestTypeScriptRenameSaysWhyAFileCannotBeChecked(t *testing.T) {
+	needTypeScript(t)
+	ws, _ := tsPlace(t, map[string]string{
+		"tsconfig.json": "{}",
+		"lib.ts":        "export const greet = 1;\n",
+		"big.ts":        "import { greet } from \"./lib\";\ngreet;\n//" + strings.Repeat("x", 2000) + "\n",
+	}, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+	defer cancel()
+	m, err := NewManager(ws, []Pair{Shipped()["typescript"]}, Options{Allow: AllowAll, MaxFileBytes: 1000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	ren, err := m.Rename(ctx, Position{File: "lib.ts", Line: 1, Symbol: "greet"}, "hello")
+	if err != nil || ren.Answered || len(ren.Files) != 0 || !strings.Contains(ren.Message, "big.ts cannot be checked") || strings.Contains(ren.Message, "ask again") {
+		t.Errorf("rename = %+v, %v", ren, err)
+	}
+}

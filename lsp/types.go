@@ -84,9 +84,9 @@ type Pair struct {
 	// under Dir are loaded, up to a bound, those nearest the asked file
 	// first; before every query the files are compared with what they were
 	// and tsserver is told of what differs; an answer says in Message when
-	// it may be short; and Rename gives no edit that does not replace the
-	// old name as the file holds it. Few documents are held open, and one
-	// query at a time is asked of such a server.
+	// it may be short; and Rename gives no edit that does not replace, in
+	// the file as it is now, what tsserver says it renames. Few documents
+	// are held open, and one query at a time is asked of such a server.
 	TSServer bool `json:"tsserver,omitempty"`
 	// InitializationOptions, when not empty, is sent as initialize's
 	// initializationOptions. It must be JSON.

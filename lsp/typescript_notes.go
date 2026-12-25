@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -169,21 +170,106 @@ func (q *asked) tsAliasCaution(files []FileEdits) {
 	}
 }
 
-// tsFits says whether each of a file's edits, about to be given, replaces
-// the old name in the file as it is read now: tsserver may have answered from
-// older text. It gives the line of the first that does not. tsserver replaces
-// a name and nothing else; other servers may replace more, and are not held
-// to this.
-func (q *asked) tsFits(lines []string, edits []rawTextEdit, old string) (line int, ok bool) {
-	if q.sess.ts == nil || old == "" {
-		return 0, true
+// A tsRenaming is what a rename of tsserver's replaces.
+type tsRenaming struct {
+	old    string // the text tsserver says it replaces, as the file holds it
+	quoted bool   // it is written within quotes
+	free   bool   // the new name is no identifier, so it may stand in quotes alone
+}
+
+func (n tsRenaming) private() bool { return !n.quoted && strings.HasPrefix(n.old, "#") }
+
+const tsQuotes = "\"'`"
+
+// quotedAt says whether what starts at a position follows a quote.
+func quotedAt(lines []string, at rawPosition) bool {
+	before, ok := rangeText(lines, rawRange{Start: rawPosition{at.Line, at.Character - 1}, End: at})
+	return ok && before != "" && strings.Contains(tsQuotes, before)
+}
+
+// tsRenames asks tsserver what a rename at a position of file would replace,
+// and refuses one it cannot give: a module's, which moves a file, and a new
+// name that cannot stand where the old one does.
+func (q *asked) tsRenames(ctx context.Context, file string, pos rawPosition, newName string) (tsRenaming, error) {
+	var name tsRenaming
+	var res struct {
+		Info struct {
+			CanRename    bool   `json:"canRename"`
+			FileToRename string `json:"fileToRename"`
+			TriggerSpan  struct {
+				Start, End struct {
+					Line   int `json:"line"`
+					Offset int `json:"offset"`
+				}
+			} `json:"triggerSpan"`
+		} `json:"info"`
+	}
+	if err := tsRequest(ctx, q.sess.conn, "rename", map[string]any{"file": q.s.absPath(file), "line": pos.Line + 1, "offset": pos.Character + 1}, &res); err != nil {
+		return name, err
+	}
+	refuse := func(format string, args ...any) error {
+		return &notAnswered{state: StateReady, msg: fmt.Sprintf(format, args...)}
+	}
+	info := res.Info
+	switch {
+	case !info.CanRename:
+		return name, nil // the server says so itself when asked for the edits
+	case info.FileToRename != "":
+		moved, _ := placeFile(q.s.m.ws.Root(), info.FileToRename)
+		return name, refuse("renaming a module needs its file, %s, moved and its imports rewritten, which is not done here", moved)
+	}
+	text, err := q.s.readFile(file)
+	if err != nil {
+		return name, refuse("cannot read %s: %v", file, err)
+	}
+	lines := splitLines(string(text))
+	span := rawRange{
+		Start: rawPosition{info.TriggerSpan.Start.Line - 1, info.TriggerSpan.Start.Offset - 1},
+		End:   rawPosition{info.TriggerSpan.End.Line - 1, info.TriggerSpan.End.Offset - 1},
+	}
+	old, ok := rangeText(lines, span)
+	if !ok || old == "" {
+		return name, refuse("%s does not hold what TypeScript would rename: the file changed, or the server is behind; ask again", file)
+	}
+	name = tsRenaming{old: old, quoted: quotedAt(lines, span.Start), free: !tsIsName(newName)}
+	given, _ := clipBytes(newName, 80)
+	switch {
+	case name.free && (!name.quoted || newName == "" || strings.ContainsAny(newName, tsQuotes+"\\\r\n") || strings.Contains(newName, "${")):
+		return name, refuse("%q is not a name TypeScript can give: it is a reserved word or no identifier", given)
+	case !name.quoted && !name.private() && strings.HasPrefix(newName, "#"):
+		return name, refuse("%q is a private name, and %q is not one", given, old)
+	}
+	return name, nil
+}
+
+// tsFits refuses a file's edits, about to be given, unless each replaces in
+// the file as it is read now what tsserver said it renames: tsserver may
+// have answered from older text. A new name that is no identifier must stand
+// within quotes everywhere. tsserver replaces a name and nothing else; other
+// servers may replace more, and are not held to this.
+func (q *asked) tsFits(file string, outside bool, lines []string, edits []rawTextEdit, name tsRenaming) error {
+	refuse := func(format string, args ...any) error {
+		return &notAnswered{state: StateReady, msg: fmt.Sprintf(format, args...) + ", so none of the edits is given"}
+	}
+	switch {
+	case outside && name.free:
+		return refuse("%s is outside the workspace, so where it uses %q cannot be seen", file, name.old)
+	case outside || name.old == "":
+		return nil
+	case lines == nil:
+		_, err := q.s.readFile(file)
+		return refuse("an edit of %s cannot be checked against what is there, as it cannot be read: %v", file, err)
 	}
 	for _, e := range edits {
-		if got, ok := rangeText(lines, e.Range); !ok || strings.TrimPrefix(got, "#") != old {
-			return e.Range.Start.Line + 1, false
+		line := e.Range.Start.Line + 1
+		if got, ok := rangeText(lines, e.Range); !ok || strings.Trim(got, tsQuotes) != strings.Trim(name.old, tsQuotes) {
+			return refuse("line %d of %s does not hold %q where an edit would replace it: the file changed, or the server is behind; ask again", line, file, name.old)
+		}
+		if name.free && !quotedAt(lines, e.Range.Start) {
+			return refuse("line %d of %s uses %q without quotes, where the new name cannot stand", line, file, name.old)
 		}
 	}
-	return 0, true
+	return nil
 }
 
 // A file in no project is searched without the path aliases of the configs

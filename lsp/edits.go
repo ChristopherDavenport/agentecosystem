@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // What a server says to change is checked before it is passed on: an edit
@@ -87,26 +86,4 @@ func rangeText(lines []string, r rawRange) (string, bool) {
 func isNameRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$' ||
 		unicode.In(r, unicode.Mn, unicode.Mc, unicode.Pc) || r == '\u200c' || r == '\u200d'
-}
-
-// wordAt is the name that holds, or ends at, an offset of a line; empty when
-// there is none.
-func wordAt(line string, units int) string {
-	at, _ := byteOffset(line, units)
-	start, end := at, at
-	for start > 0 {
-		r, n := utf8.DecodeLastRuneInString(line[:start])
-		if !isNameRune(r) {
-			break
-		}
-		start -= n
-	}
-	for end < len(line) {
-		r, n := utf8.DecodeRuneInString(line[end:])
-		if !isNameRune(r) {
-			break
-		}
-		end += n
-	}
-	return line[start:end]
 }

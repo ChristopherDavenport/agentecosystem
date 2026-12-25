@@ -34,7 +34,7 @@ func TestDistinctEdits(t *testing.T) {
 	}
 }
 
-func TestRangeTextAndWordAt(t *testing.T) {
+func TestRangeText(t *testing.T) {
 	lines := []string{"const 𝒳y = greet(1);\r", "é $a_1()"}
 	span := func(l1, c1, l2, c2 int) rawRange {
 		return rawRange{Start: rawPosition{l1, c1}, End: rawPosition{l2, c2}}
@@ -55,14 +55,6 @@ func TestRangeTextAndWordAt(t *testing.T) {
 	} {
 		if got, ok := rangeText(lines, tt.r); got != tt.want || ok != tt.ok {
 			t.Errorf("%s: %q, %v", tt.name, got, ok)
-		}
-	}
-	for _, tt := range []struct {
-		line, at int
-		want     string
-	}{{0, 12, "greet"}, {0, 17, "greet"}, {0, 6, "𝒳y"}, {1, 3, "$a_1"}, {0, 10, ""}} {
-		if got := wordAt(lines[tt.line], tt.at); got != tt.want {
-			t.Errorf("wordAt(%d, %d) = %q, want %q", tt.line, tt.at, got, tt.want)
 		}
 	}
 }
