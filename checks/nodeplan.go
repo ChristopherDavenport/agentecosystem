@@ -22,6 +22,8 @@ import (
 const (
 	jsTestReader       = "js-test"
 	nodeTimeoutSeconds = 600
+	// A build is part of the plan's time, and one that watches ends by it.
+	nodeBuildTimeoutSeconds = 1200
 )
 
 // A nodeRun is one call of a runner in a package.
@@ -190,12 +192,14 @@ func (p *nodeProject) setup() []agentworkspace.PlanCommand {
 	return []agentworkspace.PlanCommand{cmd(p.dir, "npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund")}
 }
 
-// pnpm is a pnpm command that runs with the pnpm that is there. One that
-// package.json pins to another version would else fetch that one first,
-// which a place cannot: pnpm 10 is stopped by the first flag, 11 by the
-// second, and each passes over the other's.
+// pnpm is a pnpm command that does what it says with the pnpm that is there.
+// One that package.json pins to another version would else fetch that one
+// first, which a place cannot: pnpm 10 is stopped by the first flag, 11 by
+// the second. 11 also installs before a script where it finds the install not
+// to its liking, scripts and all, which the third stops. Each passes over
+// what it does not know.
 func pnpm(args ...string) []string {
-	return append([]string{"pnpm", "--config.manage-package-manager-versions=false", "--config.pm-on-fail=ignore"}, args...)
+	return append([]string{"pnpm", "--config.manage-package-manager-versions=false", "--config.pm-on-fail=ignore", "--config.verify-deps-before-run=false"}, args...)
 }
 
 // nodeFallback is the check that knows nothing of the runner: the package
@@ -251,6 +255,10 @@ func (p *nodeProject) check(ctx context.Context, t *nodeTree, found *nodeFound, 
 		}
 	}
 	d.Setup = p.setup()
+	d.Plan.Build = p.builds(t, r)
+	if len(d.Plan.Build) > 0 {
+		d.Plan.TimeoutSeconds = nodeBuildTimeoutSeconds
+	}
 	p.notRun()
 	f := p.files(t, found, r)
 	d.Plan.Restore, d.Plan.Remove, d.Manifests = f.restore, f.remove, f.manifests
@@ -262,8 +270,8 @@ func (p *nodeProject) check(ctx context.Context, t *nodeTree, found *nodeFound, 
 	return d
 }
 
-// notRun notes the project's own scripts that neither the setup nor the run
-// calls.
+// notRun notes the project's own scripts that neither the setup, the build
+// nor the run calls.
 func (p *nodeProject) notRun() {
 	note := func(dir string, pkg nodePackage) {
 		for _, name := range pkg.unrun {

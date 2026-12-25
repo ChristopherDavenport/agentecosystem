@@ -72,7 +72,7 @@ const (
 	jestAt   = "/node_modules/jest/bin/jest.js --json --outputFile=/dev/stdout"
 	nodeR    = "--test-reporter=R"
 	npmCI    = "npm ci --offline --ignore-scripts --no-audit --no-fund"
-	pnpmAs   = "pnpm --config.manage-package-manager-versions=false --config.pm-on-fail=ignore"
+	pnpmAs   = "pnpm --config.manage-package-manager-versions=false --config.pm-on-fail=ignore --config.verify-deps-before-run=false"
 	pnpmCI   = pnpmAs + " install --offline --frozen-lockfile --ignore-scripts --ignore-pnpmfile"
 )
 

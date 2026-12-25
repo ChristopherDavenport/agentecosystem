@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -46,6 +47,7 @@ type nodeTree struct {
 	// tree's projects, and configs what each config said.
 	scanned int
 	configs map[string]nodeConfigRead
+	ignores map[string][]ignoreRule
 }
 
 type nodeConfigRead struct {
@@ -59,7 +61,7 @@ type nodeListing struct {
 }
 
 func newNodeTree(fsys fs.FS) *nodeTree {
-	return &nodeTree{fsys: fsys, listed: map[string]nodeListing{}, configs: map[string]nodeConfigRead{}}
+	return &nodeTree{fsys: fsys, listed: map[string]nodeListing{}, configs: map[string]nodeConfigRead{}, ignores: map[string][]ignoreRule{}}
 }
 
 func (t *nodeTree) list(dir string) nodeListing {
@@ -114,7 +116,12 @@ type nodePackage struct {
 	deps       bool   // it depends on something
 	workspaces bool
 	manager    string   // the packageManager field
-	unrun      []string // scripts of the project's that an install or a test would have run
+	unrun      []string // scripts of the project's that an install would have run
+	name       string
+	needs      []string // the names it depends on
+	entries    []entry
+	// build and pretest say it has a script of the name.
+	build, pretest bool
 }
 
 // npm init writes this; it is no test.
@@ -140,7 +147,17 @@ func (t *nodeTree) readPackage(dir string) (nodePackage, error) {
 	if s, _ := scripts["test"].(string); strings.TrimSpace(s) != npmPlaceholder {
 		p.test = strings.TrimSpace(s)
 	}
-	for _, name := range []string{"pretest", "prepare", "postinstall"} {
+	_, p.build = scripts["build"].(string)
+	_, p.pretest = scripts["pretest"].(string)
+	p.entries = entries(top)
+	_ = json.Unmarshal(top["name"], &p.name)
+	for _, key := range []string{"dependencies", "devDependencies", "peerDependencies"} {
+		var deps map[string]any
+		if json.Unmarshal(top[key], &deps) == nil {
+			p.needs = append(p.needs, slices.Sorted(maps.Keys(deps))...)
+		}
+	}
+	for _, name := range []string{"prepare", "postinstall"} {
 		if _, ok := scripts[name].(string); ok {
 			p.unrun = append(p.unrun, name)
 		}

@@ -19,7 +19,8 @@ directly, and judged by its report.
 This holds against a session that does not attack the runner. The source
 under test runs in the runner's own process, where it can print a false
 report or replace what `expect` does; that is shown by reading the change,
-and not prevented.
+and not prevented. So it is with the builds (below): they run the scripts of
+`package.json` as the session has them.
 
 ## Projects and packages
 
@@ -141,7 +142,9 @@ step, each with the lockfile's directory as its `Dir`:
   `--config.manage-package-manager-versions=false` (pnpm 10) and
   `--config.pm-on-fail=ignore` (pnpm 11): where `packageManager` pins another
   version than is installed, pnpm would else try to fetch it, and fail or
-  hang
+  hang. And `--config.verify-deps-before-run=false`: pnpm 11 else installs
+  before a script where the install is not to its liking, install scripts and
+  all
 - `package-lock.json` or `npm-shrinkwrap.json`: `npm ci --offline
   --ignore-scripts --no-audit --no-fund`
 
@@ -158,8 +161,44 @@ first. A caller that does not know `Setup` has a check that fails, not one
 that deletes. What is installed comes from the place's caches; a package that
 is not in them fails the setup. Install scripts do not run, so a package that
 builds native code, or a `prepare` that builds a sibling, is not ready: a
-note says so where a `pretest`, `prepare` or `postinstall` of the project's
-own is not run.
+note says so where a `prepare` or `postinstall` of the project's own is not
+run.
+
+## Builds
+
+The members of a workspace import each other by name, through the entries
+their `package.json` names, and those are often what a build writes: a tree
+holds none of it, or what was built from older source. `Plan.Build` has the
+builds the tests need. A caller that runs a plan in the person's own
+directory runs them there, as it should: a stale `dist/` would test old
+source.
+
+A member is built when all of these hold:
+
+- the tests import it: a member whose script is run names it among its
+  `dependencies`, `devDependencies` or `peerDependencies`, directly or
+  through other members. Where the root is run itself, or the check falls
+  back to `npm test`, every member counts;
+- an entry of it is not in the tree, or is in a `build/`, `dist/`, `lib/` or
+  `out/` directory and ignored by git, by the tree's `.gitignore` files and
+  `.git/info/exclude`. The entries are the targets of `exports`, under the
+  conditions node and vite use (`types` alone does not count), and where
+  there is no `exports`, `main` and `module`;
+- it has a `build` script.
+
+Each is `npm run build` or `pnpm run build` in the member's directory, once,
+those depended on first; members that depend on each other in the order of
+their names, with a note. An entry that is missing with no `build` script is
+noted.
+
+`npm` and `pnpm` run a package's `pretest` before its `test`, so the
+`pretest` of each package whose script is run is a build command too, after
+those. Where the root has one, it is the person's own way of getting ready:
+it is run, and no member is built beside it. `posttest` is not run. The
+fallback's `npm test` runs its own `pretest`.
+
+A plan with builds has 1200 seconds, which also ends a build that watches or
+serves and so never does.
 
 ## Protected files
 
