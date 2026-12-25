@@ -55,6 +55,9 @@ Status: before v1.0.0. What is built is below, what is planned after it.
   pass, and a test reported skipped whose own body has no `Skip` call (a
   helper or the source skipped it: `Judge`'s third list, a visible false
   finding for a test that skips through a helper), and removes a `go.work` or `vendor/` the tree did not have.
+  `Locate` gives the checks of the one project that holds a directory, at any
+  depth, in its repository, as `Discover` would. A check's name depends on the
+  directory alone, and a Node project gets none.
 - `reader`: bounded readers for what a check prints (`exit`,
   `go-test-json`, `cargo-test`, `js-test`, `tap`, `junit`), giving counts and the
   failing tests.

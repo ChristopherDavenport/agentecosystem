@@ -52,7 +52,7 @@ type Report struct {
 type Derived struct {
 	// Name is the check's name: <ecosystem>-<kind> for a project at the
 	// root, <ecosystem>-<kind>-<directory> otherwise, matching
-	// ^[a-z][a-z0-9_-]{0,31}$ and unique among the derived checks. It is
+	// ^[a-z][a-z0-9_-]{0,31}$ and unique among those of one Discover. It is
 	// stable for the same tree.
 	Name      string `json:"name"`
 	Ecosystem string `json:"ecosystem"`
@@ -91,11 +91,45 @@ func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report,
 		opts.MaxChecks = 32
 	}
 	shipped := Shipped()
-	var want []string
-	enabled := opts.Enabled
+	want := enabledIn(shipped, opts.Enabled, &rep)
+	if len(want) == 0 {
+		return nil, rep, nil
+	}
+	found, wrep, err := walk.Walk(ctx, fsys, want, walk.Options{MaxDepth: opts.MaxDepth, MaxDirs: opts.MaxDirs, MaxEntries: opts.MaxEntries, Skip: opts.Skip})
+	rep.DirsCut, rep.EntriesCut = wrep.DirsCut, wrep.EntriesCut
+	if err != nil {
+		return nil, rep, err
+	}
+
+	var items []item
+	for _, eco := range want {
+		if eco == "typescript" {
+			if !opts.wants("test") {
+				continue
+			}
+			node, err := nodeChecks(ctx, newNodeTree(fsys), found[eco], walk.Options{MaxDepth: opts.MaxDepth, MaxDirs: opts.MaxDirs, MaxEntries: opts.MaxEntries, Skip: opts.Skip}, &rep)
+			if err != nil {
+				return nil, rep, err
+			}
+			for _, c := range node {
+				items = append(items, item{eco: eco, dir: c.dir, def: c.def, made: true, notes: c.notes})
+			}
+			continue
+		}
+		for _, dir := range found[eco] {
+			items = opts.items(items, eco, dir, shipped[eco])
+		}
+	}
+	return derive(fsys, items, opts.MaxChecks, &rep), rep, nil
+}
+
+// enabledIn are the ecosystems asked for that have checks and marker files, and
+// rep.Unknown lists the others.
+func enabledIn(shipped map[string][]Default, enabled []string, rep *Report) []string {
 	if len(enabled) == 0 || slices.Contains(enabled, "all") {
 		enabled = slices.Sorted(maps.Keys(shipped))
 	}
+	var want []string
 	for _, e := range enabled {
 		if e == "all" {
 			continue
@@ -111,46 +145,36 @@ func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report,
 		}
 	}
 	slices.Sort(rep.Unknown)
-	if len(want) == 0 {
-		return nil, rep, nil
-	}
-	found, wrep, err := walk.Walk(ctx, fsys, want, walk.Options{MaxDepth: opts.MaxDepth, MaxDirs: opts.MaxDirs, MaxEntries: opts.MaxEntries, Skip: opts.Skip})
-	rep.DirsCut, rep.EntriesCut = wrep.DirsCut, wrep.EntriesCut
-	if err != nil {
-		return nil, rep, err
-	}
+	return want
+}
 
-	type item struct {
-		eco, dir string
-		def      Default
-		// made says def is already the project's own, with these notes.
-		made  bool
-		notes []string
-	}
-	var items []item
-	for _, eco := range want {
-		if eco == "typescript" {
-			if len(opts.Kinds) > 0 && !slices.Contains(opts.Kinds, "test") {
-				continue
-			}
-			node, err := nodeChecks(ctx, newNodeTree(fsys), found[eco], walk.Options{MaxDepth: opts.MaxDepth, MaxDirs: opts.MaxDirs, MaxEntries: opts.MaxEntries, Skip: opts.Skip}, &rep)
-			if err != nil {
-				return nil, rep, err
-			}
-			for _, c := range node {
-				items = append(items, item{eco: eco, dir: c.dir, def: c.def, made: true, notes: c.notes})
-			}
-			continue
-		}
-		for _, dir := range found[eco] {
-			for _, d := range shipped[eco] {
-				if len(opts.Kinds) > 0 && !slices.Contains(opts.Kinds, d.Kind) {
-					continue
-				}
-				items = append(items, item{eco: eco, dir: dir, def: d})
-			}
+// wants says whether a check of the kind is asked for.
+func (o Options) wants(kind string) bool {
+	return len(o.Kinds) == 0 || slices.Contains(o.Kinds, kind)
+}
+
+// An item is a check still to be made Derived.
+type item struct {
+	eco, dir string
+	def      Default
+	// made says def is already the project's own, with these notes.
+	made  bool
+	notes []string
+}
+
+// items appends to items the defaults asked for, of eco's project in dir.
+func (o Options) items(items []item, eco, dir string, defs []Default) []item {
+	for _, d := range defs {
+		if o.wants(d.Kind) {
+			items = append(items, item{eco: eco, dir: dir, def: d})
 		}
 	}
+	return items
+}
+
+// derive makes the items Derived, ordered by directory, ecosystem and kind, and
+// named apart from each other. When limit is not zero it makes the first limit.
+func derive(fsys fs.FS, items []item, limit int, rep *Report) []Derived {
 	slices.SortStableFunc(items, func(a, b item) int {
 		if c := strings.Compare(a.dir, b.dir); c != 0 {
 			return c
@@ -160,8 +184,8 @@ func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report,
 		}
 		return strings.Compare(a.def.Kind, b.def.Kind)
 	})
-	if len(items) > opts.MaxChecks {
-		items = items[:opts.MaxChecks]
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
 		rep.ChecksCut = true
 	}
 
@@ -186,7 +210,7 @@ func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report,
 			Notes:     notes,
 		})
 	}
-	return out, rep, nil
+	return out
 }
 
 // moveTo makes the default of the root the default of dir.
