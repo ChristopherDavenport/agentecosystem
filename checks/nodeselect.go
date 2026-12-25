@@ -142,6 +142,7 @@ type vitestConfig struct {
 	inline                     []vitestConfig // projects written out
 	dir                        string
 	globals, passEmpty         bool
+	ignoresErrors              bool // or may
 }
 
 // narrows says whether it names files or directories of its own.
@@ -181,6 +182,8 @@ func readVitestConfig(v jsLit) (vitestConfig, error) {
 			c.globals, ok = value.truth, value.kind == litBool
 		case "passWithNoTests":
 			c.passEmpty, ok = value.truth, value.kind == litBool
+		case "dangerouslyIgnoreUnhandledErrors":
+			c.ignoresErrors = value.kind != litBool || value.truth
 		case "testNamePattern", "shard", "changed", "related":
 			ok = false
 		case "typecheck":
@@ -290,6 +293,7 @@ func (t *nodeTree) vitestSelections(run *nodeRun) ([]nodeSelection, error) {
 	if err != nil {
 		return nil, err
 	}
+	run.ignoresErrors = c.ignoresErrors
 	if dir, ok := s.option("--dir"); ok {
 		c.dir = dir
 	}

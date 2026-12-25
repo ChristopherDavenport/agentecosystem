@@ -152,6 +152,17 @@ func TestNodeExpectedFiles(t *testing.T) {
 			files:    vitest("vitest run", config("{ test: { projects: [{ extends: true, test: {} }] } }"), map[string]string{"a.test.js": one}),
 			unproven: "test.projects",
 		},
+		{
+			name:     "unhandled errors ignored",
+			files:    vitest("vitest run", config("{ test: { dangerouslyIgnoreUnhandledErrors: true } }"), map[string]string{"a.test.js": one}),
+			want:     []string{"a.test.js: a"},
+			unproven: "ignore unhandled errors",
+		},
+		{
+			name:  "unhandled errors not ignored",
+			files: vitest("vitest run", config("{ test: { dangerouslyIgnoreUnhandledErrors: false } }"), map[string]string{"a.test.js": one}),
+			want:  []string{"a.test.js: a"},
+		},
 		{name: "mergeConfig", files: vitest("vitest run", "export default mergeConfig(base, defineConfig({ test: {} }))", map[string]string{"a.test.js": one}), unproven: "not written out"},
 		{name: "a function", files: vitest("vitest run", config("({ mode }) => ({ test: {} })"), nil), unproven: "not written out"},
 		{name: "a variable", files: vitest("vitest run", "let c = {}; export default c", nil), unproven: "not written out"},

@@ -144,7 +144,7 @@ step, each with the lockfile's directory as its `Dir`:
   version than is installed, pnpm would else try to fetch it, and fail or
   hang. And `--config.verify-deps-before-run=false`: pnpm 11 else installs
   before a script where the install is not to its liking, install scripts and
-  all
+  all.
 - `package-lock.json` or `npm-shrinkwrap.json`: `npm ci --offline
   --ignore-scripts --no-audit --no-fund`
 
@@ -285,7 +285,10 @@ plain: `mergeConfig`, a spread, a function or a variable there leaves the
 command's files unexpected,
 and `Unproven` says which and why. So do `root`, `testNamePattern`, `shard`,
 jest's `projects` and `runner`, a `--project`, and before vitest 4 a
-`vitest.workspace.*` file.
+`vitest.workspace.*` file. Where vitest's config sets
+`dangerouslyIgnoreUnhandledErrors` the tests are expected and `Unproven` says
+that it does: tests lost with a worker that died are then `pending` in a file
+reported passed, at exit status 0, which is what skipped tests look like.
 
 ### Which tests
 

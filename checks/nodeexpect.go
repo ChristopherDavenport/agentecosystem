@@ -255,6 +255,10 @@ func (p *nodeProject) expect(ctx context.Context, t *nodeTree, found *nodeFound,
 			p.unproven.say(run.dir, told+err.Error(), told+why.Error())
 			continue
 		}
+		if run.ignoresErrors {
+			told := "vitest in " + place + " is set to ignore unhandled errors (dangerouslyIgnoreUnhandledErrors), so tests lost with a process that died may pass as skipped"
+			p.unproven.say(run.dir, told, told)
+		}
 		for _, sel := range sels {
 			for _, name := range x.testFiles(sel) {
 				// The caller returns the context's error.

@@ -33,6 +33,8 @@ type nodeRun struct {
 	// at is the way from the package to where the runner is installed, and
 	// version the lockfile's, "" when it gives none.
 	at, version string
+	// ignoresErrors is set where vitest's config may let a process that died pass.
+	ignoresErrors bool
 }
 
 // run reads a package's test script. It is nil, with no error, for a package
