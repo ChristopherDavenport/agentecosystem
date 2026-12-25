@@ -231,3 +231,20 @@ func (q *asked) tsAliasCaution(files []FileEdits) {
 		}
 	}
 }
+
+// tsFits says whether each of a file's edits, about to be given, replaces
+// the old name in the file as it is read now: tsserver may have answered from
+// older text. It gives the line of the first that does not. tsserver replaces
+// a name and nothing else; other servers may replace more, and are not held
+// to this.
+func (q *asked) tsFits(lines []string, edits []rawTextEdit, old string) (line int, ok bool) {
+	if q.sess.ts == nil || old == "" {
+		return 0, true
+	}
+	for _, e := range edits {
+		if got, ok := rangeText(lines, e.Range); !ok || strings.TrimPrefix(got, "#") != old {
+			return e.Range.Start.Line + 1, false
+		}
+	}
+	return 0, true
+}

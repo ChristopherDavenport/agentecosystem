@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 
 	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
@@ -133,6 +134,32 @@ func (s *server) tsKeepFew(ctx context.Context, sess session, uri string) {
 		}
 		s.closeDoc(ctx, sess, oldest)
 	}
+}
+
+// tsReserved are the words JavaScript keeps, which a name may not be.
+var tsReserved = map[string]bool{
+	"await": true, "break": true, "case": true, "catch": true, "class": true,
+	"const": true, "continue": true, "debugger": true, "default": true,
+	"delete": true, "do": true, "else": true, "enum": true, "export": true,
+	"extends": true, "false": true, "finally": true, "for": true,
+	"function": true, "if": true, "implements": true, "import": true,
+	"in": true, "instanceof": true, "interface": true, "let": true,
+	"new": true, "null": true, "package": true, "private": true,
+	"protected": true, "public": true, "return": true, "static": true,
+	"super": true, "switch": true, "this": true, "throw": true, "true": true,
+	"try": true, "typeof": true, "var": true, "void": true, "while": true,
+	"with": true, "yield": true,
+}
+
+// tsIsName says whether a word is an identifier, a private one too.
+func tsIsName(word string) bool {
+	word = strings.TrimPrefix(word, "#")
+	for i, r := range word {
+		if !isNameRune(r) || i == 0 && unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return word != "" && !tsReserved[word]
 }
 
 // tsRequest sends one request to tsserver and reads the body of its answer

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -633,6 +634,16 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			return err
 		}
 		file := path.Clean(p.File)
+		old := ""
+		if text, err := q.s.readFile(file); err == nil {
+			if lines := splitLines(string(text)); pos.Line < len(lines) {
+				old = wordAt(lines[pos.Line], pos.Character)
+			}
+		}
+		if q.sess.ts != nil && tsIsName(old) && !tsIsName(newName) {
+			gave, _ := clipBytes(newName, 80)
+			return &notAnswered{state: StateReady, msg: fmt.Sprintf("%q is not a name TypeScript can give: it is a reserved word or no identifier", gave)}
+		}
 		done, l, err := q.wholeProject(ctx, file)
 		defer done()
 		if err != nil {
@@ -704,11 +715,24 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			raw       []rawTextEdit
 		}
 		entries := make([]entry, 0, len(byURI))
-		for uri, edits := range byURI {
+		named2 := map[string]int{} // two URIs may name one file
+		for _, uri := range slices.Sorted(maps.Keys(byURI)) {
 			name, outside := f.nameOf(uri)
-			entries = append(entries, entry{uri, name, outside, edits})
+			if i, ok := named2[name]; ok {
+				entries[i].raw = append(entries[i].raw, byURI[uri]...)
+				continue
+			}
+			named2[name] = len(entries)
+			entries = append(entries, entry{uri, name, outside, byURI[uri]})
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
+		for i, e := range entries {
+			raw, ok := distinctEdits(e.raw)
+			if !ok {
+				return &notAnswered{state: StateReady, msg: fmt.Sprintf("the server gave edits of %s that overlap, so none of them is given", e.name)}
+			}
+			entries[i].raw = raw
+		}
 		// The budget is spent before any file is read: only the files
 		// that keep an edit are looked at.
 		budget := opts.MaxLocations
@@ -720,12 +744,6 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 				}
 				break
 			}
-			slices.SortStableFunc(e.raw, func(a, b rawTextEdit) int {
-				if a.Range.Start.Line != b.Range.Start.Line {
-					return a.Range.Start.Line - b.Range.Start.Line
-				}
-				return a.Range.Start.Character - b.Range.Start.Character
-			})
 			if len(e.raw) > budget {
 				q.meta.More += len(e.raw) - budget
 				e.raw = e.raw[:budget]
@@ -735,6 +753,9 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 			var lines []string
 			if !e.outside {
 				lines = f.get(e.name)
+				if line, ok := q.tsFits(lines, e.raw, old); !ok {
+					return &notAnswered{state: StateReady, msg: fmt.Sprintf("line %d of %s does not hold %q where an edit would replace it, so none of the edits is given: the file changed, or the server is behind; ask again", line, e.name, old)}
+				}
 			}
 			fe := FileEdits{File: e.name, Outside: e.outside}
 			for _, te := range e.raw {
