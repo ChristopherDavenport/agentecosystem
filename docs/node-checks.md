@@ -235,10 +235,11 @@ tests share it, while the counts have every test: `Package` is the file, relativ
 outermost `describe` joined by ` > `. A file that failed outside a test, or
 that node reports as a test of the file's own name with nothing under it, is
 a failure or, where it passed, a file that reported no test; a run of node's
-that reports no test at all is a failure. `pending` is a skip only in a file
-that passed and has a test that passed (vitest 2 says it of the tests in a
-`describe.todo`): elsewhere the test did not run, as when a worker was killed,
-and the file fails.
+that reports no test at all is a failure. In a file that passed, `pending` is
+a skip (vitest says it of tests under a `describe.todo` or a nested
+`describe.skip`); in a failed file the test did not run. So a killed worker of
+vitest 2 or 4 reads as skipped to the reader alone: the run still exits 1, and
+an expected test reported skipped without a skip of its own is a finding.
 
 ## Expected tests
 

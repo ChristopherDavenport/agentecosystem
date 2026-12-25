@@ -105,6 +105,10 @@ var jsWanted = map[string]map[string]jsWant{
 		// "c" is in a skipped suite, which node reports without it.
 		"vitest": {skipped: 3}, "jest": {skipped: 3}, "node": {skipped: 3},
 	},
+	"nestedskip": {
+		// Both say "pending" of the test, in a file they call passed.
+		"vitest": {skipped: 1},
+	},
 	"desctodo": {
 		// vitest 2 says "pending" of the test under describe.todo.
 		"vitest": {passed: 1, skipped: 1},
@@ -126,6 +130,9 @@ var jsWanted = map[string]map[string]jsWant{
 	},
 	"killed": {
 		"vitest": {1, 1, 0, 0, []string{"test/k.test.js|"}, "did not run"},
+		// vitest 2 calls the file passed and every test of it pending: the
+		// exit status and checks.Judge tell of it.
+		"vitest2": {passed: 1, skipped: 3},
 		// vitest 3 dies with its worker and prints no report.
 		"vitest3": {0, 1, 0, 0, []string{"|"}, "Channel closed"},
 		"jest":    {1, 1, 0, 0, []string{"test/k.test.js|"}, "SIGKILL"},
@@ -442,11 +449,12 @@ func TestJSTestPendingOfVitest(t *testing.T) {
 		passed, failed, skipped int
 	}{
 		{"beside one that passed", report("passed", "passed", "pending"), 1, 0, 1},
-		{"every test", report("passed", "pending", "pending"), 0, 1, 0},
-		// A killed worker of vitest 2 and 4, in a file that skips a test.
-		{"beside a skipped one only", report("passed", "pending", "skipped", "pending"), 0, 1, 1},
-		{"beside a todo only", report("passed", "pending", "todo"), 0, 1, 1},
+		// A describe.skip in another; and a killed worker of vitest 2 and 4.
+		{"every test", report("passed", "pending", "pending"), 0, 0, 2},
+		{"beside a skipped one", report("passed", "pending", "skipped", "pending"), 0, 0, 3},
 		{"in a file that failed", report("failed", "passed", "pending"), 1, 1, 0},
+		{"every test of a file that failed", report("failed", "pending"), 0, 1, 0},
+		{"in a file of a status it does not know", report("queued", "pending"), 0, 1, 0},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
