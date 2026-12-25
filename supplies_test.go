@@ -101,7 +101,8 @@ func TestShippedCacheCommandsSee(t *testing.T) {
 // TestShippedCacheCommandsPrintWhatTheyDid runs each shipped cache's command on
 // this host, with its own environment and with the old full one, and compares
 // the directories: once over the host's environment as it is, and once with the
-// tools' homes moved. A command whose tool is missing is skipped.
+// tools' homes moved. A command whose tool is missing is skipped:
+// CI has Go alone, so npm's, pnpm's and uv's are shown where they are installed.
 func TestShippedCacheCommandsPrintWhatTheyDid(t *testing.T) {
 	skipWithoutShell(t)
 	home, err := os.UserHomeDir()

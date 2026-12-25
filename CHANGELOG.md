@@ -28,8 +28,9 @@ versions may break the API.
 - Requires agentworkspace v0.0.32, which names no language.
 - `Config` gains `dirs`, the directory names the language's tools fill, and a
   cache `dir_env` and `dir_pass`, what its command `dir` is given. `FromConfig`
-  refuses HOME, PATH, a credential's name, either on a literal `dir`, and a
-  directory name that is a path.
+  refuses HOME, PATH and a credential's name in these and in a cache's `env`,
+  `dir_env` or `dir_pass` on a literal `dir`, a `dir_env` value with a NUL,
+  `{home}` or a URL with user information, and a directory name that is a path.
 - A config of your own with a command `dir` must supply the variables that
   command needs: agentworkspace no longer sets or passes them.
 

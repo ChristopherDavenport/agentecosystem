@@ -449,9 +449,6 @@ func checkCache(entry string, c ecosystem.Cache) error {
 	case credentialDir(c.Dir.Path):
 		return fmt.Errorf("%s dir %q: it is a credential or a whole home directory, which a place never mounts; mount the one cache under it with under", field, c.Dir.Path)
 	}
-	if c.Env != "" && !envName.MatchString(c.Env) {
-		return fmt.Errorf("%s env %q: want a variable name", field, c.Env)
-	}
 	if err := checkDirVariables(field, c); err != nil {
 		return err
 	}
@@ -477,8 +474,9 @@ func checkCache(entry string, c ecosystem.Cache) error {
 	return nil
 }
 
-// checkDirVariables refuses what a cache's command may not be given: dir_env or
-// dir_pass without a command, a name that is not a variable's, HOME or PATH,
+// checkDirVariables refuses what a cache's command may not be given, its env
+// among it, which the host's value of is passed too: dir_env or dir_pass
+// without a command, a name that is not a variable's, HOME or PATH,
 // which are the maker's, a credential, and a value that holds a NUL, {home} or a
 // URL with user information.
 func checkDirVariables(field string, c ecosystem.Cache) error {
@@ -495,6 +493,11 @@ func checkDirVariables(field string, c ecosystem.Cache) error {
 			return fmt.Errorf("%s %s %q: a cache's command is given no credential; registry credentials stay on the fetch side", field, what, k)
 		}
 		return nil
+	}
+	if c.Env != "" {
+		if err := name("env", c.Env); err != nil {
+			return err
+		}
 	}
 	for _, k := range sortedKeys(c.DirEnv) {
 		if err := name("dir_env", k); err != nil {
