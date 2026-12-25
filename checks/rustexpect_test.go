@@ -197,7 +197,7 @@ func TestRustExpectedTests(t *testing.T) {
 			},
 			expect: []Expected{{Package: "m::a", Tests: []string{"works"}}, {Package: "m::b-c", Tests: []string{"works"}},
 				{Package: "m::s", Tests: []string{"quick", "slow"}, MaySkip: []string{"slow"}}},
-			notes: []string{"unit tests inside source files", "1 tests are not expected", "tests/s.rs: r", "mod common in tests/s.rs"},
+			notes: []string{"unit tests inside source files", "1 test is not expected", "tests/s.rs: r", "mod common in tests/s.rs"},
 		},
 		{
 			name: "a workspace",

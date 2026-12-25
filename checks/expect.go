@@ -328,7 +328,7 @@ func expectedTests(fsys fs.FS, dir string) ([]Expected, []string) {
 		return off(stop)
 	}
 	if excluded > 0 {
-		note("%d tests in files a default build may not include (a build constraint or a GOOS/GOARCH file name, such as %s) are not expected", excluded, strings.Join(excludedFiles, ", "))
+		note("%s in files a default build may not include (a build constraint or a GOOS/GOARCH file name, such as %s) %s not expected", counted(excluded, "test", "tests"), strings.Join(excludedFiles, ", "), pick(excluded, "is", "are"))
 	}
 	out := make([]Expected, 0, len(byPkg))
 	for pkg, set := range byPkg {
@@ -364,6 +364,17 @@ func readBounded(fsys fs.FS, name string) ([]byte, error) {
 	}
 	return b, nil
 }
+
+// pick is one of two words by how many there are, and counted the number with
+// its noun, so that a note reads right of one as of many.
+func pick(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+func counted(n int, one, many string) string { return strconv.Itoa(n) + " " + pick(n, one, many) }
 
 // Judge holds a run to the tests expected of it. An expected test must be
 // reported as passed. The others are named, as "package.Test" in the

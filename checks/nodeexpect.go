@@ -216,16 +216,16 @@ func (x *expecting) expected(name string) *expectedFile {
 func (x *expecting) notes() []string {
 	var out []string
 	if x.left > 0 {
-		out = append(out, fmt.Sprintf("%d tests are not expected by name (a computed title, .each, or a call in a loop, a condition or a function), such as in %q", x.left, x.leftAt))
+		out = append(out, fmt.Sprintf("%s not expected by name (a computed title, .each, or a call in a loop, a condition or a function), such as in %q", counted(x.left, "test is", "tests are"), x.leftAt))
 	}
 	if x.lost > 0 {
-		out = append(out, fmt.Sprintf("the tests of %d files are not named, since they cannot be followed, such as %q: %s", x.lost, x.lostAt, x.lostWhy))
+		out = append(out, fmt.Sprintf("the tests of %s are not named, since the scanner cannot follow %s, such as %q: %s", counted(x.lost, "file", "files"), pick(x.lost, "it", "them"), x.lostAt, x.lostWhy))
 	}
 	if x.unscanned > 0 {
-		out = append(out, fmt.Sprintf("no test is named in %d files, past the %d MiB of JavaScript that are scanned, from %q on: each is held to having run a test, or not expected at all", x.unscanned, maxScannedBytes>>20, x.past))
+		out = append(out, fmt.Sprintf("no test is named in %s past the %d MiB of JavaScript that are scanned, from %q on: %s held to having run a test, or not expected at all", counted(x.unscanned, "file", "files"), maxScannedBytes>>20, x.past, pick(x.unscanned, "it is", "each is")))
 	}
 	if x.unsure > 0 {
-		out = append(out, fmt.Sprintf("%d files are not expected at all, since none of what they declare is sure to run, such as %q", x.unsure, x.never))
+		out = append(out, fmt.Sprintf("%s not expected at all, since nothing %s is sure to run, such as %q", counted(x.unsure, "file is", "files are"), pick(x.unsure, "it declares", "they declare"), x.never))
 	}
 	return out
 }
