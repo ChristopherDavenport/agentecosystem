@@ -168,7 +168,11 @@ func (f *files) nameOf(uri string) (name string, outside bool) {
 		name, _ = clipBytes(uri, 200)
 		return name, true
 	}
-	return placeFile(f.s.m.ws.Root(), abs)
+	name, outside = placeFile(f.s.m.ws.Root(), abs)
+	if !outside && f.s.pair.TSServer {
+		f.s.tsNote(name) // answered about, so compared from now on
+	}
+	return name, outside
 }
 
 // resolve names a URI as the place does and gives the lines of the file

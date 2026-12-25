@@ -222,6 +222,10 @@ func (s *server) prepare(ctx context.Context, sess session, file string) (behind
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 	behind, note = s.syncListing(ctx, sess)
+	if sess.ts != nil {
+		// git's listing serves only to say what differs from the commit.
+		behind, note = s.tsSync(ctx, sess)
+	}
 	if file != "" {
 		if err := s.openDoc(ctx, sess, file); err != nil {
 			return behind, note, err
@@ -246,6 +250,9 @@ func (s *server) openDoc(ctx context.Context, sess session, rel string) error {
 func (s *server) syncText(ctx context.Context, sess session, rel string, text []byte) error {
 	uri := fileURI(s.absPath(rel))
 	hash := hashText(text)
+	if s.pair.TSServer {
+		s.tsNote(rel)
+	}
 	d, open := s.docs[uri]
 	switch {
 	case !open:
@@ -415,11 +422,6 @@ const (
 func (s *server) syncListing(ctx context.Context, sess session) (behind bool, note string) {
 	g, over, ok := s.listGit(ctx, s.head)
 	if !ok {
-		// A tsserver reads a change only a moment after it, so what it
-		// holds is compared with the place's files instead.
-		if sess.ts != nil {
-			return s.tsSyncWithoutGit(ctx, sess)
-		}
 		return true, noteUnlisted
 	}
 	if over || g.lost {
@@ -442,9 +444,6 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 			head = g.head
 		}
 		s.listing, s.head, s.baselined = cur, head, true
-		if sess.ts != nil {
-			_ = s.tsReload(ctx, sess)
-		}
 		if g.lost {
 			return true, fmt.Sprintf("git no longer has the commit the language server was last told about (history was rewritten), so it may be behind; stopping it and starting it again gives it a fresh view (%s, then %s)", s.m.opts.StopHint, s.m.opts.StartHint)
 		}
@@ -543,17 +542,6 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 	}
 	if len(watched) > 0 {
 		if err := sess.conn.Notify(ctx, "workspace/didChangeWatchedFiles", map[string]any{"changes": watched}); err != nil {
-			return true, noteUntold
-		}
-	}
-	if sess.ts != nil {
-		made := s.tsNew(ctx, changed, s.listing, untracked)
-		if err := s.tsTell(ctx, sess, tsChanges{
-			changed: changed,
-			gone:    func(rel string) bool { return now[rel] == "absent" },
-			made:    func(rel string) bool { return made[rel] },
-			others:  movedWatched,
-		}); err != nil {
 			return true, noteUntold
 		}
 	}

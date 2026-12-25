@@ -36,8 +36,9 @@ type tsState struct {
 	source  string // where it is from: "workspace", "bundled" or "user-setting"
 	warning string // what the server warned about the project's TypeScript
 
+	seen map[string]tsStamp // files told of or answered about, guarded by mu
+
 	// Guarded by the server's turn.
-	listed   string                   // the listing at the last search; empty before one
 	held     []string                 // the configs whose projects are held loaded
 	info     map[string]tsProject     // what they list; cleared when a source changes
 	configs  map[string]*tsConfigFile // what was read; cleared at a reload

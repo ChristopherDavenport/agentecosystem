@@ -759,13 +759,6 @@ func (q *asked) wholeProject(ctx context.Context, file string) (done func(), l t
 		q.meta.Message = beside(q.meta.Message, fmt.Sprintf("the project's files could not be listed (%v), so only the projects TypeScript has loaded were searched", err))
 		return done, l, nil
 	}
-	// A file that is new to the list may not yet be in its project.
-	if t.listed != "" && t.listed != l.key() {
-		if err := s.tsReload(ctx, sess); err != nil {
-			return done, l, err
-		}
-	}
-	t.listed = l.key()
 	search, err := s.tsLoad(ctx, sess, l, s.tsPlan(t, l, file), file)
 	if err != nil {
 		return done, l, err
