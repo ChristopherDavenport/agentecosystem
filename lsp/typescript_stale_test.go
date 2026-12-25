@@ -214,6 +214,8 @@ func TestTypeScriptRenamesWhatTsserverSays(t *testing.T) {
 		{name: "a string", at: Position{File: "s.ts", Line: 2, Symbol: "mode"}, to: "light-mode", edits: []string{"s.ts:1:21 light-mode", "s.ts:2:25 light-mode"}},
 		{name: "a quoted property", at: Position{File: "q.ts", Line: 2, Symbol: "type"}, to: "media-type", edits: []string{"q.ts:1:21 media-type", "q.ts:2:21 media-type"}},
 		{name: "one that is used unquoted", at: Position{File: "q.ts", Line: 1, Symbol: "name"}, to: "full-name", said: "without quotes"},
+		{name: "a mark for one that is used unquoted", at: Position{File: "q.ts", Line: 1, Symbol: "name"}, to: "#title", said: "without quotes"},
+		{name: "a mark within quotes", at: Position{File: "s.ts", Line: 2, Symbol: "mode"}, to: "#fff", edits: []string{"s.ts:1:21 #fff", "s.ts:2:25 #fff"}},
 		{name: "by an identifier", at: Position{File: "q.ts", Line: 1, Symbol: "name"}, to: "title", edits: []string{"q.ts:1:42 title", "q.ts:2:40 title"}},
 		{name: "a module", at: Position{File: "i.ts", Line: 1, Symbol: "util"}, to: "new-util", said: "needs its file, my-util.ts, moved"},
 	} {

@@ -232,12 +232,14 @@ func (q *asked) tsRenames(ctx context.Context, file string, pos rawPosition, new
 		return name, refuse("%s does not hold what TypeScript would rename: the file changed, or the server is behind; ask again", file)
 	}
 	name = tsRenaming{old: old, quoted: quotedAt(lines, span.Start), free: !tsIsName(newName)}
+	mark := !name.private() && strings.HasPrefix(newName, "#")
+	name.free = name.free || mark // "#title" stands for no name but a private one
 	given, _ := clipBytes(newName, 80)
 	switch {
+	case mark && !name.quoted:
+		return name, refuse("%q is a private name, and %q is not one", given, old)
 	case name.free && (!name.quoted || newName == "" || strings.ContainsAny(newName, tsQuotes+"\\\r\n") || strings.Contains(newName, "${")):
 		return name, refuse("%q is not a name TypeScript can give: it is a reserved word or no identifier", given)
-	case !name.quoted && !name.private() && strings.HasPrefix(newName, "#"):
-		return name, refuse("%q is a private name, and %q is not one", given, old)
 	}
 	return name, nil
 }
