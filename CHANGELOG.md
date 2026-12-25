@@ -30,6 +30,22 @@ versions may break the API.
   `Default.Unproven`, why a pass is not definitive, `Report.Skipped`, the
   projects that get no check, and `Expected.Any`, a file that must have
   reported some test.
+- `lsp`: the TypeScript pair works for real, with
+  `typescript-language-server`, on npm, pnpm and plain JavaScript projects:
+  definition, references, hover, symbols of a file and of the workspace,
+  rename and diagnostics. Diagnostics are asked of TypeScript file by file.
+  Before a search the projects under the pair's directory are loaded, at
+  most 30, and before every query TypeScript is told what changed in the
+  place. An answer says when it may be short: projects left out, a config
+  that cannot be read, sources git ignores, an import through a path alias
+  that is not followed, dependencies not installed. It needs Node.js,
+  `typescript-language-server`, a TypeScript with a `tsserver` (the
+  project's, or one installed beside the server; TypeScript 7 has none) and
+  the project's dependencies installed. `Shipped` has the details.
+- `lsp`: `Pair.LanguageIDs`, a languageId by file extension, and
+  `Pair.TSServer`, which marks a server that is asked through `tsserver`.
+  The shipped TypeScript pair sets both, and covers `.mts`, `.cts`, `.mjs` and
+  `.cjs` too.
 
 ### Changed
 
@@ -40,6 +56,9 @@ versions may break the API.
   gets no check.
 - `checks`: `Expected` has a new field, so an unkeyed literal of it no longer
   compiles.
+- `lsp`: `Rename`, for every server, drops an edit given twice and refuses
+  the whole list, with a message, where edits overlap.
+- `lsp`: an answer with `Behind` or `Truncated` always has a `Message`.
 
 ## v0.0.6 - 2026-12-24
 

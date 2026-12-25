@@ -111,9 +111,10 @@ does not exist yet.
   `Pair.AwaitQuiescent`: a query waits in `loading.go` until the server says
   it is quiescent, and is unanswered when its bound passes first. A query's
   body may then run twice, so it starts its result afresh each time.
-- Only gopls and rust-analyzer are tested for real (`TestGopls`,
-  `TestRustAnalyzer`, skipped where they do not run); the other shipped
-  commands (`Shipped`) are not.
+- gopls, rust-analyzer and typescript-language-server are tested for real
+  (`TestGopls`, `TestRustAnalyzer`, the `TestTypeScript` tests, skipped
+  where they do not run); the other shipped command (`Shipped`), pyright,
+  is not.
 
 ## Module
 

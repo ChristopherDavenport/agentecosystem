@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -448,7 +449,8 @@ type tsSearch struct {
 	covered map[string]bool // the files, absolute, of the loaded projects
 	loose   []string        // the sources none of those lists
 	missed  []string        // why not all of the project is searched
-	aliases string          // what aliases may hide from it
+	hidden  []string        // the loose sources that import through an alias
+	hiding  string          // a config whose aliases those are
 }
 
 // tsLoad loads the plan's projects within the bound, and says what is left
@@ -547,15 +549,16 @@ func (s *server) tsLoad(ctx context.Context, sess session, l tsListing, plan tsP
 	for _, uri := range s.syncedDocs() {
 		open[uri] = true
 	}
-	hidden, hiding := 0, ""
+	var read tsAliasRead
 	for _, f := range l.sources {
 		abs := s.absPath(f)
 		if out.covered[abs] || open[fileURI(abs)] || skippedDirs[s.tsConfigDir(f, plan)] {
 			continue
 		}
 		out.loose = append(out.loose, f)
-		if c := s.tsAliasesAbove(t, f, plan, found); c != "" {
-			hidden, hiding = hidden+1, c
+		if c, paths, bases := s.tsAliasesAbove(t, f, plan, found); c != "" && s.tsMayHide(f, paths, bases, &read) {
+			out.hidden = append(out.hidden, f)
+			out.hiding = cmp.Or(out.hiding, c)
 		}
 	}
 
@@ -579,9 +582,6 @@ func (s *server) tsLoad(ctx context.Context, sess session, l tsListing, plan tsP
 			bad, more = bad[:3], fmt.Sprintf(" and %d more", len(bad)-3)
 		}
 		out.missed = append(out.missed, "TypeScript cannot read all of "+gist(strings.Join(bad, ", "))+more)
-	}
-	if hidden > 0 {
-		out.aliases = fmt.Sprintf("%d files are in no project and are searched without the path aliases of %s, so a use through an alias may be missing", hidden, hiding)
 	}
 	if plan.cut || l.cut {
 		out.missed = append(out.missed, "the project has more files than are read")
@@ -681,16 +681,21 @@ func (s *server) tsConfigDir(file string, plan tsPlan) string {
 	return ""
 }
 
-// tsAliasesAbove names a config, of those nearest above a source, that gives
-// path aliases and was not loaded as a referenced project.
-func (s *server) tsAliasesAbove(t *tsState, file string, plan tsPlan, found []string) string {
+// tsAliasesAbove gives the path aliases of the configs, of those nearest
+// above a source, that were not loaded as referenced projects, and names the
+// first of them that has any.
+func (s *server) tsAliasesAbove(t *tsState, file string, plan tsPlan, found []string) (config string, paths, bases []string) {
 	dir := s.tsConfigDir(file, plan)
 	for _, c := range plan.read {
-		if path.Dir(c) == dir && !slices.Contains(found, c) && s.tsConfigOf(t, c).aliases {
-			return c
+		if path.Dir(c) != dir || slices.Contains(found, c) {
+			continue
+		}
+		if read := s.tsConfigOf(t, c); read.aliased() {
+			config = cmp.Or(config, c)
+			paths, bases = append(paths, read.paths...), append(bases, read.bases...)
 		}
 	}
-	return ""
+	return config, paths, bases
 }
 
 // wholeProject readies a tsserver for a question about the whole project,
@@ -747,7 +752,7 @@ func (q *asked) wholeProject(ctx context.Context, file string) (done func(), l t
 			search.missed = append(search.missed, "the files of no project hold too much JavaScript to search")
 		}
 	}
-	q.meta.Message = beside(q.meta.Message, search.aliases)
+	q.hidden, q.hiding = search.hidden, search.hiding
 	if len(search.missed) > 0 {
 		q.meta.Truncated = true
 		q.meta.Message = beside(q.meta.Message, "uses may be missing: "+strings.Join(search.missed, "; "))
@@ -791,6 +796,7 @@ func (q *asked) tsSymbols(ctx context.Context, query string) ([]rawSymbol, error
 	if err != nil {
 		return nil, err
 	}
+	q.tsSayHidden(false)
 	s := q.s
 	// More than are kept, so that the project's own are not cut for those
 	// of what it depends on.

@@ -4,13 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"strings"
 )
 
 // A tsconfig.json is read here for what tsserver does not tell: which other
-// configs it names, whether it or what it extends gives path aliases, and
+// configs it names, what path aliases it or what it extends gives, and
 // why one cannot be read. Every name is relative to the workspace root; the
 // files are untrusted project text.
 
@@ -20,10 +21,14 @@ const maxTSExtends = 16
 // A tsConfigFile is what one config file says, with what it extends.
 type tsConfigFile struct {
 	refs     []string // the configs it references
-	aliases  bool     // it gives paths or baseUrl
+	paths    []string // the patterns of its path aliases
+	bases    []string // the directories its baseUrl names
 	extended []string // the config files it extends
 	problem  string   // why not all of it could be read
 }
+
+// aliased says whether the config gives paths or baseUrl.
+func (c *tsConfigFile) aliased() bool { return len(c.paths)+len(c.bases) > 0 }
 
 // stripJSON makes a config file, which may have comments and trailing
 // commas, JSON.
@@ -90,8 +95,8 @@ func stripJSON(b []byte) []byte {
 
 // tsOwn is what one file says itself.
 type tsOwn struct {
-	extends, refs []string
-	aliases       bool
+	extends, refs, paths []string
+	base                 string
 }
 
 // readOwn reads one config file.
@@ -121,7 +126,7 @@ func (s *server) readOwn(rel string) (tsOwn, error) {
 	for _, r := range top.References {
 		own.refs = append(own.refs, r.Path)
 	}
-	own.aliases = len(top.CompilerOptions.Paths) > 0 || top.CompilerOptions.BaseURL != ""
+	own.paths, own.base = slices.Sorted(maps.Keys(top.CompilerOptions.Paths)), top.CompilerOptions.BaseURL
 	return own, err
 }
 
@@ -177,8 +182,11 @@ func (s *server) readConfig(rel string) *tsConfigFile {
 		if err != nil {
 			problem("%s cannot be read: %v", rel, err)
 		}
-		c.aliases = c.aliases || own.aliases
 		dir := path.Dir(rel)
+		c.paths = append(c.paths, own.paths...)
+		if own.base != "" {
+			c.bases = append(c.bases, path.Join(dir, own.base))
+		}
 		stack = append(stack, rel)
 		for _, name := range own.extends {
 			base, relative, found := s.extendedFile(dir, name)

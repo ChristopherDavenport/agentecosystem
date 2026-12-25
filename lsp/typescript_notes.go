@@ -115,7 +115,7 @@ func (s *server) tsUnaliased(info tsProjectInfo, file string) string {
 				continue
 			}
 			read++
-			if s.readConfig(path.Join(dir, e.Name())).aliases {
+			if s.readConfig(path.Join(dir, e.Name())).aliased() {
 				return fmt.Sprintf("%s is in no project TypeScript loads for it, so outside a search it is read without the path aliases of %s: imports through them are not resolved, and are reported as not found", file, path.Join(dir, e.Name()))
 			}
 		}
@@ -184,4 +184,89 @@ func (q *asked) tsFits(lines []string, edits []rawTextEdit, old string) (line in
 		}
 	}
 	return 0, true
+}
+
+// A file in no project is searched without the path aliases of the configs
+// above it, which matters only where it imports through one. These bound
+// the files read to see; past either, a file is taken to.
+const (
+	maxTSAliasReads = 200
+	maxTSAliasBytes = 16 << 20
+)
+
+// tsImport matches what a source imports or re-exports from.
+var tsImport = regexp.MustCompile("(?:\\bfrom|\\bimport|\\brequire)\\s*\\(?\\s*[\"'`]([^\"'`\n]+)[\"'`]")
+
+// tsAliased says whether an import's specifier is one a pattern of paths
+// names.
+func tsAliased(spec, pattern string) bool {
+	before, after, wild := strings.Cut(pattern, "*")
+	if !wild {
+		return spec == pattern
+	}
+	return len(spec) >= len(before)+len(after) && strings.HasPrefix(spec, before) && strings.HasSuffix(spec, after)
+}
+
+// underBase says whether a specifier names a file under a baseUrl.
+func (s *server) underBase(base, spec string) bool {
+	name := path.Join(base, spec)
+	if s.isFile(name) || s.isFile(path.Join(name, "package.json")) {
+		return true
+	}
+	// TypeScript takes "x.js" for the x.ts it is built from.
+	switch ext := path.Ext(name); ext {
+	case ".js", ".jsx", ".mjs", ".cjs":
+		name = strings.TrimSuffix(name, ext)
+	}
+	return slices.ContainsFunc(tsSourceExts, func(ext string) bool {
+		return s.isFile(name+ext) || s.isFile(name+".d"+ext) || s.isFile(path.Join(name, "index"+ext))
+	})
+}
+
+// A tsAliasRead is what has been read so far for one search.
+type tsAliasRead struct{ files, bytes int }
+
+// tsMayHide says whether a source may hold a use that is not found because
+// an alias of paths, or of a baseUrl, is not applied to it: whether it
+// imports through one.
+func (s *server) tsMayHide(file string, paths, bases []string, read *tsAliasRead) bool {
+	if read.files >= maxTSAliasReads || read.bytes >= maxTSAliasBytes {
+		return true
+	}
+	text, err := s.readFile(file)
+	read.files++
+	read.bytes += len(text)
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(tsImport.FindAllSubmatch(text, -1), func(m [][]byte) bool {
+		spec := string(m[1])
+		// A relative one goes through no alias.
+		if spec == "." || spec == ".." || strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") || strings.HasPrefix(spec, "/") {
+			return false
+		}
+		return slices.ContainsFunc(paths, func(p string) bool { return tsAliased(spec, p) }) ||
+			slices.ContainsFunc(bases, func(b string) bool { return s.underBase(b, spec) })
+	})
+}
+
+// tsSayHidden says that files in no project import through aliases that are
+// not applied to them, so that uses in them may be missed. A rename, which
+// would leave those as they are, says so before anything else.
+func (q *asked) tsSayHidden(renaming bool) {
+	if len(q.hidden) == 0 {
+		return
+	}
+	named := q.hidden[:min(len(q.hidden), 3)]
+	files := gist(strings.Join(named, ", "))
+	if more := len(q.hidden) - len(named); more > 0 {
+		files += fmt.Sprintf(" and %d more", more)
+	}
+	why := fmt.Sprintf("%s: in no project, searched without the path aliases of %s, which imports there use", files, q.hiding)
+	q.meta.Truncated = true
+	if renaming {
+		q.meta.Message = "uses may be left unrenamed in " + why + trail(q.meta.Message)
+		return
+	}
+	q.meta.Message = beside(q.meta.Message, "uses may be missing in "+why)
 }

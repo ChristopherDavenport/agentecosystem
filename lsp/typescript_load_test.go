@@ -335,11 +335,11 @@ func TestTypeScriptSearchesConfigsOfOtherNames(t *testing.T) {
 			m := tsManager(ctx, t, ws)
 			at := Position{File: "src/lib.ts", Line: 1, Symbol: "greet"}
 			refs, err := m.References(ctx, at, true)
-			if err != nil || !refs.Answered || !slices.Equal(placeLines(refs.Locations), tt.want) || refs.Truncated || (tt.said == "") != (refs.Message == "") || !strings.Contains(refs.Message, tt.said) {
+			if err != nil || !refs.Answered || !slices.Equal(placeLines(refs.Locations), tt.want) || refs.Truncated != (tt.said != "") || (tt.said == "") != (refs.Message == "") || !strings.Contains(refs.Message, tt.said) {
 				t.Errorf("references = %v (%+v), %v", placeLines(refs.Locations), refs.Meta, err)
 			}
 			ren, err := m.Rename(ctx, at, "hello")
-			if err != nil || !ren.Answered || !slices.Equal(editedLines(ren.Files), tt.want) || ren.Truncated {
+			if err != nil || !ren.Answered || !slices.Equal(editedLines(ren.Files), tt.want) || ren.Truncated != (tt.said != "") {
 				t.Errorf("rename = %v (%+v), %v", editedLines(ren.Files), ren.Meta, err)
 			}
 			diags, err := m.Diagnostics(ctx, "test/lib.test.ts")
@@ -356,22 +356,56 @@ func TestTypeScriptSearchesConfigsOfOtherNames(t *testing.T) {
 }
 
 // Files that no project holds, under a config with path aliases, are
-// searched without them, and the answer says so.
+// searched without them. Where one imports through an alias the answer is
+// cut short and says so, a rename's before anything else.
 func TestTypeScriptSaysWhenAliasesAreNotFollowed(t *testing.T) {
 	needTypeScript(t)
-	ws, _ := tsPlace(t, map[string]string{
-		"tsconfig.json": `{` + tsPaths + `,"include":["src"]}`,
-		"src/lib.ts":    "export const greet = 1;\n",
-		"test/a.ts":     "import { greet } from \"@/lib\";\ngreet;\n",
-	}, nil)
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
-	defer cancel()
-	m := tsManager(ctx, t, ws)
-	refs, err := m.References(ctx, Position{File: "src/lib.ts", Line: 1, Symbol: "greet"}, true)
-	const want = "1 files are in no project and are searched without the path aliases of tsconfig.json"
-	// It is searched, so nothing was cut.
-	if err != nil || !refs.Answered || refs.Truncated || !strings.Contains(refs.Message, want) {
-		t.Errorf("references = %v (%+v), %v", placeLines(refs.Locations), refs.Meta, err)
+	const baseURL = `{"compilerOptions":{"baseUrl":".","module":"esnext","moduleResolution":"bundler","ignoreDeprecations":"6.0"},"include":["src"]}`
+	for _, tt := range []struct {
+		name, config, from string
+		hides              bool
+	}{
+		{"an alias", `{` + tsPaths + `,"include":["src"]}`, "@/lib", true},
+		{"a relative import", `{` + tsPaths + `,"include":["src"]}`, "../src/lib", false},
+		{"a file under baseUrl", baseURL, "src/lib", true},
+		{"a package beside baseUrl", baseURL, "react", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ws, _ := tsPlace(t, map[string]string{
+				"tsconfig.json": tt.config,
+				"src/lib.ts":    "export const greet = 1;\n",
+				"test/a.ts":     "import { greet } from \"" + tt.from + "\";\ngreet;\n",
+			}, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
+			defer cancel()
+			m := tsManager(ctx, t, ws)
+			at := Position{File: "src/lib.ts", Line: 1, Symbol: "greet"}
+			check := func(what string, meta Meta, want string) {
+				t.Helper()
+				if !meta.Answered || meta.Truncated != tt.hides || tt.hides && !strings.Contains(meta.Message, want) || !tt.hides && meta.Message != "" {
+					t.Errorf("%s = %+v", what, meta)
+				}
+			}
+			const why = "test/a.ts: in no project, searched without the path aliases of tsconfig.json"
+			refs, err := m.References(ctx, at, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("references", refs.Meta, "uses may be missing in "+why)
+			syms, err := m.WorkspaceSymbols(ctx, "greet")
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("symbols", syms.Meta, "uses may be missing in "+why)
+			ren, err := m.Rename(ctx, at, "hello")
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("rename", ren.Meta, "uses may be left unrenamed in "+why)
+			if tt.hides && !strings.HasPrefix(ren.Message, "uses may be left unrenamed in ") {
+				t.Errorf("rename says it %q, not first", ren.Message)
+			}
+		})
 	}
 }
 

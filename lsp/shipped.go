@@ -53,7 +53,8 @@ import "encoding/json"
 // were not searched. A smaller heap, or much heavier projects, can still end
 // it. The projects are those of each tsconfig.json and jsconfig.json, and of
 // the configs they reference; the files of a config that nothing references
-// are searched without its path aliases. What git ignores is not searched
+// are searched without its path aliases, and the answer is Truncated where
+// one of them imports through one. What git ignores is not searched
 // unless a loaded project holds it.
 //
 // Installed packages are not watched for changes: one is seen through the

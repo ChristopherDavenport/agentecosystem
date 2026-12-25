@@ -20,6 +20,10 @@ type asked struct {
 	doubtful bool
 	// again is set for the second try of a body that is run twice.
 	again bool
+	// hidden are the sources a search of a TypeScript project may miss uses
+	// in for want of the aliases of the config hiding.
+	hidden []string
+	hiding string
 }
 
 // ask runs one query against the pair that covers file. It finds the

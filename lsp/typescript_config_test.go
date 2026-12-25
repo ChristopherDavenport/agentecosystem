@@ -125,7 +125,7 @@ func TestReadConfig(t *testing.T) {
 		"bad.json":           {problem: "bad.json cannot be read"},
 	} {
 		c := m.servers[0].readConfig(file)
-		if c.aliases != want.aliases || !slices.Equal(c.refs, want.refs) || (c.problem == "") != (want.problem == "") || !strings.HasPrefix(c.problem, want.problem) {
+		if c.aliased() != want.aliases || !slices.Equal(c.refs, want.refs) || (c.problem == "") != (want.problem == "") || !strings.HasPrefix(c.problem, want.problem) {
 			t.Errorf("%s: %+v", file, c)
 		}
 	}
@@ -153,6 +153,46 @@ func TestTSFits(t *testing.T) {
 		}
 		if _, ok := (&asked{}).tsFits(lines, []rawTextEdit{tt.edit}, "greet"); !ok {
 			t.Errorf("%s: refused for a server that is not tsserver", tt.name)
+		}
+	}
+}
+
+func TestTSImportsThroughAliases(t *testing.T) {
+	const source = "import a from \"@/a\";\nimport \"side\";\nexport * from 'star';\nconst b = require(\"req\");\nawait import(`dyn`);\nimport type { T } from\n\t\"types\";\nconst no = \"not one\";\n"
+	var got []string
+	for _, m := range tsImport.FindAllStringSubmatch(source, -1) {
+		got = append(got, m[1])
+	}
+	if want := []string{"@/a", "side", "star", "req", "dyn", "types"}; !slices.Equal(got, want) {
+		t.Errorf("imports = %q, want %q", got, want)
+	}
+	for _, tt := range []struct {
+		spec, pattern string
+		want          bool
+	}{
+		{"@/a", "@/*", true}, {"@x/a", "@/*", false}, {"@lib", "@lib", true}, {"@lib/a", "@lib", false},
+		{"a.svg", "*.svg", true}, {"a.png", "*.svg", false}, {"react", "*", true},
+	} {
+		if tsAliased(tt.spec, tt.pattern) != tt.want {
+			t.Errorf("tsAliased(%q, %q) = %v", tt.spec, tt.pattern, !tt.want)
+		}
+	}
+
+	ws := newEnv(t, map[string]string{
+		"src/lib.ts": "", "src/dir/index.ts": "", "src/d.d.ts": "",
+		"a.ts": "import \"lib\";", "b.ts": "import \"dir\";", "c.ts": "import \"d\";", "d.ts": "import \"lib.js\";",
+		"e.ts": "import \"react\"; import \"./lib\";", "f.ts": "import \"@/x\";",
+	}, false)
+	s := newManager(t, ws, Options{}, goPair).servers[0]
+	for file, want := range map[string]bool{"a.ts": true, "b.ts": true, "c.ts": true, "d.ts": true, "e.ts": false, "f.ts": true, "gone.ts": true} {
+		if got := s.tsMayHide(file, []string{"@/*"}, []string{"src"}, &tsAliasRead{}); got != want {
+			t.Errorf("%s: may hide = %v", file, got)
+		}
+	}
+	// Past the bound nothing is read, and a file is taken to.
+	for _, read := range []tsAliasRead{{files: maxTSAliasReads}, {bytes: maxTSAliasBytes}} {
+		if !s.tsMayHide("e.ts", nil, nil, &read) {
+			t.Errorf("past %+v: may hide = false", read)
 		}
 	}
 }

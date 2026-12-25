@@ -281,6 +281,7 @@ func (m *Manager) locations(ctx context.Context, p Position, method string, extr
 				return err
 			}
 			q.tsBuiltCaution(l, file)
+			q.tsSayHidden(false)
 		}
 		var raw json.RawMessage
 		if err := q.sess.conn.Call(ctx, method, params, &raw); err != nil {
@@ -783,6 +784,7 @@ func (m *Manager) Rename(ctx context.Context, p Position, newName string) (Renam
 		}
 		q.doubtful = len(res.Files) == 0 && len(res.Unsupported) == 0
 		q.tsAliasCaution(res.Files)
+		q.tsSayHidden(true)
 		return nil
 	})
 	res.Meta = meta
