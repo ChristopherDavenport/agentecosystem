@@ -11,8 +11,10 @@ versions may break the API.
 
 - `reader`: `js-test` reads the merged output of one run of vitest, jest or
   `node --test` (with `JSTestNodeReporter`) into counts, failures and
-  `Summary.Ran`, one result for each test. Output with no report is a
-  failure. `Options.Root` names files relative to the project.
+  `Summary.Ran`, one result for each title in a file (the worst, where two
+  tests share it). Output with no report is a failure, and so is a run of
+  node's that reports no test. `Options.Root` names files relative to the
+  project.
 - `checks`: a Node project's `test` check is read from its `package.json` as
   it was at the start: vitest (2 and later), jest (29 and later) or
   `node --test` called directly and judged by its report, one command for the

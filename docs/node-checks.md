@@ -190,12 +190,16 @@ Reads the merged output of one command:
 - the event lines of node's reporter, each with a fixed prefix.
 - **neither: one failure**, whose output is the end of what was printed.
 
-`Summary.Ran` holds one result a test: `Package` is the file, relative to
+`Summary.Ran` holds one result for each title in a file, the worst where two
+tests share it, while the counts have every test: `Package` is the file, relative to
 `Options.Root` where the path is under it, and `Test` the titles from the
 outermost `describe` joined by ` > `. A file that failed outside a test, or
 that node reports as a test of the file's own name with nothing under it, is
-a failure or, where it passed, a file that reported no test. `pending` in a
-failed vitest file is not a skip: the test did not run.
+a failure or, where it passed, a file that reported no test; a run of node's
+that reports no test at all is a failure. `pending` is a skip only in a file
+that passed and has a test that passed (vitest 2 says it of the tests in a
+`describe.todo`): elsewhere the test did not run, as when a worker was killed,
+and the file fails.
 
 ## Expected tests
 
