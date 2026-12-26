@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
@@ -51,6 +52,7 @@ type loading struct {
 	health    string
 	message   string
 	pulls     bool          // the server answers textDocument/diagnostic
+	unasked   atomic.Bool   // of a pyright: no line counts until it asks again
 	changed   chan struct{} // closed and replaced at each status
 	stopped   chan struct{} // closed when the manager ends the server
 	once      sync.Once
@@ -81,6 +83,11 @@ func (l *loading) status(params json.RawMessage, messageBytes int) {
 	if !p.Quiescent {
 		l.reloads++
 	}
+	l.wake()
+}
+
+// wake has every wait look again. The caller holds mu.
+func (l *loading) wake() {
 	close(l.changed)
 	l.changed = make(chan struct{})
 }
@@ -196,7 +203,7 @@ func (s *server) stillLoading(l *loading) error {
 	msg := s.describe() + " is still loading the project; ask again"
 	switch {
 	case !heard:
-		msg = s.describe() + " has not said that it loaded the project (it sent no experimental/serverStatus); ask again, and if it never sends that, its pair must not have AwaitQuiescent"
+		msg = s.describe() + " has not said that it loaded the project; ask again, and if it never says so, its pair must not have AwaitQuiescent or Pyright"
 	case health != "ok" && said != "":
 		msg += ". It says: " + said
 	}

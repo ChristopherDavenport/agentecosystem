@@ -222,6 +222,9 @@ func (s *server) prepare(ctx context.Context, sess session, file string) (behind
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 	behind, note = s.syncListing(ctx, sess)
+	if s.pair.Pyright {
+		s.pyReload(ctx, sess)
+	}
 	if sess.ts != nil {
 		// git's listing serves only to say what differs from the commit.
 		behind, note = s.tsSync(ctx, sess)
@@ -444,6 +447,7 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 			head = g.head
 		}
 		s.listing, s.head, s.baselined = cur, head, true
+		s.appeared = s.appeared || g.lost // what is new cannot be told
 		if g.lost {
 			return true, fmt.Sprintf("git no longer has the commit the language server was last told about (history was rewritten), so it may be behind; stopping it and starting it again gives it a fresh view (%s, then %s)", s.m.opts.StopHint, s.m.opts.StartHint)
 		}
@@ -487,6 +491,7 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		untracked[path.Join(s.pair.Dir, p)] = true
 	}
 	var movedWatched []watchedChange
+	var unsure []string // tracked files listed for the first time: new, or edited
 	for _, p := range g.moved {
 		rel := path.Join(s.pair.Dir, p)
 		if _, in := cur[rel]; in {
@@ -505,6 +510,8 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		typ := 2
 		if _, err := fs.Stat(s.m.ws.FS(), rel); errors.Is(err, fs.ErrNotExist) {
 			typ = 3
+		} else if s.covers(rel) {
+			unsure = append(unsure, rel)
 		}
 		movedWatched = append(movedWatched, watchedChange{URI: uri, Type: typ})
 	}
@@ -538,6 +545,15 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		case untracked[rel] && !inPrev:
 			typ = 1
 		}
+		// before is "" for a file not listed, or listed past the sync
+		// bound by name alone.
+		switch before := s.listing[rel]; {
+		case gone || !s.covers(rel):
+		case before == "absent" || before == "" && untracked[rel]:
+			s.appeared = true
+		case before == "":
+			unsure = append(unsure, rel)
+		}
 		watched = append(watched, watchedChange{URI: uri, Type: typ})
 	}
 	if len(watched) > 0 {
@@ -545,6 +561,7 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 			return true, noteUntold
 		}
 	}
+	s.appeared = s.appeared || s.pair.Pyright && s.pyAdded(ctx, s.head, unsure)
 	s.listing, s.head = cur, g.head
 	return false, ""
 }

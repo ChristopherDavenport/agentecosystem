@@ -9,6 +9,7 @@ versions may break the API.
 
 ### Added
 
+- `lsp.Pair.Pyright`, set on the shipped `python` pair.
 - The `pytest` reader: the JUnit report pytest writes to standard output, among
   what it prints. A report that is missing, broken or cut, or holds no test, a
   testcase with no name (`pytest.exit` in a test) and a source that fails are
@@ -27,6 +28,20 @@ versions may break the API.
   not definitive: no list of the tests that must run is made.
 - The uv ecosystem's `after_fetch` syncs every package, extra and group, so
   pytest is not removed after a fetch when it is not in the `dev` group.
+
+### Fixed
+
+- The Python language server (pyright):
+  - It reads the project's environment, `.venv` in the pair's directory, so
+    imports of installed packages resolve, and reads it again when the
+    packages change. With none, an answer says so. It runs that
+    environment's python, and no python from `PATH`.
+  - A query waits until pyright has found the project's files. Before, the
+    first `references` or `rename` after a start covered one file.
+  - Diagnostics are pulled: they are no longer old after an edit elsewhere,
+    or empty.
+  - The next answer after a file is made, or brought by a checkout, covers
+    it: pyright is told to list the project again and waited for.
 
 ## v0.0.9 - 2026-12-25
 

@@ -130,10 +130,17 @@ before writing code.
   `Pair.AwaitQuiescent`: a query waits in `loading.go` until the server says
   it is quiescent, and is unanswered when its bound passes first. A query's
   body may then run twice, so it starts its result afresh each time.
-- gopls, rust-analyzer and typescript-language-server are tested for real
-  (`TestGopls`, `TestRustAnalyzer`, the `TestTypeScript` tests, skipped
-  where they do not run); the other shipped command (`Shipped`), pyright,
-  is not.
+- pyright (`pyright.go`, `Pair.Pyright`) is given `.venv` under the pair's
+  directory through `workspace/configuration`, waits in `loading.go` for its
+  "Found N source files" log line and is pulled from for diagnostics. When
+  `.venv`'s site-packages changed or a file newly appeared (untracked, back
+  after a deletion, or added since the last HEAD; an edit is seen without
+  it), it is told to read its configuration again, which lists the files anew, and the line is
+  waited for again; only one after its next `workspace/configuration`
+  request counts.
+- gopls, rust-analyzer, typescript-language-server and pyright are tested
+  for real (`TestGopls`, `TestRustAnalyzer`, the `TestTypeScript` and
+  `TestPyright` tests, skipped where they do not run).
 
 ## Module
 

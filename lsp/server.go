@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,7 @@ import (
 type session struct {
 	conn *jsonrpc.Conn
 	gen  int
-	// load is nil unless the pair has AwaitQuiescent.
+	// load is nil unless the pair has AwaitQuiescent or Pyright.
 	load *loading
 	// ts is nil unless the server is a tsserver front (Pair.TSServer).
 	ts *tsState
@@ -62,6 +63,8 @@ type server struct {
 	listing   map[string]string
 	head      string // HEAD's object id at the last look
 	baselined bool
+	env       string // of a pyright's environment, as it was last told
+	appeared  bool   // a file has, that a pyright has not listed
 
 	dmu    sync.Mutex // guards the diagnostics state
 	pubSeq int
@@ -114,12 +117,11 @@ func (s *server) status() PairStatus {
 }
 
 func (s *server) describe() string {
-	where := "the workspace root"
-	if s.pair.Dir != "" {
-		where = s.pair.Dir
-	}
-	return fmt.Sprintf("the %s language server (%s) in %s", s.pair.Ecosystem, strings.Join(s.pair.Command, " "), where)
+	return fmt.Sprintf("the %s language server (%s) in %s", s.pair.Ecosystem, strings.Join(s.pair.Command, " "), s.where())
 }
+
+// where names the pair's directory in a message.
+func (s *server) where() string { return cmp.Or(s.pair.Dir, "the workspace root") }
 
 // allowed asks the policy whether the server may be started. A nil
 // return means it may, a *notAnswered that it may not, and the
@@ -391,15 +393,23 @@ func (s *server) run(ctx context.Context, gen int) {
 		return
 	}
 	var load *loading
+	var opts []jsonrpc.Option
 	handle := s.notification
-	if s.pair.AwaitQuiescent {
+	if s.pair.AwaitQuiescent || s.pair.Pyright {
 		load = newLoading()
 		handle = func(method string, params json.RawMessage) {
-			if method == "experimental/serverStatus" {
+			switch {
+			case s.pair.Pyright:
+				load.scanned(method, params)
+			case method == "experimental/serverStatus":
 				load.status(params, m.opts.MaxFailureBytes)
 				return
 			}
 			s.notification(method, params)
+		}
+		if s.pair.Pyright {
+			load.setPulls() // it answers pulls, which initialize's answer does not offer
+			opts = append(opts, jsonrpc.WithRequestHandler(s.pyRequests(load)))
 		}
 	}
 	var ts *tsState
@@ -412,7 +422,7 @@ func (s *server) run(ctx context.Context, gen int) {
 			}
 		}
 	}
-	conn := jsonrpc.NewConn(proc.Stdout(), proc.Stdin(), jsonrpc.WithNotificationHandler(handle))
+	conn := jsonrpc.NewConn(proc.Stdout(), proc.Stdin(), append(opts, jsonrpc.WithNotificationHandler(handle))...)
 
 	s.mu.Lock()
 	current := s.gen == gen && s.state == StateStarting
@@ -431,6 +441,9 @@ func (s *server) run(ctx context.Context, gen int) {
 	s.listing = nil
 	s.head = ""
 	s.baselined = false
+	if s.pair.Pyright {
+		s.env, s.appeared = s.pyEnv(), false // before the server looks
+	}
 	s.syncMu.Unlock()
 	s.dmu.Lock()
 	s.diags = map[string]*published{}
@@ -648,6 +661,11 @@ func (s *server) initializeParams() map[string]any {
 	}
 	if s.pair.AwaitQuiescent {
 		params["capabilities"].(map[string]any)["experimental"] = map[string]any{"serverStatusNotification": true}
+	}
+	if s.pair.Pyright {
+		caps := params["capabilities"].(map[string]any)
+		caps["textDocument"].(map[string]any)["diagnostic"] = map[string]any{"dynamicRegistration": false}
+		caps["workspace"].(map[string]any)["configuration"] = true
 	}
 	if len(s.pair.InitializationOptions) > 0 {
 		params["initializationOptions"] = s.pair.InitializationOptions
