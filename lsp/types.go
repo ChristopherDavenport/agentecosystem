@@ -92,6 +92,14 @@ type Pair struct {
 	// the file as it is now, what tsserver says it renames. Few documents
 	// are held open, and one query at a time is asked of such a server.
 	TSServer bool `json:"tsserver,omitempty"`
+	// Pyright says that the server is pyright-langserver. It is given .venv
+	// under Dir as its environment, there or not: with none it runs no python,
+	// installed packages do not resolve and an answer says so. A query waits,
+	// as with AwaitQuiescent, for its log line that the files are listed, and
+	// again after it is told to read its configuration, which it is when that
+	// environment's packages change or a file newly appears. Diagnostics are
+	// pulled.
+	Pyright bool `json:"pyright,omitempty"`
 	// InitializationOptions, when not empty, is sent as initialize's
 	// initializationOptions. It must be JSON.
 	InitializationOptions json.RawMessage `json:"initializationOptions,omitempty"`

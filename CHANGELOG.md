@@ -5,6 +5,26 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- `lsp.Pair.Pyright`, set on the shipped `python` pair.
+
+### Fixed
+
+- The Python language server (pyright):
+  - It reads the project's environment, `.venv` in the pair's directory, so
+    imports of installed packages resolve, and reads it again when the
+    packages change. With none, an answer says so. It runs that
+    environment's python, and no python from `PATH`.
+  - A query waits until pyright has found the project's files. Before, the
+    first `references` or `rename` after a start covered one file.
+  - Diagnostics are pulled: they are no longer old after an edit elsewhere,
+    or empty.
+  - The next answer after a file is made, or brought by a checkout, covers
+    it: pyright is told to list the project again and waited for.
+
 ## v0.0.9 - 2026-12-25
 
 ### Added

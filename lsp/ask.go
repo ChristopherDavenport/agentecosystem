@@ -104,6 +104,7 @@ func (m *Manager) askServer(ctx context.Context, s *server, file string, noWait 
 	}
 	if err == nil {
 		caution = beside(caution, s.tsCaution(sess.ts, file))
+		caution = beside(caution, s.pyCaution())
 		if u := s.tsUnaliased(about, file); !strings.Contains(meta.Message, u) {
 			caution = beside(caution, u)
 		}

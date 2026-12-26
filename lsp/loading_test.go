@@ -165,7 +165,7 @@ func TestLoadingBoundPasses(t *testing.T) {
 		say   bool // whether the server says it is loading, or nothing
 		words string
 	}{
-		{"never any status", false, "has not said that it loaded the project (it sent no experimental/serverStatus)"},
+		{"never any status", false, "has not said that it loaded the project; ask again"},
 		{"loading", true, "still loading the project; ask again"},
 	}
 	for _, tt := range tests {

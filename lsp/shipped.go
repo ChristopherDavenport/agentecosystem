@@ -7,9 +7,12 @@ import "encoding/json"
 // serves the workspace root; a caller sets Dir for a project that keeps
 // its code in a directory.
 //
-// Only gopls, rust-analyzer and typescript-language-server have been run
-// against this package. The other commands are the servers' usual command
-// lines, untested here.
+// gopls, rust-analyzer, typescript-language-server and pyright-langserver
+// have been run against this package.
+//
+// pyright's pair has Pyright. Its .venv is made by uv sync (a uv workspace's
+// is at its root) and is read as Unix lays it out: Windows' Scripts and Lib
+// are not.
 //
 // rust-analyzer loads the project after it has started, so its pair has
 // AwaitQuiescent. Its pair also turns off checkOnSave: the cargo check
@@ -115,6 +118,7 @@ func Shipped() map[string]Pair {
 			Command:    []string{"pyright-langserver", "--stdio"},
 			Globs:      []string{"**/*.py"},
 			LanguageID: "python",
+			Pyright:    true,
 		},
 	}
 }

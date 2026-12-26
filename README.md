@@ -28,7 +28,9 @@ Status: before v1.0.0. What is built is below, what is planned after it.
   switch changed; files git ignores stay unseen. A
   diagnostics answer says which files the server has not answered for.
   `lsp.Shipped()` has the default pairs for Go, Rust, TypeScript and
-  Python; pyright alone has not been run. See [Rust](#rust) and
+  Python. pyright reads the environment at `.venv` in the project's
+  directory (`uv sync` makes it); without one, installed packages do not
+  resolve and an answer says so. See [Rust](#rust) and
   [Node](#node) for what their servers need.
 - `lsp.Discover`: finds the pairs a place has from its marker files
   (`go.mod`, `Cargo.toml`, `tsconfig.json`/`package.json`,
