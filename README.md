@@ -45,8 +45,8 @@ Status: before v1.0.0. What is built is below, what is planned after it.
 - `checks`: the checks an ecosystem gets with no configuration. `Shipped`
   has, for Go, a `test` check (build the tests at the pin, run
   `go test -json`, lay the person's `*_test.go` and `testdata` back) and
-  a `vet` check; for Rust and Node, a `test` check ([Rust](#rust),
-  [Node](#node)); and the usual test command for Python (unrun here).
+  a `vet` check; for Rust, Node and Python, a `test` check ([Rust](#rust),
+  [Node](#node), [Python](#python)).
   `Discover` finds a tree's projects by marker files and names one check each (`go-test`, `go-test-tools`), moving its
   paths under the project's directory.
   For Go, `Discover` also lists the tests the person's files declare
@@ -59,8 +59,8 @@ Status: before v1.0.0. What is built is below, what is planned after it.
   depth, in its repository, as `Discover` would. A check's name depends on the
   directory alone, and a Node project gets none.
 - `reader`: bounded readers for what a check prints (`exit`,
-  `go-test-json`, `cargo-test`, `js-test`, `tap`, `junit`), giving counts and the
-  failing tests.
+  `go-test-json`, `cargo-test`, `js-test`, `tap`, `junit`, `pytest`), giving
+  counts and the failing tests.
   The text is the project's own: untrusted.
 - `project`: a project's own `workspace.md` as plain data (`File`,
   `Check`), with `Validate`, `Check.Plan`, the naming of the checks of a
@@ -172,6 +172,38 @@ The language server is `typescript-language-server`. It needs Node.js, a
 TypeScript with a `tsserver` (the project's own, or one beside the server;
 TypeScript 7 has none) and the project's dependencies installed; an answer
 that may be short says so. At most 30 TypeScript projects are searched.
+
+## Python
+
+The `python-test` check runs `python -m pytest` in the project's own uv
+environment (`.venv`), with the `tests` directories, the test files, every
+`conftest.py` and pytest's own files (`pytest.toml`, `pytest.ini` and their
+dotted names) laid back from the start, and goes by the JUnit report pytest
+writes to its output. A run that ends early has no report, or a test in it with
+no name, and does not pass. It needs pytest 5.1 or later.
+
+- It is for a uv project whose `uv.lock` holds pytest. A pip or poetry project
+  gets no check, and a member of a uv workspace gets none of its own: the
+  root's run collects its tests.
+- A project that declares conflicting extras or groups gets no check. A fetch
+  asks for all of them there too: uv refuses conflicting extras, as the fetch's
+  own command did before, and installs both of conflicting groups.
+- No list of the tests that must run is made yet, so a pass is not definitive.
+- In a place made for the run, `Default.Setup` installs everything first
+  (`uv sync --frozen --all-packages --all-extras --all-groups`, offline), at
+  every run, which is slow for a large environment. In place nothing is
+  installed, and a missing `.venv` is an error.
+- A project's own pytest options keep their meaning, but `--stepwise`,
+  `-p no:capture`, `-p no:junitxml` and `-c` among them are not supported.
+  Two members with test files of one name are refused by pytest itself.
+- When the project has no pytest configuration of its own, one in a `tox.ini`,
+  `setup.cfg` or `pyproject.toml` above it can take over.
+- With `pytest-rerunfailures`, each attempt that is run again is counted as a
+  pass.
+- A test that writes a report of its own and ends the run with status 0 is not
+  defended against. Nor is `pytest.exit(returncode=0)` in a `conftest.py` hook,
+  which leaves no trace in the report: both stay open until there is a list of
+  the tests that must run.
 
 ## Planned
 

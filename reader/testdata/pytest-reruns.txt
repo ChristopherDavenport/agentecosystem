@@ -1,0 +1,42 @@
+============================= test session starts ==============================
+platform linux -- Python 3.14.7, pytest-9.2.0, pluggy-1.7.0
+rootdir: /tmp/pytrial/c/p7_reruns_override
+configfile: pyproject.toml
+plugins: cov-7.1.0, rerunfailures-16.7, asyncio-1.5.0, xdist-3.9.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 5 items
+
+tests/test_a.py RRF.RRF.R.                                               [100%]<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="0" tests="5" time="0.059" timestamp="2026-12-25T14:28:14.121343-08:00" hostname="host"><testcase classname="tests.test_a" name="test_1_bad" time="0.001" /><testcase classname="tests.test_a" name="test_1_bad" time="0.001" /><testcase classname="tests.test_a" name="test_1_bad" time="0.000"><failure message="assert 0">&gt;   def test_1_bad(): assert 0
+                      ^^^^^^^^
+E   assert 0
+
+tests/test_a.py:2: AssertionError</failure></testcase><testcase classname="tests.test_a" name="test_2_print" time="0.000" /><testcase classname="tests.test_a" name="test_3_bad" time="0.000" /><testcase classname="tests.test_a" name="test_3_bad" time="0.000" /><testcase classname="tests.test_a" name="test_3_bad" time="0.000"><failure message="assert 0">&gt;   def test_3_bad(): assert 0
+                      ^^^^^^^^
+E   assert 0
+
+tests/test_a.py:6: AssertionError</failure></testcase><testcase classname="tests.test_a" name="test_4_opt" time="0.000" /><testcase classname="tests.test_a" name="test_5_flaky" time="0.000" /><testcase classname="tests.test_a" name="test_5_flaky" time="0.000" /></testsuite></testsuites>
+
+=================================== FAILURES ===================================
+__________________________________ test_1_bad __________________________________
+
+>   def test_1_bad(): assert 0
+                      ^^^^^^^^
+E   assert 0
+
+tests/test_a.py:2: AssertionError
+__________________________________ test_3_bad __________________________________
+
+>   def test_3_bad(): assert 0
+                      ^^^^^^^^
+E   assert 0
+
+tests/test_a.py:6: AssertionError
+----------------------- generated xml file: /dev/stdout ------------------------
+=========================== short test summary info ============================
+FAILED tests/test_a.py::test_1_bad - assert 0
+FAILED tests/test_a.py::test_3_bad - assert 0
+===================== 2 failed, 3 passed, 5 rerun in 0.05s =====================
+/tmp/pytrial/ptz/.venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))

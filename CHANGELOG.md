@@ -5,6 +5,29 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- The `pytest` reader: the JUnit report pytest writes to standard output, among
+  what it prints. A report that is missing, broken or cut, or holds no test, a
+  testcase with no name (`pytest.exit` in a test) and a source that fails are
+  each a failure and no error.
+
+### Changed
+
+- The Python check runs pytest in the project's uv environment
+  (`uv run --frozen --no-sync --python .venv/bin/python python -m pytest`) and
+  reads its report with the `pytest` reader, where it ran whatever `python` was
+  on `PATH` and judged by the exit status. It is derived only for a uv project
+  whose `uv.lock` holds pytest and declares no conflicting extras or groups;
+  `Report.Skipped` says why another gets none. It has `Setup`, which a place
+  made for the run needs, and `pytest.toml`, `pytest.ini` and their dotted names
+  are laid back, or removed where the tree had none. A pass is
+  not definitive: no list of the tests that must run is made.
+- The uv ecosystem's `after_fetch` syncs every package, extra and group, so
+  pytest is not removed after a fetch when it is not in the `dev` group.
+
 ## v0.0.9 - 2026-12-25
 
 ### Added

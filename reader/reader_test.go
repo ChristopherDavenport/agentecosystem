@@ -230,7 +230,7 @@ func TestExitAndNames(t *testing.T) {
 	if err != nil || s.Passed != 0 || s.Failed != 0 {
 		t.Fatalf("summary = %+v, %v", s, err)
 	}
-	if got := strings.Join(Names(), ","); got != "cargo-test,exit,go-test-json,js-test,junit,tap" {
+	if got := strings.Join(Names(), ","); got != "cargo-test,exit,go-test-json,js-test,junit,pytest,tap" {
 		t.Fatalf("names = %s", got)
 	}
 	if _, err := Read("nope", strings.NewReader(""), Options{}); err == nil {

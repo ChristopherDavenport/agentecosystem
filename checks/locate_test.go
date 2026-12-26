@@ -21,7 +21,8 @@ func TestLocateEqualsDiscover(t *testing.T) {
 		".git/HEAD", "go.work", "go.mod", "a_test.go", "tools/go.mod", "tools/t_test.go",
 		"rs/Cargo.toml", "rs/m/Cargo.toml", "rs/m/tests/t.rs",
 		"a/b/go.mod", "a-b/go.mod",
-		"both/go.mod", "both/pyproject.toml",
+		"both/go.mod", "both/pyproject.toml", "both/uv.lock",
+		"sub/repo/pyproject.toml", "sub/repo/uv.lock",
 	)
 	// And repositories beside it in it: a worktree, whose .git is a file.
 	fsys[".worktrees/wt/.git"] = &fstest.MapFile{Data: []byte("gitdir: elsewhere\n")}
@@ -70,7 +71,7 @@ func TestLocate(t *testing.T) {
 		".worktrees/wt/go.mod", ".worktrees/wt/pkg/x.go",
 		"two/.git/HEAD", "two/README.md", "two/x/y.txt",
 		"none/go.mod", "none/sub/x.go",
-		"both/.git/HEAD", "both/go.mod", "both/requirements.txt",
+		"both/.git/HEAD", "both/go.mod", "both/requirements.txt", "both/pyproject.toml", "both/uv.lock",
 		"rs/.git/HEAD", "rs/Cargo.toml", "rs/m/Cargo.toml", "rs/m/src/lib.rs", "rs/m/gocode/go.mod", "rs/m/gocode/x.go",
 		"web/.git/HEAD", "web/go.mod", "web/app/package.json", "web/app/sub/tsconfig.json", "web/app/sub/x.ts",
 		"web/mixed/go.mod", "web/mixed/package.json", "web/ts/tsconfig.json", "web/ts/x.ts",

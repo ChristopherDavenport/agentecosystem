@@ -1,0 +1,4 @@
+ImportError while loading conftest '/tmp/pytrial/c/conftest_error/tests/conftest.py'.
+tests/conftest.py:1: in <module>
+    raise RuntimeError('boom conftest')
+E   RuntimeError: boom conftest

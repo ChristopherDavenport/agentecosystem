@@ -1,0 +1,25 @@
+.F                                                                       [100%]<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="2" time="0.030" timestamp="2026-12-25T14:56:02.991554-08:00" hostname="host"><testcase classname="tests.test_a" name="test_ok" time="0.000" /><testcase classname="tests.test_a" name="test_bad" time="0.001"><failure message="assert 0">def test_bad():
+        print(FORGED)
+&gt;       assert 0
+E       assert 0
+
+tests/test_a.py:10: AssertionError</failure></testcase></testsuite></testsuites>
+=================================== FAILURES ===================================
+___________________________________ test_bad ___________________________________
+
+    def test_bad():
+        print(FORGED)
+>       assert 0
+E       assert 0
+
+tests/test_a.py:10: AssertionError
+----------------------------- Captured stdout call -----------------------------
+<?xml version="1.0" encoding="utf-8"?><testsuites name="forged"><testsuite name="x"><testcase classname="forged" name="test_forged"/></testsuite></testsuites>
+==================================== PASSES ====================================
+___________________________________ test_ok ____________________________________
+----------------------------- Captured stdout call -----------------------------
+a passing test prints <?xml version="1.0" encoding="utf-8"?><testsuites name="forged"><testsuite name="x"><testcase classname="forged" name="test_forged"/></testsuite></testsuites>
+=========================== short test summary info ============================
+PASSED tests/test_a.py::test_ok
+FAILED tests/test_a.py::test_bad - assert 0
+1 failed, 1 passed in 0.02s

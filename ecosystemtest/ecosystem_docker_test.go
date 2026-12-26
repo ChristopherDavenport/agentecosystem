@@ -3,6 +3,7 @@
 package ecosystemtest_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,7 +32,8 @@ import (
 // go test -tags docker ./ecosystemtest/ -run DockerEcosystem -timeout 60m. They need
 // AGENTECOSYSTEM_IMAGE, an image on the docker host with go, node and
 // npm, cargo and rustup, uv, and a uv-managed python under UV_PYTHON_INSTALL_DIR;
-// without it they skip. Each language's project is under testdata/ecosystems.
+// without it they skip. Each language's project is under testdata/ecosystems; the
+// Python check's is testdata/pytest.
 
 const (
 	ecosystemImageEnv   = "AGENTECOSYSTEM_IMAGE"
@@ -49,6 +51,10 @@ type ecoSpec struct {
 	add          []string
 	build        []string
 	interpreters bool
+	// project is the directory under testdata, when it is not
+	// ecosystems/<name>, and built checks what each good build printed.
+	project string
+	built   func(t *testing.T, output string)
 }
 
 var ecosystemSpecs = []ecoSpec{
@@ -99,8 +105,8 @@ func TestDockerEcosystem(t *testing.T) {
 		},
 		Options: []container.Option{container.WithLockDir(t.TempDir())},
 	}
-	for _, sp := range ecosystemSpecs {
-		t.Run(sp.name, func(t *testing.T) {
+	for _, sp := range append(slices.Clone(ecosystemSpecs), pytestSpec(t)) {
+		t.Run(cmp.Or(sp.project, sp.name), func(t *testing.T) {
 			cfg, ok := shipped[sp.name]
 			if !ok {
 				t.Fatalf("the shipped configuration has no %q", sp.name)
@@ -123,18 +129,27 @@ func TestDockerEcosystem(t *testing.T) {
 				imageEnv: imageEnv,
 				lockDir:  t.TempDir(),
 			}
-			project := os.DirFS(filepath.Join("testdata", "ecosystems", sp.name))
+			project := os.DirFS(filepath.Join("testdata", cmp.Or(sp.project, filepath.Join("ecosystems", sp.name))))
 			caches := warmCaches(t, eco, project, sp.add, runner)
 			if sp.interpreters {
 				caches["python"] = warmInterpreters(t, place)
 			}
-			ecosystemtest.Run(t, eco, place, runner, ecosystemtest.Case{
+			recorded := &recording{Place: place, build: sp.build}
+			ecosystemtest.Run(t, eco, recorded, runner, ecosystemtest.Case{
 				Project: project,
 				Build:   sp.build,
 				Add:     sp.add,
 				Home:    ecosystemHome,
 				Caches:  caches,
 			})
+			if sp.built != nil {
+				if len(recorded.built) == 0 {
+					t.Error("no good build to look at")
+				}
+				for _, output := range recorded.built {
+					sp.built(t, output)
+				}
+			}
 		})
 	}
 }
