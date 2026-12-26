@@ -23,7 +23,8 @@ import (
 // Each Derived is what Discover gives for that directory, but for its name,
 // which depends on the ecosystem, kind and directory alone: it can equal the name of another
 // directory's check, and the caller refuses a name it already has. A Node
-// project gets no check: rep.Skipped says so.
+// project gets no check: rep.Skipped says so, as it does for a Python project
+// that Discover would skip.
 func Locate(ctx context.Context, fsys fs.FS, dir string, opts Options) ([]Derived, Report, error) {
 	var rep Report
 	shipped := Shipped()
@@ -47,11 +48,17 @@ func Locate(ctx context.Context, fsys fs.FS, dir string, opts Options) ([]Derive
 		if d, ok := found[eco]; !ok || d != deepest {
 			continue
 		}
+		why := ""
 		switch {
-		case eco != "typescript":
+		case eco == "typescript" && opts.wants("test"):
+			why = "a Node project's check is derived only by Discover, since its plan is read from a script that may have changed since"
+		case eco == "python" && opts.wants("test"):
+			why = pythonSkip(fsys, deepest)
+		}
+		if why != "" {
+			rep.skip([][2]string{{deepest, why}})
+		} else if eco != "typescript" {
 			items = opts.items(items, eco, deepest, shipped[eco])
-		case opts.wants("test"):
-			rep.skip([][2]string{{deepest, "a Node project's check is derived only by Discover, since its plan is read from a script that may have changed since"}})
 		}
 	}
 	return derive(fsys, items, 0, &rep), rep, nil

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,10 +20,17 @@ import (
 	"github.com/ChristopherDavenport/agentecosystem/reader"
 )
 
+// pytestLock is a uv.lock that holds pytest.
+const pytestLock = "version = 1\n\n[[package]]\nname = \"pytest\"\nversion = \"9.2.0\"\n"
+
+// tree is a tree of empty files, but a uv.lock is pytestLock.
 func tree(files ...string) fstest.MapFS {
 	m := fstest.MapFS{}
 	for _, f := range files {
 		m[f] = &fstest.MapFile{}
+		if path.Base(f) == "uv.lock" {
+			m[f].Data = []byte(pytestLock)
+		}
 	}
 	return m
 }
@@ -63,8 +71,8 @@ func TestShippedAreValid(t *testing.T) {
 					t.Errorf("%s: %v", id, err)
 				}
 			}
-			if d.Tested != ((eco == "go" || eco == "rust") && d.Kind == "test") {
-				t.Errorf("%s: only the go and rust test checks are run for real", id)
+			if d.Tested != ((eco == "go" || eco == "rust" || eco == "python") && d.Kind == "test") {
+				t.Errorf("%s: only the go, rust and python test checks are run for real", id)
 			}
 		}
 	}
@@ -90,10 +98,10 @@ func TestDiscover(t *testing.T) {
 		{"go.work: a check for each module", []string{"go.work", "go.mod", "a/go.mod", "b/go.mod"}, Options{Kinds: []string{"test"}}, "go-test,go-test-a,go-test-b"},
 		// An empty package.json has no test script; node_test.go has the rest.
 		{"mixed go and node", []string{"go.mod", "web/package.json", "web/tsconfig.json"}, Options{Kinds: []string{"test"}}, "go-test"},
-		{"only the enabled", []string{"go.mod", "Cargo.toml", "pyproject.toml"}, Options{Enabled: []string{"rust", "python"}}, "python-test,rust-test"},
+		{"only the enabled", []string{"go.mod", "Cargo.toml", "pyproject.toml", "uv.lock"}, Options{Enabled: []string{"rust", "python"}}, "python-test,rust-test"},
 		{"all by name", []string{"Cargo.toml"}, Options{Enabled: []string{"all"}}, "rust-test"},
 		{"skipped directories", []string{"vendor/go.mod", "node_modules/p/go.mod", "ok/go.mod"}, Options{Kinds: []string{"test"}}, "go-test-ok"},
-		{"python nest is one project", []string{"pyproject.toml", "sub/pyproject.toml"}, Options{}, "python-test"},
+		{"python nest is one project", []string{"pyproject.toml", "uv.lock", "sub/pyproject.toml"}, Options{}, "python-test"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
