@@ -5,6 +5,26 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- `lsp.Discover`, `lsp.Locate`, `checks.Discover`, `checks.Locate` and
+  `project.Find` look behind a symbolic link that the workspace follows out of
+  it (agentworkspace's `FollowsDir`: `Local` with `WithFollowLinks`), and name
+  what they find by the link. Any other link to a directory is passed over, as
+  before.
+
+### Changed
+
+- A language server is told of the changes in every repository its directory
+  holds, when that directory is in none itself, and in those it links to: a
+  `go.work` beside the repositories it names no longer has every answer marked
+  `Behind`, nor an edit in one repository missed by a question in another.
+  `Behind` stays when the server covers files that are in no repository, or
+  there are more than 32.
+- Requires agentworkspace v0.0.33.
+
 ## v0.0.10 - 2026-12-25
 
 ### Added

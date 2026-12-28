@@ -116,12 +116,14 @@ before writing code.
   `Exec`, never the host's file system.
 - `lsp.Discover` finds a place's pairs from marker files (go.mod, Cargo.toml,
   tsconfig.json or package.json, pyproject.toml, setup.py or
-  requirements.txt) through `FS()` alone: it follows no symlinked directory,
+  requirements.txt) through `FS()` alone: it follows no symlinked directory
+  but those `agentworkspace.FollowsDir` names,
   reads no file but a root `go.work` (64 KiB), and is bounded in depth,
   directories and pairs, with a report of what was cut. `Manager.Pairs`
   lists a manager's pairs; a manager may have none.
 - `lsp.Locate` finds the pair of one file when it is asked about, in the
-  file's repository (the nearest `.git`): through no link, and with no
+  file's repository (the nearest `.git`): through no link discovery does not
+  follow, and with no
   directory `walk` skips by name anywhere on the path. It takes any `.git`
   and reads no ignore rules; the caller asks git. `Manager.Add` adds the
   pair, at most 16 of them. The list of servers is copy-on-write: a method
@@ -130,6 +132,9 @@ before writing code.
   `Pair.AwaitQuiescent`: a query waits in `loading.go` until the server says
   it is quiescent, and is unanswered when its bound passes first. A query's
   body may then run twice, so it starts its result afresh each time.
+- What changed is listed by git in each repository the pair's directory holds
+  or links to (`findRepos` in `sync.go`); an answer is `Behind` while the
+  server covers files that are in none.
 - pyright (`pyright.go`, `Pair.Pyright`) is given `.venv` under the pair's
   directory through `workspace/configuration`, waits in `loading.go` for its
   "Found N source files" log line and is pulled from for diagnostics. When

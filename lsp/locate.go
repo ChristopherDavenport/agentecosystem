@@ -19,7 +19,8 @@ import (
 //
 // The repository is the nearest directory at or above the file that holds
 // a .git, a file or a directory, within the workspace. There is none for a
-// file outside a repository or reached through a symbolic link. A directory
+// file outside a repository or reached through a symbolic link that Discover
+// does not follow. A directory
 // Skip names (node_modules, vendor and the rest by default) gives none
 // anywhere on the file's path, above the .git too, and one that starts with
 // "." gives none below it. Go: the nearest go.mod; but the workspace root,

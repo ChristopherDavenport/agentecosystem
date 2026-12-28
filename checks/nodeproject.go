@@ -39,7 +39,8 @@ var nodeLockfiles = []string{"pnpm-lock.yaml", "npm-shrinkwrap.json", "package-l
 var otherLockfiles = []string{"yarn.lock", "bun.lock", "bun.lockb"}
 
 // nodeTree reads each directory of the tree once. A symbolic link is neither
-// a file nor a directory here, so nothing outside the tree is read.
+// a file nor a directory here, so nothing outside the tree is read, but for a
+// link the walk enters (agentworkspace.FollowsDir), which is a directory.
 type nodeTree struct {
 	fsys   fs.FS
 	listed map[string]nodeListing
@@ -102,10 +103,11 @@ func (t *nodeTree) isDir(dir string) bool {
 		if dir == "" {
 			break
 		}
-		if e, _ := t.entry(at, seg); e == nil || !e.IsDir() {
+		e, _ := t.entry(at, seg)
+		at = path.Join(at, seg)
+		if e == nil || !e.IsDir() && !agentworkspace.FollowsDir(t.fsys, at) {
 			return false
 		}
-		at = path.Join(at, seg)
 	}
 	return true
 }

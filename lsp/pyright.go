@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ChristopherDavenport/agentecosystem/internal/walk"
 	"github.com/ChristopherDavenport/agentecosystem/lsp/internal/jsonrpc"
 )
 
@@ -99,17 +100,23 @@ func (s *server) pyEnv() string {
 	return b.String()
 }
 
-// pyAdded says whether git has added one of files since head. An edited file
-// is seen at once, and a reload would drop what pyright has worked out.
-func (s *server) pyAdded(ctx context.Context, head string, files []string) bool {
+// pyAdded says whether git has added one of files since heads, each
+// repository's. An edited file is seen at once, and a reload would drop what
+// pyright has worked out.
+func (s *server) pyAdded(ctx context.Context, heads map[string]string, files []string) bool {
 	if len(files) == 0 {
 		return false
 	}
-	out, code, ok := s.git(ctx, "diff", "--name-only", "--no-renames", "--diff-filter=A", "--relative", "-z", head)
-	if !ok || code != 0 {
-		return true
+	for dir, head := range heads {
+		if !slices.ContainsFunc(files, func(f string) bool { return walk.Within(f, dir) }) {
+			continue
+		}
+		out, code, ok := s.gitIn(ctx, dir, "diff", "--name-only", "--no-renames", "--diff-filter=A", "--relative", "-z", head)
+		if !ok || code != 0 || slices.ContainsFunc(splitNUL(out), func(p string) bool { return slices.Contains(files, path.Join(dir, p)) }) {
+			return true
+		}
 	}
-	return slices.ContainsFunc(splitNUL(out), func(p string) bool { return slices.Contains(files, path.Join(s.pair.Dir, p)) })
+	return false
 }
 
 // pyReload has pyright read its configuration again, and with it list the

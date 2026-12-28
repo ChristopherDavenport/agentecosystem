@@ -103,7 +103,7 @@ A closed list; every other key, at any level, is refused.
 ## Finding the files, and the body
 
 `project.Find` finds the files with the walk that finds ecosystems (its
-skips and bounds on depth and count; no symbolic link is followed): files
+skips and bounds on depth and count; no symbolic link is followed but one the workspace is set to follow out of it): files
 over 256 KiB or past 16 are reported as skipped. `project.BodyBlock` is the
 body as it is shown: control, bidirectional and invisible characters
 removed, clipped at a line end, every line prefixed with `  | ` so it

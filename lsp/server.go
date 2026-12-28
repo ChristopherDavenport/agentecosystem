@@ -61,7 +61,8 @@ type server struct {
 	docs      map[string]*document
 	uses      int // counts the queries that named a document
 	listing   map[string]string
-	head      string // HEAD's object id at the last look
+	repos     repoDirs          // whose changes the listing is of
+	heads     map[string]string // each one's HEAD, an object id, at the last look
 	baselined bool
 	env       string // of a pyright's environment, as it was last told
 	appeared  bool   // a file has, that a pyright has not listed
@@ -439,7 +440,7 @@ func (s *server) run(ctx context.Context, gen int) {
 	s.syncMu.Lock()
 	s.docs = map[string]*document{}
 	s.listing = nil
-	s.head = ""
+	s.repos, s.heads = repoDirs{}, nil
 	s.baselined = false
 	if s.pair.Pyright {
 		s.env, s.appeared = s.pyEnv(), false // before the server looks

@@ -16,7 +16,7 @@ import (
 // (a .git, a directory or a file): of the enabled ecosystems' projects there, a
 // Go one the nearest go.mod, a Node one the nearest package.json and the others
 // the top-most marker, those in the deepest directory. A go.work changes nothing. There is none through a
-// symbolic link, with a directory opts.Skip names anywhere on the path, or with
+// symbolic link that Discover does not follow, with a directory opts.Skip names anywhere on the path, or with
 // one starting "." below the repository, and none for an invalid path. The
 // bounds MaxDepth, MaxDirs, MaxEntries and MaxChecks do not apply.
 //

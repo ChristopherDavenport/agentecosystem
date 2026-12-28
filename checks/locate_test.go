@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/ChristopherDavenport/agentworkspace"
 )
 
 // Each project Discover finds, Locate finds from its directory, and gives what
@@ -207,5 +209,52 @@ func TestLocateDoesNotFollowLinks(t *testing.T) {
 		if err != nil || names(ds) != want {
 			t.Errorf("Locate(%q) = %q, %v; want %q", dir, names(ds), err, want)
 		}
+	}
+}
+
+// Behind a link the tree's file system follows, a project gets its checks under
+// the link's name, whatever it is asked with.
+func TestChecksBehindAFollowedLink(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for f, text := range map[string]string{
+		"clones/a/.git/HEAD": "", "clones/a/go.mod": "module a\n", "clones/a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\n",
+		"clones/web/.git/HEAD": "", "clones/web/package.json": `{"scripts":{"test":"node --test"}}`, "clones/web/package-lock.json": `{"lockfileVersion":3,"packages":{"":{}}}`,
+		"clones/web/x.test.js": "import test from \"node:test\";\ntest(\"x\", () => {});\n",
+		"clones/other/go.mod":  "module other\n", "work/go.work": "go 1.22\n",
+	} {
+		f = filepath.Join(base, f)
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, r := range []string{"a", "web"} {
+		if err := os.Symlink(filepath.Join(base, "clones", r), filepath.Join(base, "work", r)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, err := agentworkspace.NewLocal(filepath.Join(base, "work"), nil, agentworkspace.WithFollowLinks(filepath.Join(base, "clones")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	ds, rep, err := Discover(context.Background(), ws.FS(), Options{Kinds: []string{"test"}})
+	if want := "go-test-a,typescript-test-web"; err != nil || names(ds) != want {
+		t.Fatalf("Discover = %q, %+v, %v; want %q", names(ds), rep, err, want)
+	}
+	if d := ds[0]; d.Dir != "a" || d.Default.Plan.Run[0].Dir != "a" || len(d.Default.Expect) != 1 {
+		t.Errorf("a = %+v", d)
+	}
+	if d := ds[1]; len(d.Default.Expect) != 1 || !strings.HasPrefix(d.Default.Expect[0].Package, "web/") {
+		t.Errorf("web expects %+v, %q", d.Default.Expect, d.Default.ExpectNotes)
+	}
+	ds, _, err = Locate(context.Background(), ws.FS(), "a", Options{Kinds: []string{"test"}})
+	if err != nil || names(ds) != "go-test-a" {
+		t.Errorf("Locate = %q, %v", names(ds), err)
 	}
 }

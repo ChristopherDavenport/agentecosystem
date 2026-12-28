@@ -8,6 +8,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/ChristopherDavenport/agentworkspace"
 )
 
 // tsserver watches the disk, but answers from before a change for a moment
@@ -88,7 +90,9 @@ func (s *server) tsScan(ctx context.Context) (stamps map[string]tsStamp, complet
 	defer cancel()
 	stamps, complete = map[string]tsStamp{}, true
 	entries := 0
-	err := fs.WalkDir(s.m.ws.FS(), base, func(p string, d fs.DirEntry, err error) error {
+	fsys := s.m.ws.FS()
+	var visit fs.WalkDirFunc
+	visit = func(p string, d fs.DirEntry, err error) error {
 		if bctx.Err() != nil {
 			return bctx.Err()
 		}
@@ -106,6 +110,9 @@ func (s *server) tsScan(ctx context.Context) (stamps map[string]tsStamp, complet
 			}
 			return nil
 		}
+		if d.Type()&fs.ModeSymlink != 0 && d.Name() != "node_modules" && !strings.HasPrefix(d.Name(), ".") && agentworkspace.FollowsDir(fsys, p) {
+			return fs.WalkDir(fsys, p, visit)
+		}
 		if !slices.Contains(tsSourceExts, path.Ext(p)) && path.Ext(p) != ".json" && !tsProjectFile(p) {
 			return nil
 		}
@@ -118,7 +125,8 @@ func (s *server) tsScan(ctx context.Context) (stamps map[string]tsStamp, complet
 		}
 		stamps[p] = tsStamp{size: info.Size(), mod: info.ModTime().UnixNano()}
 		return nil
-	})
+	}
+	err := fs.WalkDir(fsys, base, visit)
 	return stamps, complete && err == nil
 }
 

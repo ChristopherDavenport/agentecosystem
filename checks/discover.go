@@ -84,7 +84,8 @@ var nameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 // check when it is a uv project whose uv.lock holds pytest. rep.Skipped says
 // which get none.
 //
-// It follows no symbolic link to a directory, reads only the manifests,
+// It follows no symbolic link to a directory but one agentworkspace.FollowsDir
+// says a walk enters, whose project is named by the link, reads only the manifests,
 // lockfiles and test files it needs, each within a bound, and runs nothing.
 // The caller gives the tree: the working tree, or the pinned one.
 func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report, error) {

@@ -11,6 +11,6 @@ require github.com/ChristopherDavenport/agentecosystem v0.0.10
 
 require go.yaml.in/yaml/v3 v3.0.6
 
-require github.com/ChristopherDavenport/agentworkspace v0.0.32 // indirect
+require github.com/ChristopherDavenport/agentworkspace v0.0.33 // indirect
 
 replace github.com/ChristopherDavenport/agentecosystem => ..
