@@ -14,6 +14,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/ChristopherDavenport/agentworkspace"
 )
 
 // Options bounds the walk. A zero bound takes its default.
@@ -61,9 +63,20 @@ func Known(eco string) bool { return Markers[eco] != nil }
 // one it reads and its entries, sorted by name: a directory before its
 // subdirectories, subdirectories by name. The root is "". It does not enter
 // the names in Skip or those starting with ".", nor follow a symbolic link to
-// a directory, and passes over a directory that cannot be read. An error is
-// the context's or the root's.
+// a directory but one fsys says a walk enters (agentworkspace.FollowsDir), which
+// it visits by the link's name; and passes over a directory that cannot be read.
+// An error is the context's or the root's.
 func Dirs(ctx context.Context, fsys fs.FS, opts Options, visit func(dir string, entries []fs.DirEntry)) (Report, error) {
+	return DirsFrom(ctx, fsys, "", opts, func(dir string, entries []fs.DirEntry) bool {
+		visit(dir, entries)
+		return true
+	})
+}
+
+// DirsFrom is Dirs from the directory from down, "" for the root, its bound on
+// depth counted from there. visit says whether to go below the directory it is
+// given. An error is the context's or that of reading from.
+func DirsFrom(ctx context.Context, fsys fs.FS, from string, opts Options, visit func(dir string, entries []fs.DirEntry) (enter bool)) (Report, error) {
 	var rep Report
 	if opts.MaxDepth <= 0 {
 		opts.MaxDepth = 4
@@ -100,21 +113,23 @@ func Dirs(ctx context.Context, fsys fs.FS, opts Options, visit func(dir string, 
 			rep.EntriesCut, rep.DirsCut = true, true
 		}
 		if err != nil {
-			if dir == "" {
+			if dir == from {
 				return err
 			}
 			return nil // a directory that cannot be read is passed over
 		}
-		visit(dir, entries)
+		if !visit(dir, entries) {
+			return nil
+		}
 		for _, e := range entries {
 			if rep.EntriesCut {
 				break
 			}
-			if !e.IsDir() { // a symbolic link to a directory is not IsDir
-				continue
-			}
 			n := e.Name()
 			if strings.HasPrefix(n, ".") || slices.Contains(skip, n) {
+				continue
+			}
+			if !entered(fsys, path.Join(dir, n), e.Type()) {
 				continue
 			}
 			if depth >= opts.MaxDepth {
@@ -130,8 +145,14 @@ func Dirs(ctx context.Context, fsys fs.FS, opts Options, visit func(dir string, 
 		}
 		return nil
 	}
-	err := walk("", 0)
+	err := walk(from, 0)
 	return rep, err
+}
+
+// entered says whether a walk of fsys goes into name, whose entry has the type
+// mode, as a directory: it is one, or a link that fsys follows to one.
+func entered(fsys fs.FS, name string, mode fs.FileMode) bool {
+	return mode.IsDir() || mode&fs.ModeSymlink != 0 && agentworkspace.FollowsDir(fsys, name)
 }
 
 // Within reports whether dir, met after top in the walk of Dirs, is below it.

@@ -13,8 +13,11 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/agentecosystem/internal/walk"
 )
 
 // A published is the latest publishDiagnostics for one document.
@@ -301,30 +304,96 @@ func (s *server) noteSent(uri string, version int) {
 	s.dmu.Unlock()
 }
 
-// A gitState is what the place's git says about the working tree.
+// A gitState is what git says about the working trees of the server's
+// repositories, every file named relative to the workspace root.
 type gitState struct {
-	head    string   // HEAD's object id, empty with no commits
-	changed []string // the tree against HEAD (staged changes included) and untracked files, relative to the pair's Dir
-	moved   []string // the files that differ between the last HEAD and this one, relative to the pair's Dir
+	heads   map[string]string // each repository's HEAD, an object id, empty with no commits
+	changed []string          // the trees against HEAD (staged changes included) and untracked files
+	moved   []string          // the files that differ between the last HEAD and this one
 	// untracked are the changed files git does not know yet.
 	untracked map[string]bool
-	// lost is true when HEAD moved and git no longer has the last HEAD,
+	// lost is true when a HEAD moved and git no longer has the last one,
 	// as after rewritten history or a gc, so what moved cannot be told.
 	lost bool
+}
+
+// maxRepos is the most repositories one server's changes are listed from.
+const maxRepos = 32
+
+// repoDirs are the directories git is asked about for one server.
+type repoDirs struct {
+	dirs []string
+	// own is true when the first is the pair's own directory, which is in a
+	// work tree.
+	own bool
+	// missed is true when the server covers files that are in none of them.
+	missed bool
+}
+
+// findRepos finds the directories whose repositories hold what the server
+// serves: the pair's own when it is in a work tree, and those of the links a
+// walk enters below it (agentworkspace.FollowsDir), whose files the pair's
+// repository does not list. When the pair's own is in none, as a go.work's
+// beside the repositories it names, each repository below it is one.
+func (s *server) findRepos(ctx context.Context) repoDirs {
+	var r repoDirs
+	if r.own = s.inWorkTree(ctx, s.pair.Dir); r.own {
+		r.dirs = append(r.dirs, s.pair.Dir)
+	}
+	fsys := s.m.ws.FS()
+	link, linked := "", false // the last link entered
+	rep, err := walk.DirsFrom(ctx, fsys, s.pair.Dir, walk.Options{}, func(dir string, entries []fs.DirEntry) bool {
+		atLink := dir != s.pair.Dir && agentworkspace.FollowsDir(fsys, dir)
+		if atLink {
+			link, linked = dir, true
+		}
+		if r.own && !(linked && (dir == link || walk.Within(dir, link))) {
+			return true // listed with the pair's own
+		}
+		repo := slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+			return e.Name() == ".git" && (e.IsDir() || e.Type().IsRegular())
+		})
+		// A link can lead below a repository's top.
+		if repo || atLink && s.inWorkTree(ctx, dir) {
+			if len(r.dirs) == maxRepos {
+				r.missed = true
+			} else {
+				r.dirs = append(r.dirs, dir)
+			}
+			return false
+		}
+		r.missed = r.missed || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+			return e.Type().IsRegular() && s.covers(path.Join(dir, e.Name()))
+		})
+		return true
+	})
+	// Of a large repository of its own the walk sees a part, as discovery does.
+	r.missed = r.missed || err != nil || rep.DirsCut && !r.own
+	return r
 }
 
 // git runs git in the pair's directory through the place. ok is false
 // when it could not be run or timed out.
 func (s *server) git(ctx context.Context, args ...string) (out []byte, code int, ok bool) {
+	return s.gitIn(ctx, s.pair.Dir, args...)
+}
+
+// gitIn is git in another directory.
+func (s *server) gitIn(ctx context.Context, dir string, args ...string) (out []byte, code int, ok bool) {
 	o, err := s.m.ws.Exec(ctx, agentworkspace.Command{
 		Args:    append([]string{"git"}, args...),
-		Dir:     s.pair.Dir,
+		Dir:     dir,
 		Timeout: s.m.opts.SyncTimeout,
 	})
 	if err != nil || o == nil || o.TimedOut {
 		return nil, 0, false
 	}
 	return o.Stdout, o.ExitCode, true
+}
+
+func (s *server) inWorkTree(ctx context.Context, dir string) bool {
+	out, code, ok := s.gitIn(ctx, dir, "rev-parse", "--is-inside-work-tree")
+	return ok && code == 0 && strings.TrimSpace(string(out)) == "true"
 }
 
 func splitNUL(b []byte) []string {
@@ -337,66 +406,110 @@ func splitNUL(b []byte) []string {
 	return out
 }
 
-// listGit asks the place which files differ from HEAD, with the staged
-// ones, which are not yet untracked ones, and which differ between
-// oldHead and HEAD when HEAD moved. It returns ok false when git cannot
-// say (no git, not a repository, a timeout) and over true when the
-// answer names more files than the sync bound.
+// listGit asks the place which files of the server's repositories differ
+// from HEAD, with the staged ones, which are not yet untracked ones, and
+// which differ between the last HEAD and this one when it moved. It returns
+// ok false when git cannot say (no git, no repository, a timeout) and over
+// true when the answer names more files than the sync bound.
 //
 // Files git ignores are never listed: ignored generated files stay
-// unseen by the sync.
-func (s *server) listGit(ctx context.Context, oldHead string) (g gitState, over, ok bool) {
+// unseen by the sync. The caller holds syncMu.
+func (s *server) listGit(ctx context.Context) (g gitState, over, ok bool) {
 	bctx, cancel := s.m.withBound(ctx, s.m.opts.SyncTimeout)
 	defer cancel()
-	if out, code, ok := s.git(bctx, "rev-parse", "--is-inside-work-tree"); !ok || code != 0 || strings.TrimSpace(string(out)) != "true" {
+	// Beside its repositories a pair's directory holds little, so they are
+	// looked for each time. Within one that is a walk over all of it.
+	if !s.baselined || !s.repos.own {
+		s.repos = s.findRepos(bctx)
+	}
+	if len(s.repos.dirs) == 0 {
 		return g, false, false
 	}
-	if out, code, ok := s.git(bctx, "rev-parse", "--verify", "-q", "HEAD"); ok && code == 0 {
-		g.head = strings.TrimSpace(string(out))
+	type listed struct {
+		r  repoState
+		ok bool
+	}
+	each := make([]listed, len(s.repos.dirs))
+	var wg sync.WaitGroup
+	for i, dir := range s.repos.dirs {
+		wg.Go(func() { each[i].r, each[i].ok = s.listRepo(bctx, dir, s.heads[dir]) })
+	}
+	wg.Wait()
+	g.heads, g.untracked = map[string]string{}, map[string]bool{}
+	for i, dir := range s.repos.dirs {
+		if !each[i].ok {
+			return gitState{}, false, false
+		}
+		r := each[i].r
+		g.heads[dir] = r.head
+		g.lost = g.lost || r.lost
+		for _, p := range r.changed {
+			g.changed = append(g.changed, path.Join(dir, p))
+		}
+		for _, p := range r.moved {
+			g.moved = append(g.moved, path.Join(dir, p))
+		}
+		for _, p := range r.untracked {
+			g.untracked[path.Join(dir, p)] = true
+		}
+	}
+	if !s.repos.own && s.pair.Ecosystem == "go" {
+		// In no repository, and what makes one workspace of them.
+		g.changed = append(g.changed, path.Join(s.pair.Dir, "go.work"))
+	}
+	return g, len(g.changed)+len(g.moved) > s.m.opts.MaxSyncFiles, true
+}
+
+// A repoState is gitState of one repository, its files named relative to the
+// directory it was asked in.
+type repoState struct {
+	head                      string
+	changed, moved, untracked []string
+	lost                      bool
+}
+
+// listRepo is listGit in one directory, whose HEAD was oldHead.
+func (s *server) listRepo(ctx context.Context, dir, oldHead string) (r repoState, ok bool) {
+	if out, code, ok := s.gitIn(ctx, dir, "rev-parse", "--verify", "-q", "HEAD"); ok && code == 0 {
+		r.head = strings.TrimSpace(string(out))
 	} else if !ok {
-		return g, false, false
+		return r, false
 	}
 	var paths []string
-	if g.head != "" {
-		out, code, ok := s.git(bctx, "diff", "--name-only", "--no-renames", "--relative", "-z", "HEAD")
+	if r.head != "" {
+		out, code, ok := s.gitIn(ctx, dir, "diff", "--name-only", "--no-renames", "--relative", "-z", "HEAD")
 		if !ok || code != 0 {
-			return g, false, false
+			return r, false
 		}
 		paths = splitNUL(out)
 	} else {
 		// No commits: the index is the best base there is.
-		out, code, ok := s.git(bctx, "ls-files", "-m", "-d", "-z")
+		out, code, ok := s.gitIn(ctx, dir, "ls-files", "-m", "-d", "-z")
 		if !ok || code != 0 {
-			return g, false, false
+			return r, false
 		}
 		paths = splitNUL(out)
 	}
-	out, code, ok := s.git(bctx, "ls-files", "-o", "--exclude-standard", "-z")
+	out, code, ok := s.gitIn(ctx, dir, "ls-files", "-o", "--exclude-standard", "-z")
 	if !ok || code != 0 {
-		return g, false, false
+		return r, false
 	}
-	g.untracked = map[string]bool{}
-	for _, p := range splitNUL(out) {
-		g.untracked[p] = true
-		paths = append(paths, p)
-	}
+	r.untracked = splitNUL(out)
+	paths = append(paths, r.untracked...)
 	slices.Sort(paths)
-	g.changed = slices.Compact(paths)
-	if oldHead != "" && g.head != "" && g.head != oldHead {
-		out, code, ok := s.git(bctx, "diff", "--name-only", "--no-renames", "--relative", "-z", oldHead, g.head)
+	r.changed = slices.Compact(paths)
+	if oldHead != "" && r.head != "" && r.head != oldHead {
+		out, code, ok := s.gitIn(ctx, dir, "diff", "--name-only", "--no-renames", "--relative", "-z", oldHead, r.head)
 		switch {
 		case !ok:
-			return g, false, false
+			return r, false
 		case code != 0:
-			g.lost = true // git does not know the old commit
+			r.lost = true // git does not know the old commit
 		default:
-			g.moved = splitNUL(out)
+			r.moved = splitNUL(out)
 		}
 	}
-	if len(g.changed)+len(g.moved) > s.m.opts.MaxSyncFiles {
-		return g, true, true
-	}
-	return g, false, true
+	return r, true
 }
 
 // baseline takes the first listing, right after the server started, so
@@ -423,7 +536,7 @@ const (
 // to skip, with a note for the caller when that needs explaining. The
 // caller holds syncMu.
 func (s *server) syncListing(ctx context.Context, sess session) (behind bool, note string) {
-	g, over, ok := s.listGit(ctx, s.head)
+	g, over, ok := s.listGit(ctx)
 	if !ok {
 		return true, noteUnlisted
 	}
@@ -435,18 +548,17 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		// is gone, the new one is the baseline and the answer is behind
 		// this once.
 		cur := make(map[string]string, len(g.changed))
-		for _, p := range g.changed {
-			rel := path.Join(s.pair.Dir, p)
+		for _, rel := range g.changed {
 			cur[rel] = ""
 			if !over {
 				cur[rel], _ = s.hashFile(rel)
 			}
 		}
-		head := s.head
+		heads := s.heads
 		if g.lost || !s.baselined {
-			head = g.head
+			heads = g.heads
 		}
-		s.listing, s.head, s.baselined = cur, head, true
+		s.listing, s.heads, s.baselined = cur, heads, true
 		s.appeared = s.appeared || g.lost // what is new cannot be told
 		if g.lost {
 			return true, fmt.Sprintf("git no longer has the commit the language server was last told about (history was rewritten), so it may be behind; stopping it and starting it again gives it a fresh view (%s, then %s)", s.m.opts.StopHint, s.m.opts.StartHint)
@@ -455,14 +567,13 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 	}
 	cur := make(map[string]string, len(g.changed))
 	texts := map[string][]byte{}
-	for _, p := range g.changed {
-		rel := path.Join(s.pair.Dir, p)
+	for _, rel := range g.changed {
 		h, t := s.hashFile(rel)
 		cur[rel] = h
 		texts[rel] = t
 	}
 	if !s.baselined {
-		s.listing, s.head, s.baselined = cur, g.head, true
+		s.listing, s.heads, s.baselined = cur, g.heads, true
 		return false, ""
 	}
 	now := maps.Clone(cur) // the hash of every file that may have changed
@@ -486,14 +597,9 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 	// A file that differs between the old HEAD and this one and is in
 	// neither listing was clean before and is clean now, with other
 	// content: a checkout or a branch switch changed it.
-	untracked := make(map[string]bool, len(g.untracked))
-	for p := range g.untracked {
-		untracked[path.Join(s.pair.Dir, p)] = true
-	}
 	var movedWatched []watchedChange
 	var unsure []string // tracked files listed for the first time: new, or edited
-	for _, p := range g.moved {
-		rel := path.Join(s.pair.Dir, p)
+	for _, rel := range g.moved {
 		if _, in := cur[rel]; in {
 			continue
 		}
@@ -542,14 +648,14 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		switch {
 		case gone:
 			typ = 3
-		case untracked[rel] && !inPrev:
+		case g.untracked[rel] && !inPrev:
 			typ = 1
 		}
 		// before is "" for a file not listed, or listed past the sync
 		// bound by name alone.
 		switch before := s.listing[rel]; {
 		case gone || !s.covers(rel):
-		case before == "absent" || before == "" && untracked[rel]:
+		case before == "absent" || before == "" && g.untracked[rel]:
 			s.appeared = true
 		case before == "":
 			unsure = append(unsure, rel)
@@ -561,7 +667,10 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 			return true, noteUntold
 		}
 	}
-	s.appeared = s.appeared || s.pair.Pyright && s.pyAdded(ctx, s.head, unsure)
-	s.listing, s.head = cur, g.head
+	s.appeared = s.appeared || s.pair.Pyright && s.pyAdded(ctx, s.heads, unsure)
+	s.listing, s.heads = cur, g.heads
+	if s.repos.missed {
+		return true, noteUnlisted
+	}
 	return false, ""
 }

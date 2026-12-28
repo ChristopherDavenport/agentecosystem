@@ -19,8 +19,8 @@ const maxAboveEntries = 20_000
 // A Go module that a regular go.work at fsys's root names, as ApplyGoWork
 // reads it, gives the root, else one that the repository's names gives the
 // repository's top. ok is false when the file is in no repository or no project of
-// eco, is not a regular file, or is reached through a symbolic link; when a
-// directory on its path is one Skip names; and when one below the
+// eco, is not a regular file, or is reached through a symbolic link that Walk
+// would not enter; when a directory on its path is one Skip names; and when one below the
 // repository starts with ".". A nil skip is DefaultSkip. It reads at most
 // maxAboveEntries entries, and past that ok is false.
 func Above(ctx context.Context, fsys fs.FS, name, eco string, skip []string) (dir string, ok bool, err error) {
@@ -77,8 +77,8 @@ type ascent struct {
 	repoWork bool                // repo holds one
 }
 
-// ascend lists the directories from the root down parts, so that a link is seen
-// before anything is read through it, and marks the projects of want in the
+// ascend lists the directories from the root down parts, so that a link is seen,
+// and left alone unless a walk enters it, before anything is read through it, and marks the projects of want in the
 // repository. file says the last of parts names a regular file, not a
 // directory, which is then listed too. ok is false, and there is nothing to
 // read in a, where Above says there is no project whatever the markers are.
@@ -129,7 +129,7 @@ func ascend(ctx context.Context, fsys fs.FS, parts []string, file bool, want, sk
 		}
 		next, isFile := parts[i], file && i == len(parts)-1
 		mode, ok := has[next]
-		if !ok || isFile && !mode.IsRegular() || !isFile && !mode.IsDir() {
+		if !ok || isFile && !mode.IsRegular() || !isFile && !entered(fsys, path.Join(at, next), mode) {
 			return ascent{}, false, nil
 		}
 		if isFile {

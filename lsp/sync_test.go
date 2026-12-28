@@ -523,7 +523,7 @@ func TestSyncOldHeadGitNoLongerHasIsOneBehindThenNormal(t *testing.T) {
 	srv := ws.server(0)
 	s := m.list()[0]
 	s.syncMu.Lock()
-	s.head = strings.Repeat("ab", 20) // an object id git does not have
+	s.heads = map[string]string{"": strings.Repeat("ab", 20)} // an object id git does not have
 	s.syncMu.Unlock()
 	ws.git(t, "checkout", "-q", "other") // HEAD differs from it now
 	meta := mustPing(t, m, "a.go")

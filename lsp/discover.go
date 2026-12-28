@@ -69,9 +69,10 @@ type DiscoverReport struct {
 // does not name gets its own pair, and its server and the root's index
 // overlapping trees.
 //
-// The walk reads directories through ws.FS() alone, never follows a
-// symbolic link to a directory, and reads no file but go.work, which it
-// reads up to 64 KiB. Nothing is started.
+// The walk reads directories through ws.FS() alone, follows a symbolic link
+// to a directory only when agentworkspace.FollowsDir says a walk enters it
+// (a pair there has the link's name in its Dir), and reads no file but
+// go.work, which it reads up to 64 KiB. Nothing is started.
 func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOptions) ([]Pair, DiscoverReport, error) {
 	var rep DiscoverReport
 	if opts.MaxPairs <= 0 {

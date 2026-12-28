@@ -34,7 +34,7 @@ type Report struct {
 
 // Find finds the workspace.md files of a tree with the walk checks.Discover
 // uses (its skips and bounds on depth, directories and entries). It follows
-// no symbolic link and returns regular files only, each within
+// no symbolic link but those that walk enters and returns regular files only, each within
 // MaxFileBytes, at most MaxFiles of them; the rest are in the report with
 // the reason. It reads no file.
 func Find(ctx context.Context, fsys fs.FS, o FindOptions) (paths []string, report Report, err error) {
