@@ -16,19 +16,21 @@ type DiscoverOptions struct {
 	// uses. Empty looks for none, so a caller must choose.
 	Ecosystems []string
 	// MaxDepth is how many directories below the root are visited.
-	// Default 4.
+	// Default 12.
 	MaxDepth int
-	// MaxDirs is how many directories are visited in all. Default 5000.
+	// MaxDirs is how many directories are visited in all, the least deep
+	// first. Default 5000.
 	MaxDirs int
 	// MaxEntries is how many directory entries are read in all, so one
 	// directory of millions of files cannot stall the walk. Default
 	// MaxDirs*64.
 	MaxEntries int
-	// MaxPairs is how many pairs are returned. Default 16.
+	// MaxPairs is how many pairs are returned, those of the least deep
+	// directories. Default 16.
 	MaxPairs int
 	// Skip names directories that are not entered. Default .git,
-	// node_modules, vendor, target, dist, build, .venv, venv and
-	// __pycache__. A name starting with "." is always skipped.
+	// node_modules, vendor, target, dist, build, .venv, venv,
+	// __pycache__ and testdata. A name starting with "." is always skipped.
 	Skip []string
 	// Overrides maps an ecosystem to the command that replaces its
 	// shipped one.
@@ -104,16 +106,13 @@ func Discover(ctx context.Context, ws agentworkspace.Workspace, opts DiscoverOpt
 			pairs = append(pairs, pairAt(shipped[eco], dir, opts.Overrides))
 		}
 	}
+	pairs, rep.PairsCut = walk.Shallowest(pairs, opts.MaxPairs, func(p Pair) string { return p.Dir })
 	slices.SortFunc(pairs, func(a, b Pair) int {
 		if c := strings.Compare(a.Dir, b.Dir); c != 0 {
 			return c
 		}
 		return strings.Compare(a.Ecosystem, b.Ecosystem)
 	})
-	if len(pairs) > opts.MaxPairs {
-		pairs = pairs[:opts.MaxPairs]
-		rep.PairsCut = true
-	}
 	slices.Sort(rep.Unknown)
 	return pairs, rep, nil
 }

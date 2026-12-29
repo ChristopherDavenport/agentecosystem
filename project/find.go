@@ -10,7 +10,7 @@ import (
 // FindOptions bounds Find. A zero field takes its default.
 type FindOptions struct {
 	// MaxDepth, MaxDirs, MaxEntries and Skip bound the walk as
-	// checks.Options do (defaults 4, 5000, MaxDirs*64, the usual skips).
+	// checks.Options do (defaults 12, 5000, MaxDirs*64, the usual skips).
 	MaxDepth, MaxDirs, MaxEntries int
 	Skip                          []string
 	// MaxFileBytes is the largest file read: 256 KiB.

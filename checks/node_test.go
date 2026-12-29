@@ -60,6 +60,10 @@ func shown(cmds []agentworkspace.PlanCommand) []string {
 	for _, c := range cmds {
 		argv := strings.ReplaceAll(strings.Join(c.Argv, " "), reader.JSTestNodeReporter, "R")
 		for _, k := range slices.Sorted(maps.Keys(c.Env)) {
+			// Every pnpm command has the same others: TestPnpmReachesTheScripts.
+			if c.Argv[0] == "pnpm" && k != "CI" {
+				continue
+			}
 			argv = k + "=" + c.Env[k] + " " + argv
 		}
 		out = append(out, c.Dir+": "+argv)
@@ -68,12 +72,13 @@ func shown(cmds []agentworkspace.PlanCommand) []string {
 }
 
 const (
-	vitestAt = "/node_modules/vitest/vitest.mjs run --reporter=json --outputFile=/dev/stdout"
-	jestAt   = "/node_modules/jest/bin/jest.js --json --outputFile=/dev/stdout"
-	nodeR    = "--test-reporter=R"
-	npmCI    = "npm ci --offline --ignore-scripts --no-audit --no-fund"
-	pnpmAs   = "pnpm --config.manage-package-manager-versions=false --config.pm-on-fail=ignore --config.verify-deps-before-run=false"
-	pnpmCI   = pnpmAs + " install --offline --frozen-lockfile --ignore-scripts --ignore-pnpmfile"
+	vitestAt  = "/node_modules/vitest/vitest.mjs run --reporter=json --outputFile=/dev/stdout"
+	jestAt    = "/node_modules/jest/bin/jest.js --json --outputFile=/dev/stdout"
+	nodeR     = "--test-reporter=R"
+	npmCI     = "npm ci --offline --ignore-scripts --no-audit --no-fund"
+	npmNoLock = "npm install --offline --no-package-lock --ignore-scripts --no-audit --no-fund"
+	pnpmAs    = "pnpm --config.manage-package-manager-versions=false --config.pm-on-fail=ignore --config.verify-deps-before-run=false"
+	pnpmCI    = pnpmAs + " install --offline --frozen-lockfile --ignore-scripts --ignore-pnpmfile"
 )
 
 type wantCheck struct {
@@ -197,7 +202,36 @@ func TestDiscoverNode(t *testing.T) {
 			},
 			checks: []wantCheck{{name: "typescript-test-server", run: []string{"server: node ." + vitestAt}, setup: "server: " + npmCI, reader: "js-test",
 				notes: []string{"restore patterns match at any depth"}}},
-			skipped: []string{"the root: its test script is not understood, and a project below"},
+			skipped: []string{"the root: its test script is not understood, and names a project below"},
+		},
+		{
+			name: "a script that has the name of a project below in another word",
+			files: map[string]string{
+				"package.json":             pkg("serverless test && node api.js"),
+				"package-lock.json":        npmLock(),
+				"api/package.json":         pkg("vitest run"),
+				"api/package-lock.json":    npmLock("node_modules/vitest"),
+				"server/package.json":      pkg("vitest run"),
+				"server/package-lock.json": npmLock("node_modules/vitest"),
+			},
+			checks: []wantCheck{
+				{name: "typescript-test", run: []string{": CI=true npm test"}, setup: ": " + npmCI, reader: "exit", unproven: []string{"is not understood"}},
+				{name: "typescript-test-api", run: []string{"api: node ." + vitestAt}, setup: "api: " + npmCI, reader: "js-test"},
+				{name: "typescript-test-server", run: []string{"server: node ." + vitestAt}, setup: "server: " + npmCI, reader: "js-test"},
+			},
+		},
+		{
+			name: "a script not understood, over projects it does not call",
+			files: map[string]string{
+				"package.json":                   pkg("lint && ava"),
+				"package-lock.json":              npmLock(),
+				"examples/one/package.json":      pkg("vitest run"),
+				"examples/one/package-lock.json": npmLock("node_modules/vitest"),
+			},
+			checks: []wantCheck{
+				{name: "typescript-test", run: []string{": CI=true npm test"}, setup: ": " + npmCI, reader: "exit", unproven: []string{"is not understood"}},
+				{name: "typescript-test-examples-one", run: []string{"examples/one: node ." + vitestAt}, setup: "examples/one: " + npmCI, reader: "js-test"},
+			},
 		},
 		{
 			name: "nothing understood",
@@ -205,7 +239,7 @@ func TestDiscoverNode(t *testing.T) {
 				"package.json":   pkg("playwright test", `"devDependencies":{"@playwright/test":"1"}`),
 				"pnpm-lock.yaml": pnpmLock(map[string]string{".": "@playwright/test"}),
 			},
-			checks: []wantCheck{{name: "typescript-test", run: []string{": " + pnpmAs + " test"}, setup: ": " + pnpmCI, reader: "exit",
+			checks: []wantCheck{{name: "typescript-test", run: []string{": CI=true " + pnpmAs + " test"}, setup: ": " + pnpmCI, reader: "exit",
 				unproven: []string{"is not understood"}}},
 		},
 		{
@@ -214,7 +248,7 @@ func TestDiscoverNode(t *testing.T) {
 				"package.json":   pkg("vitest run"),
 				"pnpm-lock.yaml": "nonsense\n",
 			},
-			checks: []wantCheck{{name: "typescript-test", run: []string{": " + pnpmAs + " test"}, setup: ": " + pnpmCI, reader: "exit",
+			checks: []wantCheck{{name: "typescript-test", run: []string{": CI=true " + pnpmAs + " test"}, setup: ": " + pnpmCI, reader: "exit",
 				unproven: []string{"pnpm-lock.yaml cannot be read", "installs no vitest"}}},
 		},
 		{
@@ -223,13 +257,13 @@ func TestDiscoverNode(t *testing.T) {
 				"p/package.json":         pkg("node --test"),
 				"p/package-lock.json":    npmLock("../out", "a*", "gone", "/abs"),
 				"p/a*/package.json":      pkg("playwright test"),
-				"out/package.json":       pkg("playwright test"),
+				"out/package.json":       pkg(""),
 				"p/nested/package.json":  pkg("playwright test"),
 				"p/nested/tsconfig.json": "{}",
 			},
 			checks: []wantCheck{{name: "typescript-test-p", run: []string{"p: node --test " + nodeR}, setup: "p: " + npmCI, reader: "js-test",
 				notes: []string{`3 packages ("../out", "/abs", "a*") the lockfile names are left out`, `member "gone" has no package.json`}}},
-			skipped: []string{`"out": it has no lockfile`},
+			skipped: []string{`"out": no package in it has a test script`},
 		},
 		{
 			name: "a member with a lockfile of its own is a member",
@@ -249,33 +283,55 @@ func TestDiscoverNode(t *testing.T) {
 			checks: []wantCheck{{name: "typescript-test", run: []string{": node --test " + nodeR}, reader: "js-test"}},
 		},
 		{
+			name: "no lockfile: npm installs what package.json asks for",
+			files: map[string]string{
+				"deps/package.json":      pkg("node --test", `"peerDependencies":{"a":"*"}`),
+				"other/package.json":     pkg("lint && ava", `"devDependencies":{"ava":"5"}`),
+				"runner/package.json":    pkg("vitest run", `"devDependencies":{"vitest":"4"}`),
+				"without/package.json":   pkg("jest", `"devDependencies":{"vitest":"4"}`),
+				"workspace/package.json": pkg("node --test", `"workspaces":["a"]`),
+			},
+			checks: []wantCheck{
+				{name: "typescript-test-deps", run: []string{"deps: node --test " + nodeR}, setup: "deps: " + npmNoLock, reader: "js-test", unproven: []string{"no lockfile, so its tests run with whichever versions"}},
+				{name: "typescript-test-other", run: []string{"other: CI=true npm test"}, setup: "other: " + npmNoLock, reader: "exit", unproven: []string{"no lockfile", "is not understood"}},
+				{name: "typescript-test-runner", run: []string{"runner: node ." + vitestAt}, setup: "runner: " + npmNoLock, reader: "js-test", unproven: []string{"no lockfile"}},
+				{name: "typescript-test-without", run: []string{"without: CI=true npm test"}, setup: "without: " + npmNoLock, reader: "exit", unproven: []string{"no lockfile", "it does not depend on jest"}},
+				{name: "typescript-test-workspace", run: []string{"workspace: node --test " + nodeR}, setup: "workspace: " + npmNoLock, reader: "js-test", unproven: []string{"members are not known"}},
+			},
+		},
+		{
 			name: "no check",
 			files: map[string]string{
-				"ts/tsconfig.json":       "{}",
-				"none/package.json":      pkg(""),
-				"init/package.json":      pkg(`echo "Error: no test specified" && exit 1`),
-				"yarn/package.json":      pkg("jest"),
-				"yarn/yarn.lock":         "",
-				"nolock/package.json":    pkg("vitest run"),
-				"deps/package.json":      pkg("node --test", `"dependencies":{"a":"1"}`),
-				"bad/package.json":       "not json",
-				"manager/package.json":   pkg("jest", `"packageManager":"yarn@4"`),
-				"manager/pnpm-lock.yaml": "",
-				"workspace/package.json": pkg("node --test", `"workspaces":["a"]`),
+				"ts/tsconfig.json":         "{}",
+				"none/package.json":        pkg(""),
+				"init/package.json":        pkg(`echo "Error: no test specified" && exit 1`),
+				"yarn/package.json":        pkg("jest"),
+				"yarn/yarn.lock":           "",
+				"berry/package.json":       pkg("jest", `"dependencies":{"a":"1"}`),
+				"berry/.yarnrc.yml":        "",
+				"ws/pnpm-workspace.yaml":   "",
+				"ws/a/package.json":        pkg("jest", `"dependencies":{"a":"1"}`),
+				"bun/package.json":         pkg("node --test", `"dependencies":{"a":"1"}`, `"packageManager":"bun@1"`),
+				"pnpm/package.json":        pkg("vitest run"),
+				"pnpm/pnpm-workspace.yaml": "",
+				"bad/package.json":         "not json",
+				"manager/package.json":     pkg("jest", `"packageManager":"yarn@4"`),
+				"manager/pnpm-lock.yaml":   "",
 				// The lockfile is of no use where no script is.
 				"locked/package.json":      pkg(""),
 				"locked/package-lock.json": npmLock(),
 			},
 			skipped: []string{
 				`"bad": its package.json cannot be read`,
-				`"deps": it has no lockfile`,
+				`"berry": it has no lockfile`,
+				`"bun": it has no lockfile`,
 				`"init": no package in it has a test script`,
 				`"locked": no package in it has a test script`,
 				`"manager": it has no lockfile`,
-				`"nolock": it has no lockfile`,
 				`"none": no package in it has a test script`,
+				`"pnpm": it has no lockfile`,
 				`"ts": it has no package.json`,
-				`"workspace": it has no lockfile`,
+				`"ws/a": it has no lockfile`,
 				`"yarn": it has no lockfile`,
 			},
 		},
@@ -391,8 +447,8 @@ func TestNodeSearchCutShortIsSaid(t *testing.T) {
 		opts Options
 		cut  []bool
 	}{
-		"too deep":        {Options{}, []bool{true, false, false, false}},
-		"deep enough":     {Options{MaxDepth: 8}, []bool{false, false, false, false}},
+		"too deep":        {Options{MaxDepth: 4}, []bool{true, false, false, false}},
+		"deep enough":     {Options{}, []bool{false, false, false, false}},
 		"too many files":  {Options{MaxEntries: 9}, []bool{true}},
 		"too many places": {Options{MaxDirs: 4}, []bool{true}},
 	} {
@@ -769,7 +825,7 @@ func TestPinnedPnpmRunsForReal(t *testing.T) {
 		"lib/index.js":     "module.exports = 1;\n",
 		"test.js":          "require('lib');\n",
 	}, "pnpm")
-	lock := cmd("", pnpm("install", "--lockfile-only", "--offline", "--ignore-scripts")...)
+	lock := cmd("", pnpm("", "install", "--lockfile-only", "--offline", "--ignore-scripts").Argv...)
 	if out, err := runPlanCommand(root, lock); err != nil {
 		t.Skipf("no lockfile: %v\n%s", err, out)
 	}
@@ -898,4 +954,37 @@ func TestVitestInAMemberRunsForReal(t *testing.T) {
 	}
 	setUp(t, root, d)
 	runNode(t, root, d).want(t, false, "packages/a/a.test.js: runs: pass")
+}
+
+// A pnpm that a script calls, through npm too, is not stopped by the version
+// package.json pins, which no place can fetch.
+func TestPnpmReachesTheScripts(t *testing.T) {
+	c := pnpm("", "test")
+	if want := map[string]string{"NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS": "false", "pnpm_config_pm_on_fail": "ignore", "pnpm_config_verify_deps_before_run": "false"}; !maps.Equal(c.Env, want) {
+		t.Errorf("env = %v", c.Env)
+	}
+	if _, err := exec.LookPath("pnpm"); err != nil {
+		t.Skip("pnpm is not on PATH")
+	}
+	dir := t.TempDir()
+	run := func(argv ...string) (string, error) {
+		x := exec.Command(argv[0], argv[1:]...)
+		x.Dir = dir
+		x.Env = append(os.Environ(), "HOME="+dir, "COREPACK_ENABLE_NETWORK=0", "npm_config_offline=true", "npm_config_registry=http://127.0.0.1:1/")
+		for k, v := range c.Env {
+			x.Env = append(x.Env, k+"="+v)
+		}
+		out, err := x.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run("pnpm", "--version"); err != nil {
+		t.Skipf("pnpm does not run here: %s", out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"x","version":"1.0.0","packageManager":"pnpm@11.0.99",
+		"scripts":{"test":"pnpm run a","a":"npm run b","b":"pnpm run c","c":"echo reached the last"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(c.Argv...); err != nil || !strings.Contains(out, "\nreached the last") {
+		t.Errorf("%v\n%s", err, out)
+	}
 }

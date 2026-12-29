@@ -3,6 +3,7 @@ package reader
 import (
 	"bufio"
 	"io"
+	"strings"
 )
 
 // pytestStart is how the report pytest writes begins.
@@ -16,7 +17,9 @@ const pytestStart = `<?xml version="1.0" encoding="utf-8"?><testsuites`
 // failure: pytest writes one for pytest.exit(returncode=0) in a test, after
 // which nothing runs and the exit status is 0. A report that is missing, broken
 // or cut, or holds no test, or a source that fails, is a failure of no test too.
-// It never returns an error: a caller drops the summary of a reader that fails,
+// Ran has one result a test, the worst of its parameters' ("test_a[1]"), under
+// its file and classes joined by dots; a file that was skipped or failed whole is
+// a result with no test. It never returns an error: a caller drops the summary of a reader that fails,
 // and an exit status of 0 would then pass.
 func readPytest(r io.Reader, o Options) (Summary, error) {
 	in := newLimited(r, o.MaxInputBytes)
@@ -30,6 +33,7 @@ func readPytest(r io.Reader, o Options) (Summary, error) {
 	}
 	found := string(next) == pytestStart
 	var parseErr error
+	ranAt := map[Result]int{} // by package and test, where in s.Ran
 	if found {
 		parseErr = walkJUnit(br, &s, o, true, func(c *junitCase) {
 			if c.name == "" {
@@ -37,6 +41,22 @@ func readPytest(r io.Reader, o Options) (Summary, error) {
 				return
 			}
 			s.addCase(c, o)
+			r := Result{Package: c.name}
+			if c.classed {
+				name, _, _ := strings.Cut(c.name, "[")
+				r = Result{Package: c.pkg, Test: name}
+			}
+			outcome := c.outcome()
+			switch i, ok := ranAt[r]; {
+			case ok:
+				s.Ran[i].Outcome = worse(s.Ran[i].Outcome, outcome)
+			case len(s.Ran) < o.MaxRan:
+				ranAt[r] = len(s.Ran)
+				r.Outcome = outcome
+				s.Ran = append(s.Ran, r)
+			default:
+				s.Truncated = true
+			}
 		})
 	}
 	// The rest, for what was printed and for the input bound.
@@ -62,4 +82,24 @@ func readPytest(r io.Reader, o Options) (Summary, error) {
 	}
 	s.Truncated = s.Truncated || in.Cut
 	return s, nil
+}
+
+func (c *junitCase) outcome() string {
+	switch {
+	case c.failed:
+		return OutcomeFail
+	case c.skipped:
+		return OutcomeSkip
+	}
+	return OutcomePass
+}
+
+// worse is the worse of two outcomes: a failure, then a skip.
+func worse(a, b string) string {
+	for _, o := range []string{OutcomeFail, OutcomeSkip} {
+		if a == o || b == o {
+			return o
+		}
+	}
+	return OutcomePass
 }

@@ -262,3 +262,25 @@ func fuzzReader(f *testing.F, name string) {
 		}
 	})
 }
+
+// A package that fails because one it needs does not build says that one's
+// errors, and output that is no event at all is why nothing ran.
+func TestGoTestJSONSaysWhyNothingWasBuilt(t *testing.T) {
+	const needs = `{"ImportPath":"example.com/m/b","Action":"build-output","Output":"b/b.go:3:1: syntax error\n"}
+{"ImportPath":"example.com/m/b","Action":"build-fail"}
+{"Action":"start","Package":"example.com/m/a"}
+{"Action":"output","Package":"example.com/m/a","Output":"FAIL\texample.com/m/a [build failed]\n"}
+{"Action":"fail","Package":"example.com/m/a","FailedBuild":"example.com/m/b"}
+`
+	s, err := Read("go-test-json", strings.NewReader(needs), Options{})
+	if err != nil || s.Failed != 1 || s.Failures[0].Package != "example.com/m/a" || !strings.Contains(s.Failures[0].Output, "syntax error") {
+		t.Fatalf("summary = %+v, %v", s, err)
+	}
+	s, err = Read("go-test-json", strings.NewReader("go: downloading x v1\ngo: x@v1: module lookup disabled by GOPROXY=off\n"), Options{})
+	if err != nil || s.Failed != 1 || s.Unparsed != 2 || !strings.Contains(s.Failures[0].Output, "GOPROXY=off") {
+		t.Fatalf("summary = %+v, %v", s, err)
+	}
+	if s, err = Read("go-test-json", strings.NewReader("\n"), Options{}); err != nil || s.Failed != 0 {
+		t.Fatalf("summary of nothing = %+v, %v", s, err)
+	}
+}

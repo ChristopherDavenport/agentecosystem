@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/ChristopherDavenport/agentworkspace"
 
@@ -52,7 +54,11 @@ func (p *nodeProject) run(dir, rel string, pkg nodePackage) (*nodeRun, error) {
 		return r, nil
 	}
 	installed, version, ok := p.lock.at(p.pnpm(), rel, s.runner)
-	if !ok {
+	switch {
+	case ok:
+	case p.unlocked:
+		return nil, fmt.Errorf("it does not depend on %s", s.runner)
+	default:
 		return nil, fmt.Errorf("its lockfile installs no %s for it", s.runner)
 	}
 	if err := supported(s.runner, version); err != nil {
@@ -129,7 +135,7 @@ func (p *nodeProject) runs() nodeRuns {
 	case !scripted:
 		return nodeRuns{skip: "no package in it has a test script"}
 	// Node's own runner with nothing to install needs no lockfile.
-	case p.lockfile == "" && !(root != nil && root.script.runner == runnerNode && !p.root.deps && !p.root.workspaces):
+	case p.lockfile == "" && !p.unlocked && !(root != nil && root.script.runner == runnerNode && !p.root.deps && !p.root.workspaces):
 		return nodeRuns{skip: "it has no lockfile this knows (" + strings.Join(nodeLockfiles, ", ") + "), so a place cannot install it"}
 	}
 	var out nodeRuns
@@ -177,14 +183,16 @@ func (p *nodeProject) manager() string {
 	return "npm"
 }
 
-// setup installs what the lockfile holds, from the place's caches alone, and
-// runs no script of the packages'.
+// setup installs what the lockfile holds, or package.json where there is none,
+// from the place's caches alone, and runs no script of the packages'.
 func (p *nodeProject) setup() []agentworkspace.PlanCommand {
 	switch {
+	case p.unlocked && (p.root.deps || p.root.workspaces):
+		return []agentworkspace.PlanCommand{cmd(p.dir, "npm", "install", "--offline", "--no-package-lock", "--ignore-scripts", "--no-audit", "--no-fund")}
 	case p.lockfile == "":
 		return nil
 	case p.pnpm():
-		c := cmd(p.dir, pnpm("install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile")...)
+		c := pnpm(p.dir, "install", "--offline", "--frozen-lockfile", "--ignore-scripts", "--ignore-pnpmfile")
 		// Else pnpm installs the workspace above, and nothing here.
 		if p.outsideWorkspace {
 			c.Argv = append(c.Argv, "--ignore-workspace")
@@ -199,24 +207,40 @@ func (p *nodeProject) setup() []agentworkspace.PlanCommand {
 // first, which a place cannot: pnpm 10 is stopped by the first flag, 11 by
 // the second. 11 also installs before a script where it finds the install not
 // to its liking, scripts and all, which the third stops. Each passes over
-// what it does not know.
-func pnpm(args ...string) []string {
-	return append([]string{"pnpm", "--config.manage-package-manager-versions=false", "--config.pm-on-fail=ignore", "--config.verify-deps-before-run=false"}, args...)
+// what it does not know. The flags do not reach a pnpm that a script calls, and
+// the variables do. The first is in capitals because pnpm 10 gives a script the
+// other spelling empty, which is no answer; it stops the third by itself.
+func pnpm(dir string, args ...string) agentworkspace.PlanCommand {
+	c := cmd(dir, "pnpm")
+	c.Env = map[string]string{
+		"NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS": "false",
+		"pnpm_config_pm_on_fail":                     "ignore",
+		"pnpm_config_verify_deps_before_run":         "false",
+	}
+	c.Argv = append(c.Argv, "--config.manage-package-manager-versions=false", "--config.pm-on-fail=ignore", "--config.verify-deps-before-run=false")
+	c.Argv = append(c.Argv, args...)
+	return c
 }
 
 // nodeFallback is the check that knows nothing of the runner: the package
-// manager's test, judged by its exit status.
+// manager's test, judged by its exit status. CI is set because react-scripts and
+// others watch for changes without it, terminal or none, and so never end. It is
+// set for the test alone: some builds take warnings for errors under it.
 func nodeFallback(manager string) Default {
-	test := []string{manager, "test"}
+	test := cmd("", manager, "test")
 	if manager == "pnpm" {
-		test = pnpm("test")
+		test = pnpm("", "test")
 	}
+	if test.Env == nil {
+		test.Env = map[string]string{}
+	}
+	test.Env["CI"] = "true"
 	tests := nodeTestPatterns()
 	return Default{
 		Kind:        "test",
 		Description: manager + " test, judged by its exit status, with the test files laid back from the start",
 		Plan: agentworkspace.Plan{
-			Run:            []agentworkspace.PlanCommand{cmd("", test...)},
+			Run:            []agentworkspace.PlanCommand{test},
 			Restore:        tests,
 			TimeoutSeconds: nodeTimeoutSeconds,
 		},
@@ -324,8 +348,10 @@ func nodeChecks(ctx context.Context, fsys *nodeTree, marked []string, opts walk.
 			continue
 		}
 		if r.fallback {
-			if slices.ContainsFunc(checked, func(d string) bool { return d != p.dir && within(d, p.dir) }) {
-				skipped = append(skipped, [2]string{p.dir, "its test script is not understood, and a project below it has a check of its own, which the script is taken to call"})
+			if slices.ContainsFunc(checked, func(d string) bool {
+				return d != p.dir && within(d, p.dir) && namesPath(p.root.test, strings.TrimPrefix(strings.TrimPrefix(d, p.dir), "/"))
+			}) {
+				skipped = append(skipped, [2]string{p.dir, "its test script is not understood, and names a project below it that has a check of its own"})
 				continue
 			}
 			checked = append(checked, p.dir)
@@ -348,6 +374,13 @@ func nodeChecks(ctx context.Context, fsys *nodeTree, marked []string, opts walk.
 	slices.Reverse(out)
 	rep.skip(skipped)
 	return out, nil
+}
+
+// namesPath says whether a script has the directory rel, or a path below it, as a word.
+func namesPath(script, rel string) bool {
+	return slices.ContainsFunc(strings.FieldsFunc(script, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-@+", r)
+	}), func(word string) bool { return within(path.Clean(word), rel) })
 }
 
 // skip lists the projects that get no check, a bounded number of them.

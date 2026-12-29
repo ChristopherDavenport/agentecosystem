@@ -148,3 +148,28 @@ func TestPytestBounds(t *testing.T) {
 		}
 	}
 }
+
+// Ran has a test once whatever its parameters, with the worst outcome, and a
+// file that was not read as a result with no test.
+func TestPytestRan(t *testing.T) {
+	for name, want := range map[string][]Result{
+		"pass":           {{"tests.test_a", "test_ok", OutcomePass}},
+		"teardown-error": {{"tests.test_a", "test_x", OutcomeFail}},
+		"import-error":   {{"tests.test_imp", "", OutcomeFail}},
+	} {
+		s, _ := Read("pytest", strings.NewReader(pytestOut(t, name)), Options{})
+		if !slices.Equal(s.Ran, want) {
+			t.Errorf("%s: ran %+v, want %+v", name, s.Ran, want)
+		}
+	}
+	report := pytestStart + `><testsuite name="pytest">` +
+		`<testcase classname="t.test_a" name="test_p[1]"/><testcase classname="t.test_a" name="test_p[a[2]]"><skipped/></testcase>` +
+		`<testcase classname="t.test_a.TestC" name="test_p"/><testcase classname="" name="t.test_b"><skipped/></testcase></testsuite></testsuites>`
+	s, _ := Read("pytest", strings.NewReader(report), Options{})
+	if want := []Result{{"t.test_a", "test_p", OutcomeSkip}, {"t.test_a.TestC", "test_p", OutcomePass}, {"t.test_b", "", OutcomeSkip}}; !slices.Equal(s.Ran, want) || s.Passed != 2 || s.Skipped != 2 {
+		t.Errorf("ran %+v of %+v", s.Ran, s)
+	}
+	if s, _ := Read("pytest", strings.NewReader(report), Options{MaxRan: 2}); !s.Truncated || len(s.Ran) != 2 {
+		t.Errorf("bounded: %+v", s)
+	}
+}

@@ -188,6 +188,9 @@ type nodeProject struct {
 	root     nodePackage
 	lockfile string // "" when it has none that is known
 	lock     nodeLock
+	// unlocked says that it has no lockfile of any package manager and names
+	// none but npm, which installs without one.
+	unlocked bool
 	// outsideWorkspace says that it is no pnpm workspace itself and lies
 	// under one.
 	outsideWorkspace bool
@@ -233,6 +236,22 @@ func (t *nodeTree) load(dir string) (*nodeProject, error) {
 			return p, nil
 		}
 		p.lock = lock
+	}
+	manager, _, _ := strings.Cut(root.manager, "@")
+	p.unlocked = !t.hasOwnLock(dir) && !t.isFile(dir, "pnpm-workspace.yaml") && !p.outsideWorkspace && !t.isFile(dir, ".yarnrc.yml") &&
+		(manager == "" || manager == "npm")
+	if p.unlocked {
+		for _, r := range nodeRunners {
+			if slices.Contains(root.needs, r) {
+				p.lock.install("", r, "")
+			}
+		}
+		if root.workspaces {
+			p.doubt("the workspace's members are not known, since it has no lockfile")
+		}
+		if root.deps {
+			p.doubt("it has no lockfile, so its tests run with whichever versions the place's package cache holds")
+		}
 	}
 	t.members(p)
 	return p, nil

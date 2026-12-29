@@ -14,6 +14,7 @@ import (
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
+	"github.com/ChristopherDavenport/agentworkspace/fetch"
 )
 
 // script writes a shell script named name under dir, which is made, and returns
@@ -356,5 +357,88 @@ func TestShippedPnpmMetadataIsReplaced(t *testing.T) {
 		if got != want {
 			t.Errorf("%q: replaced %v, want %v (patterns %v)", rel, got, want, patterns)
 		}
+	}
+}
+
+// TestAFetchBelowTheRootIsGivenItsOwnLockfile: without it the tool takes the newest
+// versions in silence, and the check's install asks for the locked ones.
+func TestAFetchBelowTheRootIsGivenItsOwnLockfile(t *testing.T) {
+	for name, files := range map[string][]string{
+		"cargo": {"Cargo.toml", "Cargo.lock"},
+		"go":    {"go.mod", "go.sum", "go.work"},
+		"npm":   {"package.json", "package-lock.json"},
+		"pnpm":  {"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"},
+		"uv":    {"pyproject.toml", "uv.lock"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			project, work := t.TempDir(), t.TempDir()
+			for _, dir := range []string{".", "web", "web/app", "other", "[id]"} {
+				for _, f := range files {
+					writeTree(t, project, path.Join(dir, f), "")
+				}
+			}
+			root, err := os.OpenRoot(project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			req, err := shipped(t)[name].Dependencies("web/app", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := fetch.Prepare(root, req, nil, work, fetch.Options{}); err != nil {
+				t.Fatal(err)
+			}
+			lock := files[1]
+			for _, f := range append([]string{lock}, files...) {
+				for _, dir := range []string{".", "web", "web/app"} {
+					if _, err := os.Stat(filepath.Join(work, "input", dir, f)); err != nil {
+						t.Errorf("a fetch in web/app is not given %s: %v", path.Join(dir, f), err)
+					}
+				}
+			}
+			if !slices.ContainsFunc(req.Back.Whole, func(p string) bool { return p == "web/app/"+lock || p == "**/"+lock }) {
+				t.Errorf("a fetch in web/app does not bring its %s back: %q", lock, req.Back.Whole)
+			}
+			// No pattern can name such a directory, and the fetch still runs.
+			req, err = shipped(t)[name].Dependencies("[id]", nil)
+			if err == nil {
+				err = req.Check()
+			}
+			if err != nil {
+				t.Errorf("a fetch in [id]: %v", err)
+			}
+		})
+	}
+}
+
+// TestAPnpmFetchBelowTheRootRefusesItsOwnSettings: what the root's workspace file may not
+// have pnpm run, the file of the directory may not either.
+func TestAPnpmFetchBelowTheRootRefusesItsOwnSettings(t *testing.T) {
+	project := t.TempDir()
+	writeTree(t, project, "web/app/package.json", "{}")
+	writeTree(t, project, "web/pnpm-workspace.yaml", "configDependencies:\n  x: 1.0.0\n")
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	req, err := shipped(t)["pnpm"].Dependencies("web/app", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fetch.Prepare(root, req, nil, t.TempDir(), fetch.Options{}); err == nil || !strings.Contains(err.Error(), "web/pnpm-workspace.yaml") {
+		t.Errorf("error %v, want a refusal that names web/pnpm-workspace.yaml", err)
+	}
+}
+
+func writeTree(t *testing.T, root, name, body string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

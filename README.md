@@ -102,13 +102,22 @@ are in `ecosystems.json`.
 `Detect` is not the old one:
 
 - It looks through the whole tree, not at the root alone, within the walk
-  `checks.Discover` and `lsp.Discover` use (4 directories down, 5000 in all,
-  no links followed, `node_modules`, `vendor`, `target` and the like skipped),
+  `checks.Discover` and `lsp.Discover` use (at most 12 directories down and the 5000
+  least deep, no links followed, `node_modules`, `vendor`, `target` and the like skipped),
   and `Report` says when a bound cut it.
 - Each `Found` says at which directory, and by which marker file. Of a nest
-  only the top-most directory is named, for every ecosystem.
+  only the top-most directory is named, for every ecosystem. npm is not named
+  where pnpm has the directory or one above it (`Config.Unless`), but in a
+  directory with an npm lockfile of its own (`Config.Own`).
 - The caller gives the ecosystems, its own included.
 - It takes a context and returns an error instead of panicking.
+
+A Go fetch downloads for the modules below its directory too, 64 at most. An npm
+one takes one lockfile: a package below with a lockfile of its own is fetched by
+its own directory. A uv fetch refuses a `.python-version` that holds a path.
+proxy.golang.org redirects to `storage.googleapis.com` for some
+large module zips, which the shipped entry does not allow a fetch to reach: a
+project that needs one, and has it in no cache, is not fetched.
 
 The table runs on real containers with `go test -tags docker
 ./ecosystemtest/ -run DockerEcosystem -timeout 60m`;
@@ -167,8 +176,9 @@ tests are run. [docs/node-checks.md](docs/node-checks.md) has the rules.
 - The source under test runs in the runner's process and can change what it
   reports. The check holds against tests that were weakened, skipped or left
   out, not against source written to fool the runner.
-- A project on yarn or bun, or with no lockfile, gets no check, unless it
-  runs `node --test` and has no dependencies.
+- With no lockfile `Setup` is `npm install`, offline, and `Default.Unproven`
+  says that the versions are whichever the cache holds. A project on yarn or
+  bun gets no check, unless it runs `node --test` and has no dependencies.
 
 The language server is `typescript-language-server`. It needs Node.js, a
 TypeScript with a `tsserver` (the project's own, or one beside the server;
@@ -190,7 +200,11 @@ no name, and does not pass. It needs pytest 5.1 or later.
 - A project that declares conflicting extras or groups gets no check. A fetch
   asks for all of them there too: uv refuses conflicting extras, as the fetch's
   own command did before, and installs both of conflicting groups.
-- No list of the tests that must run is made yet, so a pass is not definitive.
+- Each test file has to report a test, or that it was skipped. Which tests a
+  file holds is not read. No file is expected, and `Default.ExpectNotes` says
+  so, where the project chooses among its tests (`python_files`, `-m`, `-k` or
+  `--ignore` in its options, `collect_ignore` in a `conftest.py`) or has its
+  pytest configuration above it.
 - In a place made for the run, `Default.Setup` installs everything first
   (`uv sync --frozen --all-packages --all-extras --all-groups`, offline), at
   every run, which is slow for a large environment. In place nothing is
@@ -203,9 +217,9 @@ no name, and does not pass. It needs pytest 5.1 or later.
 - With `pytest-rerunfailures`, each attempt that is run again is counted as a
   pass.
 - A test that writes a report of its own and ends the run with status 0 is not
-  defended against. Nor is `pytest.exit(returncode=0)` in a `conftest.py` hook,
-  which leaves no trace in the report: both stay open until there is a list of
-  the tests that must run.
+  defended against. `pytest.exit(returncode=0)` in a `conftest.py` hook leaves
+  no trace in the report, and is seen only by the test files it kept from
+  running.
 
 ## Planned
 

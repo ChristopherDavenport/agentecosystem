@@ -2,6 +2,7 @@ package reader
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,6 +22,9 @@ type testEvent struct {
 	Package    string
 	Test       string
 	Output     string
+	// FailedBuild is the ImportPath of the build a failed package failed by:
+	// its own, or that of a package it needs.
+	FailedBuild string
 }
 
 type testKey struct{ pkg, test string }
@@ -29,8 +33,10 @@ type testState struct{ out *tail }
 
 // readGoTestJSON reads `go test -json` output (test2json events). Lines
 // that are not events, such as what a build printed before the stream,
-// are counted in Unparsed. A package that failed with no failed test (a
-// build error, a panic, a timeout) is a Failure with no Test. A test that
+// are counted in Unparsed; output that holds no event at all is a Failure with
+// neither, whose Output is what go said. A package that failed with no failed test (a
+// build error of its own or of a package it needs, a panic, a timeout) is a
+// Failure with no Test. A test that
 // started and never ended, as when the run was killed, is a failure too.
 func readGoTestJSON(r io.Reader, o Options) (Summary, error) {
 	var s Summary
@@ -45,6 +51,7 @@ func readGoTestJSON(r io.Reader, o Options) (Summary, error) {
 	failedSet := map[testKey]string{} // name -> output kept ("" when dropped)
 	var pkgFails []Failure
 	var readErr error
+	events, said := false, &tail{max: o.MaxFailureBytes} // what is no event
 
 	for {
 		line, cut, err := ls.next()
@@ -61,8 +68,10 @@ func readGoTestJSON(r io.Reader, o Options) (Summary, error) {
 		var ev testEvent
 		if cut || line[0] != '{' || json.Unmarshal(line, &ev) != nil || ev.Action == "" {
 			s.Unparsed++
+			said.write(string(line) + "\n")
 			continue
 		}
+		events = true
 		ev.Output = clean(ev.Output)
 		k := testKey{ev.Package, ev.Test}
 		switch ev.Action {
@@ -106,7 +115,8 @@ func readGoTestJSON(r io.Reader, o Options) (Summary, error) {
 				if ev.Action == "fail" && !pkgFailedTests[ev.Package] {
 					f := Failure{Package: ev.Package}
 					out := &tail{max: o.MaxFailureBytes}
-					if t := buildOut[ev.Package]; t != nil {
+					built, _, _ := strings.Cut(ev.FailedBuild, " [")
+					if t := buildOut[cmp.Or(built, ev.Package)]; t != nil {
 						out.write(t.String())
 					}
 					if t := pkgOut[ev.Package]; t != nil {
@@ -149,6 +159,9 @@ func readGoTestJSON(r io.Reader, o Options) (Summary, error) {
 	}
 	if in.Cut {
 		s.Truncated = true
+	}
+	if !events && s.Unparsed > 0 {
+		pkgFails = append(pkgFails, Failure{Output: said.String()})
 	}
 
 	// Tests that never ended: the run was cut off. In name order, so a

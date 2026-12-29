@@ -28,7 +28,8 @@ func readJUnit(r io.Reader, o Options) (Summary, error) {
 
 // A junitCase is one testcase element of a report.
 type junitCase struct {
-	pkg, name       string
+	pkg, name       string // pkg is the suite's name where classed is false
+	classed         bool
 	failed, skipped bool
 	out             *tail
 }
@@ -98,10 +99,11 @@ func walkJUnit(r io.Reader, s *Summary, o Options, first bool, end func(*junitCa
 				suites = append(suites, attr("name"))
 			case "testcase":
 				pkg := attr("classname")
+				classed := pkg != ""
 				if pkg == "" && len(suites) > 0 {
 					pkg = suites[len(suites)-1]
 				}
-				cur = &junitCase{pkg: pkg, name: attr("name"), out: &tail{max: o.MaxFailureBytes}}
+				cur = &junitCase{pkg: pkg, classed: classed, name: attr("name"), out: &tail{max: o.MaxFailureBytes}}
 			case "failure", "error":
 				if cur != nil {
 					cur.failed = true

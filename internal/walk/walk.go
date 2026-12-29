@@ -6,6 +6,7 @@ package walk
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,7 +21,7 @@ import (
 
 // Options bounds the walk. A zero bound takes its default.
 type Options struct {
-	// MaxDepth is how many directories below the root are visited. Default 4.
+	// MaxDepth is how many directories below the root are visited. Default 12.
 	MaxDepth int
 	// MaxDirs is how many directories are visited in all. Default 5000.
 	MaxDirs int
@@ -43,8 +44,9 @@ type Report struct {
 // MaxGoWorkBytes bounds the read of a root go.work.
 const MaxGoWorkBytes = 64 << 10
 
-// DefaultSkip are the directory names not entered by default.
-var DefaultSkip = []string{".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "venv", "__pycache__"}
+// DefaultSkip are the directory names not entered by default. testdata, which
+// go's own tools pass over, holds projects that are the input of tests.
+var DefaultSkip = []string{".git", "node_modules", "vendor", "target", "dist", "build", ".venv", "venv", "__pycache__", "testdata"}
 
 // Markers lists, for each ecosystem, the marker files in order of
 // preference; a directory has the ecosystem when it holds the first of
@@ -60,10 +62,10 @@ var Markers = map[string][]string{
 func Known(eco string) bool { return Markers[eco] != nil }
 
 // Dirs visits the directories of fsys within opts and calls visit with each
-// one it reads and its entries, sorted by name: a directory before its
-// subdirectories, subdirectories by name. The root is "". It does not enter
-// the names in Skip or those starting with ".", nor follow a symbolic link to
-// a directory but one fsys says a walk enters (agentworkspace.FollowsDir), which
+// one it reads and its entries, sorted by name: level by level from the root,
+// which is "", so that what a bound leaves out is what lies deepest. It does not
+// enter the names in Skip or those starting with ".", nor follow a symbolic link
+// to a directory but one fsys says a walk enters (agentworkspace.FollowsDir), which
 // it visits by the link's name; and passes over a directory that cannot be read.
 // An error is the context's or the root's.
 func Dirs(ctx context.Context, fsys fs.FS, opts Options, visit func(dir string, entries []fs.DirEntry)) (Report, error) {
@@ -79,7 +81,7 @@ func Dirs(ctx context.Context, fsys fs.FS, opts Options, visit func(dir string, 
 func DirsFrom(ctx context.Context, fsys fs.FS, from string, opts Options, visit func(dir string, entries []fs.DirEntry) (enter bool)) (Report, error) {
 	var rep Report
 	if opts.MaxDepth <= 0 {
-		opts.MaxDepth = 4
+		opts.MaxDepth = 12
 	}
 	if opts.MaxDirs <= 0 {
 		opts.MaxDirs = 5000
@@ -91,62 +93,56 @@ func DirsFrom(ctx context.Context, fsys fs.FS, from string, opts Options, visit 
 	if skip == nil {
 		skip = DefaultSkip
 	}
-	visited, entriesRead := 0, 0
-	var walk func(dir string, depth int) error
-	walk = func(dir string, depth int) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if visited >= opts.MaxDirs || rep.EntriesCut {
-			rep.DirsCut = true
+	cut := func(dir string) {
+		rep.DirsCut = true
+		if len(rep.Cut) == 0 || rep.Cut[len(rep.Cut)-1] != dir {
 			rep.Cut = append(rep.Cut, dir)
-			return nil
 		}
-		visited++
-		name := dir
-		if name == "" {
-			name = "."
-		}
-		entries, cut, err := ReadEntries(fsys, name, opts.MaxEntries-entriesRead)
-		entriesRead += len(entries)
-		if cut {
-			rep.EntriesCut, rep.DirsCut = true, true
-		}
-		if err != nil {
-			if dir == from {
-				return err
-			}
-			return nil // a directory that cannot be read is passed over
-		}
-		if !visit(dir, entries) {
-			return nil
-		}
-		for _, e := range entries {
-			if rep.EntriesCut {
-				break
-			}
-			n := e.Name()
-			if strings.HasPrefix(n, ".") || slices.Contains(skip, n) {
-				continue
-			}
-			if !entered(fsys, path.Join(dir, n), e.Type()) {
-				continue
-			}
-			if depth >= opts.MaxDepth {
-				rep.DirsCut = true
-				if len(rep.Cut) == 0 || rep.Cut[len(rep.Cut)-1] != dir {
-					rep.Cut = append(rep.Cut, dir)
-				}
-				continue
-			}
-			if err := walk(path.Join(dir, n), depth+1); err != nil {
-				return err
-			}
-		}
-		return nil
 	}
-	err := walk(from, 0)
-	return rep, err
+	entriesRead := 0
+	level := []string{from}
+	visited := 0
+	for depth := 0; len(level) > 0; depth++ {
+		var next []string
+		for _, dir := range level {
+			if err := ctx.Err(); err != nil {
+				return rep, err
+			}
+			if visited >= opts.MaxDirs || rep.EntriesCut {
+				cut(dir)
+				continue
+			}
+			visited++
+			entries, short, err := ReadEntries(fsys, path.Join(".", dir), opts.MaxEntries-entriesRead)
+			entriesRead += len(entries)
+			if short {
+				rep.EntriesCut, rep.DirsCut = true, true
+			}
+			if err != nil {
+				if dir == from {
+					return rep, err
+				}
+				continue // a directory that cannot be read is passed over
+			}
+			if !visit(dir, entries) {
+				continue
+			}
+			for _, e := range entries {
+				n := e.Name()
+				if strings.HasPrefix(n, ".") || slices.Contains(skip, n) || !entered(fsys, path.Join(dir, n), e.Type()) {
+					continue
+				}
+				// No more is kept than can be visited.
+				if depth >= opts.MaxDepth || visited+len(next) >= opts.MaxDirs {
+					cut(dir)
+					break
+				}
+				next = append(next, path.Join(dir, n))
+			}
+		}
+		level = next
+	}
+	return rep, nil
 }
 
 // entered says whether a walk of fsys goes into name, whose entry has the type
@@ -155,27 +151,54 @@ func entered(fsys fs.FS, name string, mode fs.FileMode) bool {
 	return mode.IsDir() || mode&fs.ModeSymlink != 0 && agentworkspace.FollowsDir(fsys, name)
 }
 
-// Within reports whether dir, met after top in the walk of Dirs, is below it.
-// The root, "" or ".", holds every other directory. Since a directory's
-// subdirectories are visited before anything else, a caller that keeps only
-// the top-most directories of a kind need ask this of the last one it kept.
+// Within reports whether dir is below top. The root, "" or ".", holds every
+// other directory.
 func Within(dir, top string) bool {
 	return top == "" || top == "." || strings.HasPrefix(dir, top+"/")
 }
 
+// Compare orders directories as a listing of a tree does: a directory before
+// what is below it, and siblings by name.
+func Compare(a, b string) int {
+	return slices.Compare(strings.Split(a, "/"), strings.Split(b, "/"))
+}
+
+// Shallowest keeps the limit items whose directories are the least deep, those
+// of one depth by name, and says whether there were more. The projects at a
+// tree's top are the ones it is about.
+func Shallowest[T any](items []T, limit int, dir func(T) string) ([]T, bool) {
+	if len(items) <= limit {
+		return items, false
+	}
+	depth := func(d string) int {
+		if d == "" || d == "." {
+			return 0
+		}
+		return strings.Count(d, "/") + 1
+	}
+	items = slices.Clone(items)
+	slices.SortStableFunc(items, func(a, b T) int {
+		return cmp.Or(cmp.Compare(depth(dir(a)), depth(dir(b))), strings.Compare(dir(a), dir(b)))
+	})
+	return items[:limit], true
+}
+
 // Walk looks through fsys for the markers of the ecosystems in want
 // (names Known accepts) and returns the directories that hold one, by
-// ecosystem, in walk order. Go: every directory with a go.mod. Rust,
+// ecosystem, in the order of Compare. Go: every directory with a go.mod. Rust,
 // TypeScript and Python: the top-most directory of a nest only. It walks as
 // Dirs does and reads no file.
 func Walk(ctx context.Context, fsys fs.FS, want []string, opts Options) (map[string][]string, Report, error) {
-	found := map[string][]string{} // ecosystem -> directories, in walk order
+	found := map[string][]string{} // ecosystem -> directories
 	rep, err := Dirs(ctx, fsys, opts, func(dir string, entries []fs.DirEntry) {
 		mark(found, want, dir, entries)
 	})
 	rep.Cut = nil // Files alone says where
 	if err != nil {
 		return nil, rep, err
+	}
+	for _, dirs := range found {
+		slices.SortFunc(dirs, Compare)
 	}
 	return found, rep, nil
 }
@@ -192,10 +215,10 @@ func mark(found map[string][]string, want []string, dir string, entries []fs.Dir
 		}
 	}
 	for _, eco := range want {
-		if tops := found[eco]; eco != "go" && len(tops) > 0 && Within(dir, tops[len(tops)-1]) {
+		if !slices.ContainsFunc(Markers[eco], func(mk string) bool { return files[mk] }) {
 			continue
 		}
-		if slices.ContainsFunc(Markers[eco], func(mk string) bool { return files[mk] }) {
+		if eco == "go" || !slices.ContainsFunc(found[eco], func(top string) bool { return Within(dir, top) }) {
 			found[eco] = append(found[eco], dir)
 		}
 	}

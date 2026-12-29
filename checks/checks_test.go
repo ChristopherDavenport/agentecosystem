@@ -94,8 +94,10 @@ func TestDiscover(t *testing.T) {
 		{"no project", []string{"README.md", "src/x.txt"}, Options{}, ""},
 		{"single module", []string{"go.mod", "a.go"}, Options{}, "go-test,go-vet"},
 		{"kinds", []string{"go.mod"}, Options{Kinds: []string{"vet"}}, "go-vet"},
-		{"nested modules", []string{"go.mod", "tools/go.mod", "x/y/go.mod"}, Options{Kinds: []string{"test"}}, "go-test,go-test-tools,go-test-x-y"},
-		{"go.work: a check for each module", []string{"go.work", "go.mod", "a/go.mod", "b/go.mod"}, Options{Kinds: []string{"test"}}, "go-test,go-test-a,go-test-b"},
+		{"nested modules", []string{"go.mod", "a.go", "tools/go.mod", "tools/t.go", "x/y/go.mod", "x/y/z/z.go"}, Options{Kinds: []string{"test"}}, "go-test,go-test-tools,go-test-x-y"},
+		{"a module of several with no Go file of its own", []string{"go.mod", "a/go.mod", "a/a.go", "b/go.mod", "b/x.css", "b/_c/c.go"}, Options{Kinds: []string{"test"}}, "go-test-a"},
+		{"modules whose code is where other tools build", []string{"go.mod", "build/b.go", "a/go.mod", "a/dist/d.go", "b/go.mod", "b/target/t.go", "c/go.mod", "c/vendor/v.go", "c/testdata/t.go", "c/.d/d.go"}, Options{Kinds: []string{"test"}}, "go-test,go-test-a,go-test-b"},
+		{"go.work: a check for each module", []string{"go.work", "go.mod", "x.go", "a/go.mod", "a/a.go", "b/go.mod", "b/b.go"}, Options{Kinds: []string{"test"}}, "go-test,go-test-a,go-test-b"},
 		// An empty package.json has no test script; node_test.go has the rest.
 		{"mixed go and node", []string{"go.mod", "web/package.json", "web/tsconfig.json"}, Options{Kinds: []string{"test"}}, "go-test"},
 		{"only the enabled", []string{"go.mod", "Cargo.toml", "pyproject.toml", "uv.lock"}, Options{Enabled: []string{"rust", "python"}}, "python-test,rust-test"},
@@ -125,7 +127,7 @@ func TestDiscover(t *testing.T) {
 }
 
 func TestDiscoverMovesTheProjectsPaths(t *testing.T) {
-	ds, _, err := Discover(context.Background(), tree("go.mod", "tools/go.mod"), Options{Kinds: []string{"test"}})
+	ds, _, err := Discover(context.Background(), tree("go.mod", "x.go", "tools/go.mod", "tools/t.go"), Options{Kinds: []string{"test"}})
 	if err != nil || len(ds) != 2 {
 		t.Fatalf("checks = %v, %v", names(ds), err)
 	}
@@ -181,9 +183,12 @@ func TestMovePattern(t *testing.T) {
 func TestNames(t *testing.T) {
 	// Directories that slug alike, a long one, and one with no letters.
 	files := []string{"a/b/go.mod", "a-b/go.mod", "a_b/go.mod", "x/" + strings.Repeat("very-long-directory/", 3) + "go.mod", "x/y/z/go.mod"}
+	for _, f := range files {
+		files = append(files, path.Dir(f)+"/x.go")
+	}
 	opts := Options{Kinds: []string{"test"}, MaxDepth: 8}
 	ds, _, err := Discover(context.Background(), tree(files...), opts)
-	if err != nil || len(ds) != len(files) {
+	if err != nil || len(ds) != len(files)/2 {
 		t.Fatalf("checks = %v, %v", names(ds), err)
 	}
 	seen := map[string]bool{}
@@ -218,7 +223,7 @@ func TestNames(t *testing.T) {
 func TestDiscoverBoundsAndReport(t *testing.T) {
 	var files []string
 	for i := range 6 {
-		files = append(files, fmt.Sprintf("m%d/go.mod", i))
+		files = append(files, fmt.Sprintf("m%d/go.mod", i), fmt.Sprintf("m%d/x.go", i))
 	}
 	ds, rep, err := Discover(context.Background(), tree(files...), Options{Kinds: []string{"test"}, MaxChecks: 2})
 	if err != nil || len(ds) != 2 || !rep.ChecksCut {
