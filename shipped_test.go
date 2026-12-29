@@ -3,14 +3,19 @@ package agentecosystem_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	workspace "github.com/ChristopherDavenport/agentworkspace"
 	"github.com/ChristopherDavenport/agentworkspace/ecosystem"
@@ -440,5 +445,87 @@ func writeTree(t *testing.T, root, name, body string) {
 	}
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestAPnpmFetchRefusesEverySettingThatRunsCode: the settings by which a project's
+// files have pnpm run a hooks file or fetch a package for its config.
+func TestAPnpmFetchRefusesEverySettingThatRunsCode(t *testing.T) {
+	for _, setting := range []string{"pnpmfile", "globalPnpmfile", "configDependencies"} {
+		for name, body := range map[string]string{
+			"pnpm-workspace.yaml": setting + ": x\n",
+			"package.json":        `{"pnpm": {"` + setting + `": "x"}}`,
+		} {
+			t.Run(setting+" in "+name, func(t *testing.T) {
+				project := t.TempDir()
+				writeTree(t, project, "package.json", "{}")
+				writeTree(t, project, name, body)
+				root, err := os.OpenRoot(project)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer root.Close()
+				req, err := shipped(t)["pnpm"].Dependencies(".", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := fetch.Prepare(root, req, nil, t.TempDir(), fetch.Options{}); err == nil || !strings.Contains(err.Error(), "which this fetch refuses") {
+					t.Errorf("error %v, want a refusal", err)
+				}
+			})
+		}
+	}
+}
+
+// TestAPnpmFetchRunsNoOtherPnpm runs a fetch's own commands with the pnpm that is
+// there, in a project that names another and asks for it: nothing is asked of the
+// registry. The project's setting overrides a variable, so only the flag stops it.
+func TestAPnpmFetchRunsNoOtherPnpm(t *testing.T) {
+	pnpm, err := exec.LookPath("pnpm")
+	if err != nil {
+		t.Skip("no pnpm")
+	}
+	var mu sync.Mutex
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.URL.Path)
+		mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	req, err := shipped(t)["pnpm"].Dependencies(".", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, staging, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "PNPM_HOME=" + home + "/pnpm", "npm_config_registry=" + srv.URL, "npm_config_fetch_retries=0", "CI=1"}
+	for _, x := range []string{"DATA", "CACHE", "STATE", "CONFIG"} {
+		env = append(env, "XDG_"+x+"_HOME="+home+"/"+x)
+	}
+	for k, v := range req.Env {
+		env = append(env, k+"="+strings.ReplaceAll(v, "{staging}", staging))
+	}
+	run := func(dir string, args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, pnpm, args...)
+		cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, time.Second
+		return cmd.CombinedOutput()
+	}
+	if out, err := run(t.TempDir(), "--version"); err != nil {
+		t.Skipf("pnpm does not run here: %v: %s", err, out)
+	}
+	writeTree(t, dir, "package.json", `{"name": "p", "packageManager": "pnpm@9.0.0"}`)
+	writeTree(t, dir, "pnpm-workspace.yaml", "packages: []\nmanagePackageManagerVersions: true\npmOnFail: download\n")
+	for _, cmd := range req.Commands {
+		if out, err := run(dir, cmd[1:]...); err != nil {
+			t.Errorf("%v: %v: %s", cmd, err, out)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) > 0 {
+		t.Errorf("the registry was asked for %q", asked)
 	}
 }
