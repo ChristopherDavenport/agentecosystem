@@ -56,10 +56,19 @@ versions may break the API.
   root's alone, so the tool took the newest versions and the locked ones were
   missing from the cache. The pnpm settings a fetch refuses are refused in each
   `pnpm-workspace.yaml` among them too.
-- `lsp.Manager.Diagnostics` with no file waits for a server that pushes its
-  diagnostics (gopls) to look at the files it was just told a command changed or
-  removed, within `SettleTimeout`, and is not settled when it did not. It gave
-  the list as it stood before the change, as settled.
+- `lsp.Manager.Diagnostics` waits until gopls has diagnosed what it was told,
+  within `SettleTimeout`, and not only for its answer for the documents it was
+  sent. After a command changed or removed files, the list was the one from
+  before, as settled. A pair of the `go` ecosystem asks gopls for verbose
+  progress and, so that the wait is short, sets `diagnosticsDelay` to `0s`, where
+  the pair's options say nothing of them. A server that pushes its diagnostics
+  and reports no such progress is not waited for: one file is settled by its
+  answer for the text sent, and the whole list not until `SettleTimeout` has
+  passed since the last change it was told of.
+- `lsp.Manager.Diagnostics` is not settled, and `Message` says why, while gopls
+  shows errors in the `go.mod` or `go.work` of the pair's directory, or says it
+  cannot load the workspace and shows none in another module's. A
+  file that did not compile could be answered as settled with no error.
 
 ## v0.0.12 - 2026-12-28
 

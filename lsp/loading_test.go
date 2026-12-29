@@ -509,12 +509,12 @@ func TestLoadingInitialize(t *testing.T) {
 			experimental := string(p.Capabilities["experimental"])
 			options := string(p.InitializationOptions)
 			if tt.want {
-				if experimental != `{"serverStatusNotification":true}` || options != `{"checkOnSave":false}` {
+				if experimental != `{"serverStatusNotification":true}` || options != `{"checkOnSave":false,"diagnosticsDelay":"0s","verboseWorkDoneProgress":true}` {
 					t.Fatalf("initialize = %s, %s", experimental, options)
 				}
 				return
 			}
-			if experimental != "" || options != "" {
+			if experimental != "" || options != `{"diagnosticsDelay":"0s","verboseWorkDoneProgress":true}` {
 				t.Fatalf("initialize = %s, %s", experimental, options)
 			}
 			f.status(false, "error", "not for this pair")
@@ -1019,25 +1019,14 @@ func TestPullDiagnosticsChangedFilesBound(t *testing.T) {
 	}
 }
 
-// A pair that is not pulled from is not asked about the files that changed. With
-// no document open it is sent one of them, to answer for once it has looked.
+// A pair that is not pulled from asks about what it holds open, as before.
 func TestDiagnosticsChangedFilesNotPulled(t *testing.T) {
-	e := newLoadingEnv(t, Options{}, func(_ *fakeWS, f *fakeServer) {
-		f.told = func(method string, raw jsonRaw) {
-			var p docParams
-			if method == "textDocument/didOpen" && json.Unmarshal(raw, &p) == nil {
-				go f.publish(p.TextDocument.URI, &p.TextDocument.Version)
-			}
-		}
-	}, goPair)
+	e := newLoadingEnv(t, Options{}, func(_ *fakeWS, f *fakeServer) { asGopls(f, nil) }, goPair)
 	f := e.start()
 	e.ws.write(t, "b.go", "package a\n\nfunc B2() {}\n")
 	res, err := e.m.Diagnostics(tctx(t), "")
-	if err != nil || !res.Answered || !res.Settled || res.Message != "" || len(f.calls("textDocument/diagnostic")) != 0 {
+	if err != nil || !res.Answered || !res.Settled || res.Message != "" || len(f.calls("textDocument/didOpen"))+len(f.calls("textDocument/diagnostic")) != 0 {
 		t.Fatalf("res = %+v, %v", res, err)
-	}
-	if opened := docCalls(t, f, "textDocument/didOpen"); len(opened) != 1 || opened[0].TextDocument.URI != e.ws.uri("b.go") {
-		t.Errorf("opened = %+v", opened)
 	}
 }
 

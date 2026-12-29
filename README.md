@@ -26,7 +26,9 @@ Status: before v1.0.0. What is built is below, what is planned after it.
   server is told of the files that differ from the last commit (staged
   ones included), the untracked ones, and what a checkout or branch
   switch changed; files git ignores stay unseen. A
-  diagnostics answer says which files the server has not answered for.
+  diagnostics answer says which files the server has not answered for, and
+  is settled only once gopls has said that it looked at what changed, and not
+  while it cannot load the workspace.
   `lsp.Shipped()` has the default pairs for Go, Rust, TypeScript and
   Python. pyright reads the environment at `.venv` in the project's
   directory (`uv sync` makes it); without one, installed packages do not

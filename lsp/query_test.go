@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -395,6 +393,7 @@ func TestDiagnosticsOrderAndSettle(t *testing.T) {
 	one := 1
 	ws, m := queryEnv(t, Options{SettleTimeout: 500 * time.Millisecond}, func(_ *fakeWS, f *fakeServer) {
 		f.on("test/ping", func(context.Context, jsonRaw) (any, error) { return nil, nil })
+		asGopls(f, nil)
 	})
 	if _, err := ping(tctx(t), m, "u.go"); err != nil {
 		t.Fatal(err)
@@ -461,54 +460,6 @@ func TestDiagnosticsOrderAndSettle(t *testing.T) {
 	res, err = m.Diagnostics(tctx(t), "")
 	if err != nil || !res.Answered || !res.Settled || len(res.Diagnostics) != 1 {
 		t.Fatalf("place diagnostics = %+v, %v", res, err)
-	}
-}
-
-// A command changed or removed files no query has named, and the server says nothing
-// of having looked: the list waits for what it broke, or is not settled.
-func TestDiagnosticsWaitForWhatACommandChanged(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		command func(ws *fakeWS)
-		answers bool
-	}{
-		{"changed", func(ws *fakeWS) { ws.write(t, "b.go", "package a\n\nfunc B() int {}\n") }, true},
-		{"removed", func(ws *fakeWS) { _ = os.Remove(filepath.Join(ws.dir, "b.go")) }, true},
-		{"not answered", func(ws *fakeWS) { ws.write(t, "b.go", "package a\n\nfunc B() int {}\n") }, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			ws, m := queryEnv(t, Options{SettleTimeout: 500 * time.Millisecond}, func(ws *fakeWS, f *fakeServer) {
-				f.told = func(method string, raw jsonRaw) {
-					var p docParams
-					if !strings.HasPrefix(method, "textDocument/did") || json.Unmarshal(raw, &p) != nil {
-						return
-					}
-					if v := p.TextDocument.Version; v == 1 || tt.answers {
-						go func() {
-							f.publish(p.TextDocument.URI, &v)
-							if v > 1 {
-								f.publish(ws.uri("c.go"), nil, diag(0, 0, 1, 1, "E", "broken"))
-							}
-						}()
-					}
-				}
-			})
-			if res, err := m.Diagnostics(tctx(t), "u.go"); err != nil || !res.Settled {
-				t.Fatalf("res = %+v, %v", res, err)
-			}
-			tt.command(ws)
-			res, err := m.Diagnostics(tctx(t), "")
-			if err != nil || !res.Answered || res.Settled != tt.answers || len(res.Diagnostics) == 1 != tt.answers {
-				t.Fatalf("after the command: %+v, %v", res, err)
-			}
-			// Asked again with nothing changed since, it sends nothing more.
-			if _, err := m.Diagnostics(tctx(t), ""); err != nil {
-				t.Fatal(err)
-			}
-			if n := len(docCalls(t, ws.server(0), "textDocument/didChange")); n != 1 {
-				t.Errorf("%d documents sent again, want 1", n)
-			}
-		})
 	}
 }
 

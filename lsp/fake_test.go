@@ -127,6 +127,11 @@ func (f *fakeServer) status(quiescent bool, health, message string) {
 	_ = f.conn.Notify(context.Background(), "experimental/serverStatus", map[string]any{"health": health, "quiescent": quiescent, "message": message})
 }
 
+// progress sends a $/progress notification.
+func (f *fakeServer) progress(token int, kind, title string) {
+	_ = f.conn.Notify(context.Background(), "$/progress", map[string]any{"token": token, "value": map[string]any{"kind": kind, "title": title}})
+}
+
 // die ends the server's output, as a crash does.
 func (f *fakeServer) die() {
 	f.srvW.Close()

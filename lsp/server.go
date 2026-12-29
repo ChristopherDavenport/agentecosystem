@@ -26,6 +26,8 @@ type session struct {
 	load *loading
 	// ts is nil unless the server is a tsserver front (Pair.TSServer).
 	ts *tsState
+	// diag is what the server has said of diagnosing what it was told.
+	diag *diagnosing
 }
 
 // server is one pair's state machine and what its process holds.
@@ -53,6 +55,7 @@ type server struct {
 	conn       *jsonrpc.Conn
 	load       *loading // what conn's server says about loading
 	ts         *tsState // what conn's server says of its TypeScript
+	diag       *diagnosing
 	proc       agentworkspace.Process
 	cancel     context.CancelFunc
 	printed    []byte // the tail of what the server logged
@@ -66,7 +69,6 @@ type server struct {
 	baselined bool
 	env       string // of a pyright's environment, as it was last told
 	appeared  bool   // a file has, that a pyright has not listed
-	told      bool   // of changed files, and sent no document since to wait for
 
 	dmu    sync.Mutex // guards the diagnostics state
 	pubSeq int
@@ -181,7 +183,7 @@ func (s *server) acquire(ctx context.Context) (sess session, stopped []string, e
 		s.mu.Lock()
 		switch s.state {
 		case StateReady:
-			sess := session{conn: s.conn, gen: s.gen, load: s.load, ts: s.ts}
+			sess := session{conn: s.conn, gen: s.gen, load: s.load, ts: s.ts, diag: s.diag}
 			s.inflight++
 			s.lastUsed = s.m.opts.now()
 			s.mu.Unlock()
@@ -424,12 +426,25 @@ func (s *server) run(ctx context.Context, gen int) {
 			}
 		}
 	}
+	diag := newDiagnosing()
+	if s.pair.reportsDiagnosing() {
+		// Its progress is created by a request.
+		opts = append(opts, jsonrpc.WithRequestHandler(jsonrpc.LSPClientRequests))
+		next := handle
+		handle = func(method string, params json.RawMessage) {
+			if method == "$/progress" {
+				diag.progress(params)
+				return
+			}
+			next(method, params)
+		}
+	}
 	conn := jsonrpc.NewConn(proc.Stdout(), proc.Stdin(), append(opts, jsonrpc.WithNotificationHandler(handle))...)
 
 	s.mu.Lock()
 	current := s.gen == gen && s.state == StateStarting
 	if current {
-		s.conn, s.proc, s.load = conn, proc, load
+		s.conn, s.proc, s.load, s.diag = conn, proc, load, diag
 	}
 	s.mu.Unlock()
 	if !current {
@@ -489,7 +504,7 @@ func (s *server) run(ctx context.Context, gen int) {
 		fail(fmt.Sprintf("initialized could not be sent: %v", err))
 		return
 	}
-	s.baseline(ctx, session{conn: conn, gen: gen})
+	s.baseline(ctx, session{conn: conn, gen: gen, diag: diag})
 
 	if !s.settle(gen, StateReady, "") {
 		return
@@ -664,13 +679,18 @@ func (s *server) initializeParams() map[string]any {
 	if s.pair.AwaitQuiescent {
 		params["capabilities"].(map[string]any)["experimental"] = map[string]any{"serverStatusNotification": true}
 	}
+	options := s.pair.InitializationOptions
+	if s.pair.reportsDiagnosing() {
+		params["capabilities"].(map[string]any)["window"] = map[string]any{"workDoneProgress": true}
+		options = goplsOptions(options)
+	}
 	if s.pair.Pyright {
 		caps := params["capabilities"].(map[string]any)
 		caps["textDocument"].(map[string]any)["diagnostic"] = map[string]any{"dynamicRegistration": false}
 		caps["workspace"].(map[string]any)["configuration"] = true
 	}
-	if len(s.pair.InitializationOptions) > 0 {
-		params["initializationOptions"] = s.pair.InitializationOptions
+	if len(options) > 0 {
+		params["initializationOptions"] = options
 	}
 	return params
 }

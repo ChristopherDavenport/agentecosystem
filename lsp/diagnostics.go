@@ -59,7 +59,19 @@ type DiagnosticsResult struct {
 	// files kept: the server reported more files than are kept.
 	FilesNotKept int `json:"filesNotKept,omitempty"`
 	// Settled is true when the server answered for every file changed;
-	// when false the list is not final and Unsettled says which files.
+	// when false the list is not final and Unsettled says which files. A
+	// server that pushes must also have been seen to look at what changed in
+	// files it was not sent: gopls is asked to report its diagnosing, and is
+	// waited for until what it began has ended. One that reports none is not
+	// waited for: one file is settled by its answer for that file's own last
+	// text, and what another file's change does to it is not known; the list of
+	// every file is not settled until the settle bound has passed since the
+	// last change the server was told of. Nothing is settled while gopls shows
+	// errors in the go.mod or go.work of the pair's directory, or says it cannot
+	// load the workspace and shows none in another module's, which it may then
+	// be saying it of (where it shows and says nothing, as with GOFLAGS that go
+	// rejects, it is not noticed).
+	// Message says why, with Unsettled empty.
 	// With no file named it is false too when any ready server gave no
 	// answer, as one still loading does: its diagnostics are not in the
 	// list, and Message says why.
@@ -110,13 +122,17 @@ type serverDiagnostics struct {
 	notKept      int
 	filesDropped int
 	unsettled    []Unsettled
+	// unseen is set when the server was not seen to have looked at every
+	// change, or could not load what it looks at, which no file's version
+	// says.
+	unseen bool
 }
 
 // Diagnostics returns what the servers report. With a file it asks the
 // server that covers it (starting it when allowed), tells it of the
-// changes in the place and waits, within the settle bound, for its
-// answer for the versions just sent. With no file it asks every ready
-// server about every document it holds; a server that is pulled from is
+// changes in the place and waits, within the settle bound, for it to have
+// diagnosed them and for its answer for the versions just sent. With no file
+// it asks every ready server about every document it holds; a server that is pulled from is
 // asked about every file changed since the last commit too, whether or not
 // a query has named it, and says in Message when that cannot be told or
 // there is nothing to look at. A file the server has not
@@ -141,7 +157,7 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 		}
 		var pulled map[string]*published
 		var open []string
-		var err error
+		seen := true
 		if l := q.sess.load; q.sess.ts != nil || l != nil && l.pullsDiagnostics() {
 			var past []string
 			if only == "" {
@@ -158,18 +174,33 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 					}
 				}), q.s.m.opts.QueryTimeout
 			}
+			var err error
 			if pulled, open, err = q.s.pull(ctx, q.sess, uris, q.again, bound, report); err != nil {
 				return err
 			}
 			open = append(open, past...)
 		} else {
-			if only != "" {
-				open = q.s.waitSettled(ctx, q.sess, uris)
-			} else if open, err = q.s.waitAll(ctx, q.sess); err != nil {
-				return err
+			if only == "" {
+				uris = q.s.syncedDocs()
+			}
+			bctx, cancel := q.s.m.withBound(ctx, q.s.m.opts.SettleTimeout)
+			defer cancel()
+			// A file's own answer says nothing of what changed beside it, so
+			// the server's diagnosing is waited for there too.
+			seen = q.s.diagnosed(bctx, q.sess, only == "")
+			open = q.s.waitSettled(bctx, q.sess, uris)
+			if !seen {
+				q.meta.Message = beside(q.meta.Message, q.s.describe()+" has not said that it looked at every change, so the list may be from before one")
 			}
 		}
 		*part = q.s.gather(only, open, pulled)
+		why := ""
+		if q.s.pair.reportsDiagnosing() {
+			if why = q.s.notLoaded(q.sess); why != "" {
+				q.meta.Message = beside(q.meta.Message, q.s.describe()+" "+why)
+			}
+		}
+		part.unseen = !seen || why != ""
 		q.doubtful = true // whatever it holds, problems may be missing
 		return nil
 	}
@@ -202,6 +233,7 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 	}
 	var all []Diagnostic
 	var ranks []int
+	var unseen bool
 	for _, p := range parts {
 		if p == nil {
 			continue
@@ -212,8 +244,9 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 		res.NotKept += p.notKept
 		res.FilesNotKept += p.filesDropped
 		res.Unsettled = append(res.Unsettled, p.unsettled...)
+		unseen = unseen || p.unseen
 	}
-	res.Settled = meta.Answered && len(res.Unsettled) == 0 && !slices.Contains(missed, true)
+	res.Settled = meta.Answered && !unseen && len(res.Unsettled) == 0 && !slices.Contains(missed, true)
 	idx := make([]int, len(all))
 	for i := range idx {
 		idx[i] = i

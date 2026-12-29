@@ -138,8 +138,20 @@ before writing code.
   or links to (`findRepos` in `sync.go`); an answer is `Behind` while the
   server covers files that are in none.
 - A server that pushes its diagnostics never says that it has looked at a file it was
-  only told of. `waitAll` in `sync.go` sends one document again as a new version,
-  waits for the answer to it and then until the server is quiet.
+  only told of, and quiet after an answer says nothing: gopls looks past the changed
+  package later. A pair of the `go` ecosystem asks gopls for verbose progress and a
+  `diagnosticsDelay` of `0s`, where its options say nothing of them (`diagnosing.go`).
+  A request no server knows is answered after the begin of each diagnosis of what was
+  sent has arrived, and each is waited for until it has ended. A pushing server that
+  reports none is not waited for: one file is settled by its answer for the text sent,
+  whatever another file's change does to it, and the whole list not until
+  `SettleTimeout` has passed since the last change it was told of.
+- gopls that cannot load the workspace (an unreadable `go.mod`) can show a file that
+  does not compile with no error. With an error on the `go.mod` or `go.work` of the pair's
+  directory nothing is settled (`notLoaded`). Nor while its "Error loading workspace"
+  progress is open (only while a document is), except while another module's `go.mod` or
+  `go.work` has an error: the progress cannot be told apart by module and stays up for a
+  broken `testdata` module. With `GOFLAGS` that go rejects gopls shows neither.
 - pyright (`pyright.go`, `Pair.Pyright`) is given `.venv` under the pair's
   directory through `workspace/configuration`, waits in `loading.go` for its
   "Found N source files" log line and is pulled from for diagnostics. When
