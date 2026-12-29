@@ -38,6 +38,11 @@ versions may break the API.
 - A Node project whose script is not understood keeps its check unless the
   script names a project below that has one: examples with lockfiles of their own
   took it away.
+- `go-test-json` reports a failure for output that holds text and not one event,
+  with that text as the failure's `Output`; it only counted the lines in
+  `Unparsed`. A check with this reader so fails where it passed, also at exit 0:
+  a command that prints plain text alone, as a wrapper may, or as one beside the
+  `go test -json` command does.
 
 ### Fixed
 
@@ -48,7 +53,7 @@ versions may break the API.
 - A Go module with no Go file, one of several in a tree, gets no check. Its
   check could only fail.
 - `go-test-json` names the compile error of a package that fails because one it
-  needs does not build, and says what go printed when there was no event.
+  needs does not build.
 - The pnpm settings that keep a pinned version from being fetched reach a `pnpm`
   that a script calls, in the checks and in the pnpm entry's `env`.
 - A fetch in a directory below the root is given the lockfiles of that directory
