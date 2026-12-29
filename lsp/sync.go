@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ChristopherDavenport/agentworkspace"
 
@@ -191,6 +192,46 @@ func (s *server) waitSettled(ctx context.Context, sess session, uris []string) [
 	}
 }
 
+// quietFor is how long a server has published nothing before what it has published
+// is taken for all: it gives the files it looked at together one after another.
+const quietFor = 50 * time.Millisecond
+
+// waitAll is waitSettled for every document the server holds. When it was told of
+// changed files, or has a document to answer for, it waits on until the server is
+// quiet, since either may have broken a file no query has named.
+func (s *server) waitAll(ctx context.Context, sess session) (open []string, err error) {
+	ctx, cancel := s.m.withBound(ctx, s.m.opts.SettleTimeout)
+	defer cancel()
+	resent, err := s.resend(ctx, sess)
+	if err != nil {
+		return nil, err
+	}
+	uris := s.syncedDocs()
+	s.dmu.Lock()
+	settled := !slices.ContainsFunc(uris, func(u string) bool { return !s.settledLocked(u) })
+	s.dmu.Unlock()
+	if settled && !resent {
+		return nil, nil
+	}
+	if open = s.waitSettled(ctx, sess, uris); len(open) > 0 {
+		return open, nil
+	}
+	for {
+		s.dmu.Lock()
+		wake := s.wake
+		s.dmu.Unlock()
+		select {
+		case <-wake:
+		case <-time.After(quietFor):
+			return nil, nil
+		case <-ctx.Done():
+			return uris, nil
+		case <-sess.conn.Done():
+			return uris, nil
+		}
+	}
+}
+
 func hashText(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -260,6 +301,7 @@ func (s *server) syncText(ctx context.Context, sess session, rel string, text []
 		s.tsNote(rel)
 	}
 	d, open := s.docs[uri]
+	s.told = s.told && open && d.hash == hash
 	switch {
 	case !open:
 		d = &document{version: 1, hash: hash}
@@ -287,6 +329,39 @@ func (s *server) syncText(ctx context.Context, sess session, rel string, text []
 		d.version, d.hash = next, hash
 	}
 	return nil
+}
+
+// resend sends a document once more, as a new version, when the server was told of
+// changed files and sent no document since. A server answers for a version when it
+// has looked at what it was told before it, and never says that it has looked at a
+// file it was only told of. With no document open one of the changed files is sent.
+func (s *server) resend(ctx context.Context, sess session) (bool, error) {
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	if !s.told {
+		return false, nil
+	}
+	var files []string
+	for uri := range s.docs {
+		abs, _ := uriPath(uri)
+		rel, _ := placeFile(s.m.ws.Root(), abs)
+		files = append(files, rel)
+	}
+	if len(files) == 0 {
+		files = slices.DeleteFunc(slices.Collect(maps.Keys(s.listing)), func(rel string) bool { return !s.covers(rel) })
+	}
+	slices.Sort(files)
+	for _, rel := range files {
+		text, err := s.readFile(rel)
+		if err != nil {
+			continue
+		}
+		if d := s.docs[fileURI(s.absPath(rel))]; d != nil {
+			d.hash = ""
+		}
+		return true, s.syncText(ctx, sess, rel, text)
+	}
+	return false, nil
 }
 
 // closeDoc closes a document on the server. The caller holds syncMu.
@@ -673,6 +748,7 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		if err := sess.conn.Notify(ctx, "workspace/didChangeWatchedFiles", map[string]any{"changes": watched}); err != nil {
 			return true, noteUntold
 		}
+		s.told = true
 	}
 	s.appeared = s.appeared || s.pair.Pyright && s.pyAdded(ctx, s.heads, unsure)
 	s.listing, s.heads = cur, g.heads

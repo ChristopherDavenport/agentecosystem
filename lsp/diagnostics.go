@@ -141,6 +141,7 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 		}
 		var pulled map[string]*published
 		var open []string
+		var err error
 		if l := q.sess.load; q.sess.ts != nil || l != nil && l.pullsDiagnostics() {
 			var past []string
 			if only == "" {
@@ -157,16 +158,16 @@ func (m *Manager) Diagnostics(ctx context.Context, file string) (DiagnosticsResu
 					}
 				}), q.s.m.opts.QueryTimeout
 			}
-			var err error
 			if pulled, open, err = q.s.pull(ctx, q.sess, uris, q.again, bound, report); err != nil {
 				return err
 			}
 			open = append(open, past...)
 		} else {
-			if only == "" {
-				uris = q.s.syncedDocs()
+			if only != "" {
+				open = q.s.waitSettled(ctx, q.sess, uris)
+			} else if open, err = q.s.waitAll(ctx, q.sess); err != nil {
+				return err
 			}
-			open = q.s.waitSettled(ctx, q.sess, uris)
 		}
 		*part = q.s.gather(only, open, pulled)
 		q.doubtful = true // whatever it holds, problems may be missing

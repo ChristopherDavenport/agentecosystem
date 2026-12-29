@@ -66,6 +66,7 @@ type server struct {
 	baselined bool
 	env       string // of a pyright's environment, as it was last told
 	appeared  bool   // a file has, that a pyright has not listed
+	told      bool   // of changed files, and sent no document since to wait for
 
 	dmu    sync.Mutex // guards the diagnostics state
 	pubSeq int

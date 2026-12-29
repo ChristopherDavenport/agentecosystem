@@ -56,6 +56,10 @@ versions may break the API.
   root's alone, so the tool took the newest versions and the locked ones were
   missing from the cache. The pnpm settings a fetch refuses are refused in each
   `pnpm-workspace.yaml` among them too.
+- `lsp.Manager.Diagnostics` with no file waits for a server that pushes its
+  diagnostics (gopls) to look at the files it was just told a command changed or
+  removed, within `SettleTimeout`, and is not settled when it did not. It gave
+  the list as it stood before the change, as settled.
 
 ## v0.0.12 - 2026-12-28
 

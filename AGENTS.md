@@ -137,6 +137,9 @@ before writing code.
 - What changed is listed by git in each repository the pair's directory holds
   or links to (`findRepos` in `sync.go`); an answer is `Behind` while the
   server covers files that are in none.
+- A server that pushes its diagnostics never says that it has looked at a file it was
+  only told of. `waitAll` in `sync.go` sends one document again as a new version,
+  waits for the answer to it and then until the server is quiet.
 - pyright (`pyright.go`, `Pair.Pyright`) is given `.venv` under the pair's
   directory through `workspace/configuration`, waits in `loading.go` for its
   "Found N source files" log line and is pulled from for diagnostics. When
