@@ -24,6 +24,12 @@ type Config struct {
 	// Detect are file names whose presence at a project's root makes the
 	// language apply there.
 	Detect []string `json:"detect"`
+	// Unless are file names that say another tool has the directory they are in,
+	// and what is below it: the language does not apply there, but in a directory
+	// that holds one of Own.
+	Unless []string `json:"unless,omitempty"`
+	// Own are the names of the language's own lockfiles.
+	Own []string `json:"own,omitempty"`
 	// Caches are the directories the place needs.
 	Caches []ecosystem.Cache `json:"caches"`
 	// Env are the offline variables set inside the place. They hold no
@@ -197,14 +203,15 @@ type generic struct {
 func (g *generic) Name() string { return g.name }
 
 // Recognise reports whether one of the language's detect names is a regular file
-// at the project's root under root. A link, a FIFO or a device of that name does
-// not count, and none is opened.
-func (g *generic) Recognise(root *os.Root) bool { return g.marker(root) != "" }
+// at the project's root under root, and none of its unless names is. A link, a
+// FIFO or a device of that name does not count, and none is opened.
+func (g *generic) Recognise(root *os.Root) bool {
+	return firstFile(root, g.c.Detect) != "" && (firstFile(root, g.c.Unless) == "" || firstFile(root, g.c.Own) != "")
+}
 
-// marker is the first of the language's detect names that is a regular file
-// under root, or "".
-func (g *generic) marker(root *os.Root) string {
-	for _, d := range g.c.Detect {
+// firstFile is the first of names that is a regular file under root, or "".
+func firstFile(root *os.Root, names []string) string {
+	for _, d := range names {
 		if fi, err := root.Lstat(d); err == nil && fi.Mode().IsRegular() {
 			return d
 		}
@@ -273,17 +280,17 @@ func (g *generic) Dependencies(dir string, add []string) (fetch.Request, error) 
 		Commands: cmds,
 		Env:      maps.Clone(f.Env),
 		Hosts:    slices.Clone(f.Hosts),
-		Start:    slices.Clone(f.Manifests),
+		Start:    alsoIn(dir, f.Manifests),
 		Stubs:    slices.Clone(f.Stubs),
 		Dir:      dir,
 		Caches:   caches,
 		Back: fetch.Back{
-			Whole:      slices.Clone(f.Back.Whole),
-			JSONFields: cloneMap(f.Back.JSONFields),
+			Whole:      alsoIn(dir, f.Back.Whole),
+			JSONFields: alsoKeysIn(dir, f.Back.JSONFields),
 		},
 		Refuse: fetch.Refusal{
-			Exists:   slices.Clone(f.Refuse.Exists),
-			Contains: cloneMap(f.Refuse.Contains),
+			Exists:   alsoIn(dir, f.Refuse.Exists),
+			Contains: alsoKeysIn(dir, f.Refuse.Contains),
 		},
 	}, nil
 }
@@ -300,6 +307,34 @@ func (g *generic) AfterFetch() [][]string {
 // Context are the language's notes, as a copy.
 func (g *generic) Context() []string {
 	return slices.Clone(g.c.Notes)
+}
+
+// alsoIn is patterns, and for a fetch in dir each one that names a file of the root
+// names the one in dir and in each directory above it too: a project below the root has
+// its own lockfile, or that of a workspace on the way, and a tool not given it takes the
+// newest versions in silence. A directory with a character a pattern may not hold is
+// left out.
+func alsoIn(dir string, patterns []string) []string {
+	out := slices.Clone(patterns)
+	for ; dir != "."; dir = path.Dir(dir) {
+		for _, p := range patterns {
+			if in := path.Join(dir, p); !strings.HasPrefix(p, "**/") && !strings.ContainsAny(in, `*?[\`) {
+				out = append(out, in)
+			}
+		}
+	}
+	return out
+}
+
+// alsoKeysIn is alsoIn for patterns that are a map's keys.
+func alsoKeysIn(dir string, m map[string][]string) map[string][]string {
+	out := cloneMap(m)
+	for p, v := range m {
+		for _, in := range alsoIn(dir, []string{p})[1:] {
+			out[in] = slices.Clone(v)
+		}
+	}
+	return out
 }
 
 // cloneMap copies a map of slices, one level down.
@@ -329,9 +364,11 @@ func checkConfig(name string, c Config) error {
 	if len(c.Detect) == 0 {
 		return fmt.Errorf("%s detect: want at least one file name", field)
 	}
-	for _, d := range c.Detect {
-		if !plainPath(d) {
-			return fmt.Errorf("%s detect %q: want a plain relative name", field, d)
+	for what, names := range map[string][]string{"detect": c.Detect, "unless": c.Unless, "own": c.Own} {
+		for _, d := range names {
+			if !plainPath(d) {
+				return fmt.Errorf("%s %s %q: want a plain relative name", field, what, d)
+			}
 		}
 	}
 	if err := checkArgv(field+" version", c.Version); err != nil {

@@ -258,7 +258,7 @@ func TestPyrightWhatAppears(t *testing.T) {
 	m := newManager(t, ws, Options{}, Shipped()["python"])
 	s := m.list()[0]
 	r, w := io.Pipe()
-	sess := session{conn: jsonrpc.NewConn(r, io.Discard)}
+	sess := session{conn: jsonrpc.NewConn(r, io.Discard), diag: newDiagnosing()}
 	t.Cleanup(func() { sess.conn.Close(); w.Close() })
 	s.baseline(tctx(t), sess)
 	for _, step := range []struct {
@@ -330,7 +330,7 @@ func TestPyrightToldAgain(t *testing.T) {
 	s := m.list()[0]
 	r, w := io.Pipe()
 	sent := make(sentFrames, 4)
-	sess := session{conn: jsonrpc.NewConn(r, sent), load: newLoading()}
+	sess := session{conn: jsonrpc.NewConn(r, sent), load: newLoading(), diag: newDiagnosing()}
 	t.Cleanup(func() { sess.conn.Close(); w.Close() })
 	reload := func() {
 		s.syncMu.Lock()

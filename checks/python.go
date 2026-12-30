@@ -1,14 +1,20 @@
 package checks
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ChristopherDavenport/agentworkspace"
+
+	"github.com/ChristopherDavenport/agentecosystem/internal/walk"
 )
 
 // pytestCmd is the pytest of a uv project, run in the project's directory:
@@ -96,6 +102,119 @@ func pythonExtras(fsys fs.FS, dir string, d *Default) (notes []string) {
 			notes = append(notes, fmt.Sprintf("a pytest configuration cannot be kept out of %s: the pattern grammar refuses its name", up))
 		}
 	}
-	d.ExpectNotes = []string{"no list of the tests that must run was made, so a pass does not say that they did"}
+	files, err := pythonTestFiles(fsys, dir, top)
+	if err != nil {
+		d.ExpectNotes = []string{"no list of the test files that must run was made, so a pass does not say that they did: " + err.Error()}
+		return notes
+	}
+	for _, f := range files {
+		d.Expect = append(d.Expect, Expected{Package: f, Any: true, SkipCounts: true})
+	}
+	d.ExpectNotes = []string{"each test file must report a test, and which tests it holds is not read"}
 	return notes
+}
+
+var (
+	// pytestSection is the start of pytest's table in a file it shares, and
+	// anySection of any.
+	pytestSection = regexp.MustCompile(`(?m)^\[(tool\.pytest(\.ini_options)?|tool:pytest|pytest)\][^\n]*$`)
+	anySection    = regexp.MustCompile(`(?m)^\[+[\w.:"' -]+\]+[ \t]*(#.*)?\r?$`)
+	// pytestChooses are the settings that leave files out, or take in others
+	// than pytest does by itself.
+	pytestChooses = regexp.MustCompile(`\b(python_files|python_functions|python_classes|norecursedirs|collect_imported_tests)\b|(^|[\s"'=])(-[km]|--(ignore|ignore-glob|deselect|pyargs|collect-only|co|lf|last-failed|sw|stepwise|rootdir|confcutdir|noconftest)\b)`)
+	testpaths     = regexp.MustCompile(`(?m)^testpaths[ \t]*=[ \t]*(\[[^\]]*\]|[^\n]*(\n[ \t]+[^\n]*)*)`)
+	// conftestChooses is what a conftest.py leaves tests out by.
+	conftestChooses = regexp.MustCompile(`\bcollect_ignore|\bpytest_ignore_collect\b|\bpytest_deselected\b|\bitems\[:\]`)
+	// A file has to hold a test function, or a method of a class pytest takes
+	// for tests: a helper called test_util.py reports nothing.
+	pythonTest = regexp.MustCompile(`(?m)^(async[ \t]+)?def test|^class[ \t]+(Test|\w+\([^)]*TestCase\b)[^\n]*:[^\n]*\n(([ \t][^\n]*)?\r?\n)*?[ \t]+(async[ \t]+)?def test`)
+)
+
+// pythonTestFiles are the files under dir that pytest finds by itself and that
+// hold a test, as it names them in its report. The error says what may have it
+// find others: then none is expected, since a good run must not fail by it.
+func pythonTestFiles(fsys fs.FS, dir, top string) ([]string, error) {
+	in := []string{dir}
+	config, at := "", ""
+	for _, up := range upTo(dir, top) {
+		for _, name := range []string{"pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"} {
+			src, err := readBounded(fsys, path.Join(up, name))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return nil, fmt.Errorf("%s cannot be read", name)
+			}
+			text := string(src)
+			if loc := pytestSection.FindStringIndex(text); loc != nil {
+				text = text[loc[1]:]
+				if end := anySection.FindStringIndex(text); end != nil {
+					text = text[:end[0]]
+				}
+			} else if !strings.Contains(name, "pytest.") {
+				continue
+			}
+			if config == "" {
+				config, at = name, up
+				if m := pytestChooses.FindString(text); m != "" {
+					return nil, fmt.Errorf("%s says %s", name, strings.Trim(m, " \t\r\n\"'="))
+				}
+				if m := testpaths.FindStringSubmatch(text); m != nil {
+					in = nil
+					for _, p := range strings.FieldsFunc(m[1], func(r rune) bool { return strings.ContainsRune(" \t\r\n,[]\"'", r) }) {
+						if !fs.ValidPath(path.Clean(p)) || strings.ContainsAny(p, "*?#") {
+							return nil, fmt.Errorf("the testpaths of %s are not plain", name)
+						}
+						in = append(in, path.Join(dir, p))
+					}
+				}
+			}
+		}
+	}
+	if config != "" && at != dir {
+		return nil, fmt.Errorf("its pytest configuration is above it")
+	}
+	var out []string
+	for _, root := range in {
+		if info, err := fs.Stat(fsys, cmp.Or(root, ".")); err != nil || !info.IsDir() {
+			return nil, errors.New("a path of its testpaths is not a directory")
+		}
+		var odd error
+		rep, err := walk.DirsFrom(context.Background(), fsys, root, walk.Options{MaxDirs: maxScanDirs}, func(d string, entries []fs.DirEntry) bool {
+			if d != root && (pytestPasses(path.Base(d)) || slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "pyvenv.cfg" })) {
+				return false
+			}
+			for _, e := range entries {
+				n := e.Name()
+				conftest := n == "conftest.py"
+				stem, py := strings.CutSuffix(n, ".py")
+				if !e.Type().IsRegular() || !py || !conftest && !strings.HasPrefix(stem, "test_") && !strings.HasSuffix(stem, "_test") {
+					continue
+				}
+				src, err := readBounded(fsys, path.Join(d, n))
+				switch {
+				case conftest && (err != nil || conftestChooses.Match(src)):
+					odd = errors.New("a conftest.py chooses among the tests")
+				case conftest || err != nil || !pythonTest.Match(src):
+				default:
+					rel := strings.TrimPrefix(strings.TrimPrefix(path.Join(d, stem), dir), "/")
+					out = append(out, strings.ReplaceAll(rel, "/", "."))
+				}
+			}
+			return odd == nil && len(out) <= maxTestFiles
+		})
+		switch {
+		case odd != nil:
+			return nil, odd
+		case err != nil || rep.DirsCut || rep.EntriesCut || len(out) > maxTestFiles:
+			return nil, errors.New("the project has too many files to read")
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+// pytestPasses says whether pytest goes past a directory of the name, by the default of
+// norecursedirs, beside those the walk does not enter.
+func pytestPasses(name string) bool {
+	return strings.HasSuffix(name, ".egg") || slices.Contains([]string{"CVS", "_darcs", "{arch}"}, name)
 }

@@ -251,7 +251,7 @@ func TestBuiltMemberRunsForReal(t *testing.T) {
 	}
 	for manager, lock := range map[string][]string{
 		"npm":  {"npm", "install", "--package-lock-only", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"},
-		"pnpm": pnpm("install", "--lockfile-only", "--offline", "--ignore-scripts"),
+		"pnpm": pnpm("", "install", "--lockfile-only", "--offline", "--ignore-scripts").Argv,
 	} {
 		t.Run(manager, func(t *testing.T) {
 			these := maps.Clone(files)

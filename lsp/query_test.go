@@ -393,6 +393,7 @@ func TestDiagnosticsOrderAndSettle(t *testing.T) {
 	one := 1
 	ws, m := queryEnv(t, Options{SettleTimeout: 500 * time.Millisecond}, func(_ *fakeWS, f *fakeServer) {
 		f.on("test/ping", func(context.Context, jsonRaw) (any, error) { return nil, nil })
+		asGopls(f, nil)
 	})
 	if _, err := ping(tctx(t), m, "u.go"); err != nil {
 		t.Fatal(err)

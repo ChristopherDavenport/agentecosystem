@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"path"
+	"slices"
 )
 
 // Hit is a regular file Files found.
@@ -12,9 +13,8 @@ type Hit struct {
 	Size int64
 }
 
-// Files walks as Dirs does and returns the regular files called name, in walk
-// order: a directory's own file before its subdirectories', subdirectories by
-// name. A symbolic link is not a regular file and is not returned.
+// Files walks as Dirs does and returns the regular files called name, a
+// directory's own before its subdirectories', subdirectories by name. A symbolic link is not a regular file and is not returned.
 func Files(ctx context.Context, fsys fs.FS, name string, opts Options) ([]Hit, Report, error) {
 	var hits []Hit
 	rep, err := Dirs(ctx, fsys, opts, func(dir string, entries []fs.DirEntry) {
@@ -31,5 +31,6 @@ func Files(ctx context.Context, fsys fs.FS, name string, opts Options) ([]Hit, R
 	if err != nil {
 		return nil, rep, err
 	}
+	slices.SortFunc(hits, func(a, b Hit) int { return Compare(path.Dir(a.Path), path.Dir(b.Path)) })
 	return hits, rep, nil
 }

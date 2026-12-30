@@ -278,6 +278,7 @@ func (s *server) syncText(ctx context.Context, sess session, rel string, text []
 	case d.hash != hash:
 		next := d.version + 1
 		s.noteSent(uri, next)
+		sess.diag.change(s.m.opts.now())
 		if err := sess.conn.Notify(ctx, "textDocument/didChange", map[string]any{
 			"textDocument":   map[string]any{"uri": uri, "version": next},
 			"contentChanges": []map[string]any{{"text": string(text)}},
@@ -341,13 +342,19 @@ func (s *server) findRepos(ctx context.Context) repoDirs {
 		r.dirs = append(r.dirs, s.pair.Dir)
 	}
 	fsys := s.m.ws.FS()
-	link, linked := "", false // the last link entered
-	rep, err := walk.DirsFrom(ctx, fsys, s.pair.Dir, walk.Options{}, func(dir string, entries []fs.DirEntry) bool {
+	// This runs before every query, and below the pair's own repository it looks
+	// for links alone.
+	var opts walk.Options
+	if r.own {
+		opts.MaxDepth = 4
+	}
+	var links []string // those entered
+	rep, err := walk.DirsFrom(ctx, fsys, s.pair.Dir, opts, func(dir string, entries []fs.DirEntry) bool {
 		atLink := dir != s.pair.Dir && agentworkspace.FollowsDir(fsys, dir)
 		if atLink {
-			link, linked = dir, true
+			links = append(links, dir)
 		}
-		if r.own && !(linked && (dir == link || walk.Within(dir, link))) {
+		if r.own && !atLink && !slices.ContainsFunc(links, func(l string) bool { return walk.Within(dir, l) }) {
 			return true // listed with the pair's own
 		}
 		repo := slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
@@ -367,6 +374,7 @@ func (s *server) findRepos(ctx context.Context) repoDirs {
 		})
 		return true
 	})
+	slices.SortFunc(r.dirs, walk.Compare)
 	// Of a large repository of its own the walk sees a part, as discovery does.
 	r.missed = r.missed || err != nil || rep.DirsCut && !r.own
 	return r
@@ -663,6 +671,11 @@ func (s *server) syncListing(ctx context.Context, sess session) (behind bool, no
 		watched = append(watched, watchedChange{URI: uri, Type: typ})
 	}
 	if len(watched) > 0 {
+		// Of a server that cannot say when it has looked, only changes to
+		// what it serves count. For gopls a go.mod is as much.
+		if s.pair.reportsDiagnosing() || slices.ContainsFunc(changed, s.covers) || slices.ContainsFunc(g.moved, s.covers) {
+			sess.diag.change(s.m.opts.now())
+		}
 		if err := sess.conn.Notify(ctx, "workspace/didChangeWatchedFiles", map[string]any{"changes": watched}); err != nil {
 			return true, noteUntold
 		}

@@ -103,8 +103,8 @@ type Summary struct {
 	Failures []Failure `json:"failures,omitempty"`
 	// Ran lists how each top-level test (no subtests) ended, for a
 	// caller that holds a run to a list of expected tests. Only the
-	// go-test-json, cargo-test and js-test readers fill it; js-test lists
-	// every test, not suites, by its joined name. A test the run never
+	// go-test-json, cargo-test, js-test and pytest readers fill it; js-test
+	// lists every test, not suites, by its joined name. A test the run never
 	// reported is not in it, which is what such a caller looks for. At
 	// most MaxRan; when more were reported Truncated is set.
 	Ran []Result `json:"ran,omitempty"`

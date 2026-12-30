@@ -5,6 +5,76 @@ All user-visible changes to this library. The format follows
 uses [Semantic Versioning](https://semver.org/); before v1.0.0 minor
 versions may break the API.
 
+## Unreleased
+
+### Added
+
+- `checks.Discover` gives a Node project with no lockfile a check: `Setup` is an
+  offline `npm install`, and `Unproven` says that the versions are whichever the
+  cache holds. One with a lockfile of yarn or bun still gets none.
+- A Python check expects each test file to report something: `Expected` entries
+  with `Any` and the new `SkipCounts`, by which a skipped test counts too. None
+  is expected, and `ExpectNotes` says why, where the project's pytest settings
+  choose among its tests. The `pytest` reader fills `Summary.Ran`.
+- `Config.Unless`: file names that say another tool has the directory, and
+  `Config.Own`: the lockfiles by which the language has it all the same.
+- vitest's `--typecheck` in a test script is understood.
+
+### Changed
+
+- The search for projects is breadth-first and goes 12 directories down, not 4,
+  so its bounds leave out the deepest ones. `testdata` is not entered. Where there are more
+  servers or checks than the bound, the least deep are kept.
+- A Go fetch downloads for the modules below its directory too, 64 at most, and
+  brings back their `go.mod` and `go.sum` where go had to update them. One of
+  those that cannot be downloaded does not fail it, and is named in its output.
+- A uv fetch brings the wheels that a project's own build asks for, so that the
+  check can install the project offline. Where uv cannot lock a project without
+  building it, the fetch goes by the `uv.lock` there is, and says so.
+- A uv fetch refuses a `.python-version` that holds a path, which uv would run.
+- `Detect` does not name npm where pnpm has the directory, or below it, but in a
+  directory with an npm lockfile. An npm fetch there failed or left a
+  `package-lock.json`.
+- A Node project whose script is not understood keeps its check unless the
+  script names a project below that has one: examples with lockfiles of their own
+  took it away.
+- `go-test-json` reports a failure for output that holds text and not one event,
+  with that text as the failure's `Output`; it only counted the lines in
+  `Unparsed`. A check with this reader so fails where it passed, also at exit 0:
+  a command that prints plain text alone, as a wrapper may, or as one beside the
+  `go test -json` command does.
+
+### Fixed
+
+- A Node check that runs the package manager's `test` sets `CI=true` for it. A
+  script such as `react-scripts test` watched for changes and ran until the
+  check's time was up. New snapshots are not written there, and a test script that
+  builds may take warnings for errors.
+- A Go module with no Go file, one of several in a tree, gets no check. Its
+  check could only fail.
+- `go-test-json` names the compile error of a package that fails because one it
+  needs does not build.
+- The pnpm settings that keep a pinned version from being fetched reach a `pnpm`
+  that a script calls, in the checks and in the pnpm entry's `env`.
+- A fetch in a directory below the root is given the lockfiles of that directory
+  and of those above it, and brings them back, for npm, pnpm and uv. It had the
+  root's alone, so the tool took the newest versions and the locked ones were
+  missing from the cache. The pnpm settings a fetch refuses are refused in each
+  `pnpm-workspace.yaml` among them too.
+- `lsp.Manager.Diagnostics` waits until gopls has diagnosed what it was told,
+  within `SettleTimeout`, and not only for its answer for the documents it was
+  sent. After a command changed or removed files, the list was the one from
+  before, as settled. A pair of the `go` ecosystem asks gopls for verbose
+  progress and, so that the wait is short, sets `diagnosticsDelay` to `0s`, where
+  the pair's options say nothing of them. A server that pushes its diagnostics
+  and reports no such progress is not waited for: one file is settled by its
+  answer for the text sent, and the whole list not until `SettleTimeout` has
+  passed since the last change it was told of.
+- `lsp.Manager.Diagnostics` is not settled, and `Message` says why, while gopls
+  shows errors in the `go.mod` or `go.work` of the pair's directory, or says it
+  cannot load the workspace and shows none in another module's. A
+  file that did not compile could be answered as settled with no error.
+
 ## v0.0.12 - 2026-12-28
 
 - Requires agentworkspace v0.0.34.

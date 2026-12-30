@@ -52,6 +52,7 @@ type fakeServer struct {
 	mu     sync.Mutex
 	got    []rpcMsg
 	handle map[string]func(ctx context.Context, params jsonRaw) (any, error)
+	told   func(method string, params jsonRaw) // called with each message
 }
 
 func (f *fakeServer) on(method string, h func(ctx context.Context, params jsonRaw) (any, error)) {
@@ -63,7 +64,11 @@ func (f *fakeServer) on(method string, h func(ctx context.Context, params jsonRa
 func (f *fakeServer) record(method string, params json.RawMessage) {
 	f.mu.Lock()
 	f.got = append(f.got, rpcMsg{method, params})
+	told := f.told
 	f.mu.Unlock()
+	if told != nil {
+		told(method, params)
+	}
 	if method == "exit" {
 		go f.die() // a server leaves when told to
 	}
@@ -120,6 +125,11 @@ func (f *fakeServer) log(msg string) {
 // rust-analyzer does.
 func (f *fakeServer) status(quiescent bool, health, message string) {
 	_ = f.conn.Notify(context.Background(), "experimental/serverStatus", map[string]any{"health": health, "quiescent": quiescent, "message": message})
+}
+
+// progress sends a $/progress notification.
+func (f *fakeServer) progress(token int, kind, title string) {
+	_ = f.conn.Notify(context.Background(), "$/progress", map[string]any{"token": token, "value": map[string]any{"kind": kind, "title": title}})
 }
 
 // die ends the server's output, as a crash does.

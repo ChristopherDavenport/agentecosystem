@@ -78,7 +78,9 @@ var droppedOptions = map[string]scriptOption{
 var runnerOptions = map[string]map[string]scriptOption{
 	runnerVitest: {
 		"--no-file-parallelism": optionKept, "--fileParallelism": optionKept,
-		"--no-watch": optionDropped, "--no-coverage": optionDropped, "--hideSkippedTests": optionDropped,
+		// It adds the type tests to the others.
+		"--typecheck": optionKept,
+		"--no-watch":  optionDropped, "--no-coverage": optionDropped, "--hideSkippedTests": optionDropped,
 		"-u": optionDropped, "--update": optionDropped, "--bail": optionDroppedNumber,
 	},
 	runnerJest: {

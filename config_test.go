@@ -464,6 +464,14 @@ func TestParseConfigIsStrict(t *testing.T) {
 
 func TestDependencies(t *testing.T) {
 	all := shipped(t)
+	text := func(file string) string {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	buildRequires := []string{"uv", "run", "--no-project", "--no-config", "--no-build", "python", "-I", "-S", "-c", text("uv_build_requires.py")}
 	tests := []struct {
 		name string
 		eco  string
@@ -472,9 +480,11 @@ func TestDependencies(t *testing.T) {
 		want [][]string
 	}{
 		{"go resolves with no add", "go", ".", nil,
-			[][]string{{"go", "mod", "download", "all"}}},
+			[][]string{{"go", "mod", "download", "all"},
+				{"sh", "-c", text("go_modules.sh")}}},
 		{"go adds a module", "go", ".", []string{"example.com/x@v1"},
-			[][]string{{"go", "get", "--", "example.com/x@v1"}, {"go", "mod", "download", "all"}}},
+			[][]string{{"go", "get", "--", "example.com/x@v1"}, {"go", "mod", "download", "all"},
+				{"sh", "-c", text("go_modules.sh")}}},
 		{"cargo fetches with no add", "cargo", ".", nil,
 			[][]string{{"cargo", "fetch"}}},
 		{"npm resolves with no add", "npm", ".", nil,
@@ -482,9 +492,9 @@ func TestDependencies(t *testing.T) {
 		{"pnpm adds a package", "pnpm", ".", []string{"left-pad"},
 			[][]string{{"pnpm", "add", "--ignore-scripts", "--ignore-pnpmfile", "--config.manage-package-manager-versions=false", "--config.pm-on-fail=ignore", "--", "left-pad"}, {"pnpm", "fetch", "--ignore-scripts", "--ignore-pnpmfile", "--config.manage-package-manager-versions=false", "--config.pm-on-fail=ignore"}}},
 		{"uv adds a package", "uv", "svc", []string{"requests"},
-			[][]string{{"uv", "add", "--no-sync", "--no-build", "--", "requests"}, {"uv", "sync", "--frozen", "--no-build", "--no-install-workspace", "--all-packages", "--all-extras", "--all-groups"}}},
+			[][]string{{"uv", "add", "--no-sync", "--no-build", "--", "requests"}, buildRequires, {"uv", "sync", "--frozen", "--no-build", "--no-install-workspace", "--all-packages", "--all-extras", "--all-groups"}}},
 		{"uv resolves with no add", "uv", ".", nil,
-			[][]string{{"uv", "lock", "--no-build"}, {"uv", "sync", "--frozen", "--no-build", "--no-install-workspace", "--all-packages", "--all-extras", "--all-groups"}}},
+			[][]string{{"sh", "-c", text("uv_lock.sh")}, buildRequires, {"uv", "sync", "--frozen", "--no-build", "--no-install-workspace", "--all-packages", "--all-extras", "--all-groups"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

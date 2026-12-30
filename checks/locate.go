@@ -24,7 +24,8 @@ import (
 // which depends on the ecosystem, kind and directory alone: it can equal the name of another
 // directory's check, and the caller refuses a name it already has. A Node
 // project gets no check: rep.Skipped says so, as it does for a Python project
-// that Discover would skip.
+// that Discover would skip. A Go module with no Go file gets its check all the
+// same: whoever asks from inside it is likely to be writing the first.
 func Locate(ctx context.Context, fsys fs.FS, dir string, opts Options) ([]Derived, Report, error) {
 	var rep Report
 	shipped := Shipped()

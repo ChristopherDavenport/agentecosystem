@@ -100,7 +100,7 @@ func TestPythonCheck(t *testing.T) {
 	if want := dir + "/pyproject.toml " + dir + "/uv.lock " + dir + "/tox.ini " + dir + "/setup.cfg " + dir + "/.python-version"; strings.Join(d.Default.Manifests, " ") != want {
 		t.Errorf("manifests %q", d.Default.Manifests)
 	}
-	if len(d.Default.Expect) != 0 || len(d.Default.ExpectNotes) != 1 || d.Default.Reader != "pytest" {
+	if len(d.Default.Expect) != 0 || len(d.Default.ExpectNotes) != 1 || !strings.Contains(d.Default.ExpectNotes[0], "configuration is above it") || d.Default.Reader != "pytest" {
 		t.Errorf("expect %v %q, reader %q", d.Default.Expect, d.Default.ExpectNotes, d.Default.Reader)
 	}
 	if err := d.Default.Plan.Check(); err != nil {
@@ -118,6 +118,82 @@ func TestPythonCheck(t *testing.T) {
 	got, rep, _ := Locate(context.Background(), fsys, dir+"/packages/a", Options{})
 	if len(got) != 0 || len(rep.Skipped) != 1 || !strings.Contains(rep.Skipped[0], "it has no uv.lock") {
 		t.Errorf("Locate = %q, skipped %q", names(got), rep.Skipped)
+	}
+}
+
+func TestPythonExpectsEachTestFile(t *testing.T) {
+	const one, section = "def test_a():\n    pass\n", "[tool.pytest.ini_options]\n"
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  string // the files, or
+		off   string // part of why there are none
+	}{
+		{name: "what pytest finds by itself", want: "a.b.test_deep c_test tests.test_async tests.test_case tests.test_class", files: map[string]string{
+			"c_test.py": one, "a/b/test_deep.py": one, "tests/test_async.py": "async def test_a(): ...\n",
+			"tests/test_class.py": "class TestX:\n    x = 1\n\n    def test_a(self): ...\n",
+			"tests/test_case.py":  "class X(unittest.TestCase):\n    def test_a(self): ...\n",
+			// None of these reports a test of its own.
+			"tests/test_util.py": "def helper(): ...\n", "tests/test_base.py": "class Base:\n    def test_a(self): ...\n",
+			"tests/other.py": one, "build/test_x.py": one, ".tox/test_x.py": one, "env/pyvenv.cfg": "", "env/lib/test_x.py": one,
+			"x.egg/test_x.py": one, "CVS/test_x.py": one, "a/_darcs/test_x.py": one, "{arch}/test_x.py": one,
+			"conftest.py": "import pytest\n",
+		}},
+		{name: "testpaths", want: "t.test_a u.v.test_b", files: map[string]string{
+			"pyproject.toml": section + "addopts = [\n  \"-ra\",\n  \"--strict-markers\",\n]\ntestpaths = [\n  \"t\", 'u/v',\n]\n\n[tool.ruff]\nextend = \"-k -m\"\n",
+			"t/test_a.py":    one, "u/v/test_b.py": one, "w/test_c.py": one}},
+		{name: "testpaths of an ini file", want: "t.test_a", files: map[string]string{
+			"setup.cfg": "[metadata]\nname = x\n\n[tool:pytest]\ntestpaths =\n    t\nfilterwarnings = error\n", "t/test_a.py": one, "w/test_c.py": one}},
+		{name: "the first configuration alone counts", want: "test_a", files: map[string]string{
+			"pytest.ini": "[pytest]\n", "pyproject.toml": section + "python_files = 'x.py'\n", "test_a.py": one}},
+		{name: "a pattern of paths", off: "not plain", files: map[string]string{"pyproject.toml": section + "testpaths = [\"t*\"]\n", "t/test_a.py": one}},
+		{name: "a path that is not there", off: "not a directory", files: map[string]string{"pyproject.toml": section + "testpaths = \"t\"\n", "test_a.py": one}},
+		{name: "other file names", off: "says python_files", files: map[string]string{"pyproject.toml": section + "python_files = [\"check_*.py\"]\n", "test_a.py": one}},
+		{name: "tests deselected", off: "says -m", files: map[string]string{"tox.ini": "[pytest]\naddopts = -ra -m 'not slow'\n", "test_a.py": one}},
+		{name: "files ignored", off: "says --ignore", files: map[string]string{"pyproject.toml": section + "addopts = \"--ignore=x\"\n", "test_a.py": one}},
+		{name: "a conftest.py that chooses", off: "conftest.py chooses", files: map[string]string{"tests/conftest.py": "collect_ignore = []\n", "tests/test_a.py": one}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fsys := tree("pyproject.toml", "uv.lock")
+			for name, text := range tt.files {
+				fsys[name] = &fstest.MapFile{Data: []byte(text)}
+			}
+			ds, _, err := Discover(context.Background(), fsys, Options{})
+			if err != nil || len(ds) != 1 {
+				t.Fatalf("checks = %q, %v", names(ds), err)
+			}
+			var got []string
+			for _, e := range ds[0].Default.Expect {
+				if !e.Any || !e.SkipCounts || len(e.Tests) != 0 {
+					t.Errorf("expected %+v", e)
+				}
+				got = append(got, e.Package)
+			}
+			if strings.Join(got, " ") != tt.want || !strings.Contains(strings.Join(ds[0].Default.ExpectNotes, "\n"), tt.off) {
+				t.Errorf("expected %q, notes %q", got, ds[0].Default.ExpectNotes)
+			}
+		})
+	}
+}
+
+// A file counts by a test of its own, of a class in it, or by a skip.
+func TestJudgePythonFiles(t *testing.T) {
+	expect := []Expected{{Package: "t.test_a", Any: true, SkipCounts: true}}
+	for r, ok := range map[reader.Result]bool{
+		{Package: "t.test_a", Test: "test_x", Outcome: reader.OutcomePass}:       true,
+		{Package: "t.test_a.TestC", Test: "test_x", Outcome: reader.OutcomeFail}: true,
+		{Package: "t.test_a", Outcome: reader.OutcomeSkip}:                       true,
+		{Package: "t.test_ab", Test: "test_x", Outcome: reader.OutcomePass}:      false,
+	} {
+		if missing, _, _ := Judge(expect, reader.Summary{Ran: []reader.Result{r}}); (len(missing) == 0) != ok {
+			t.Errorf("%+v: missing %q", r, missing)
+		}
+	}
+	// A package of another language is its own name and nothing below it.
+	below := []reader.Result{{Package: "m.v2", Test: "TestA", Outcome: reader.OutcomePass}}
+	if missing, _, _ := Judge([]Expected{{Package: "m", Any: true}}, reader.Summary{Ran: below}); len(missing) != 1 {
+		t.Errorf("a package below another's name counts for it: missing %q", missing)
 	}
 }
 
@@ -161,6 +237,9 @@ func TestPytestRunsForReal(t *testing.T) {
 		t.Fatalf("checks = %q, %v", names(ds), err)
 	}
 	d := ds[0].Default
+	if len(d.Expect) != 1 || d.Expect[0].Package != "tests.test_app" {
+		t.Fatalf("expected %+v, %q", d.Expect, d.ExpectNotes)
+	}
 	command := func(cmds []string, env map[string]string) (string, error) {
 		var kv []string
 		for k, v := range env {
@@ -194,6 +273,21 @@ func TestPytestRunsForReal(t *testing.T) {
 	if err == nil || s.Passed != 1 || s.Failed != 1 || len(s.Failures) != 1 || s.Failures[0].Test != "test_bad" ||
 		!strings.Contains(s.Failures[0].Output, "add(1, 1)") {
 		t.Fatalf("a failing run: %v, %+v\n%s", err, s, out)
+	}
+	if missing, _, _ := Judge(d.Expect, s); len(missing) != 0 {
+		t.Fatalf("missing %q of %+v", missing, s.Ran)
+	}
+	// A conftest.py that is new can keep a file from being collected.
+	write("tests/test_other.py", "import unittest\n\n\nclass Other(unittest.TestCase):\n    def test_a(self):\n        pass\n")
+	write("conftest.py", "collect_ignore = ['tests/test_app.py']\n")
+	out, err = command(run.Argv, run.Env)
+	if missing, _, _ := Judge(append(d.Expect, Expected{Package: "tests.test_other", Any: true, SkipCounts: true}), read(out)); err != nil || !slices.Equal(missing, []string{"tests.test_app"}) {
+		t.Fatalf("missing %q, %v\n%s", missing, err, out)
+	}
+	for _, name := range []string{"conftest.py", "tests/test_other.py"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// A test that ends the process with status 0 leaves no report.
 	write("tests/test_app.py", "import os\n\n\ndef test_exit():\n    os._exit(0)\n")

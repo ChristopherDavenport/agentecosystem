@@ -35,8 +35,8 @@ and not prevented. So it is with the builds (below): they run the scripts of
   lockfile of its own is a member and no project: its package manager
   installs it from the project's. A name the pattern grammar cannot take, or
   that leads out of the project, is left out with a note.
-- Where the search for `package.json` files stopped at a bound (4 levels
-  down, by default) below a project and there is one further down, or too much
+- Where the search for `package.json` files stopped at a bound (12
+  levels down or 5000 directories, by default) below a project and there is one further down, or too much
   to tell, the project's `Unproven` says so: such a package or project is
   neither found nor checked. A tree that is merely deeper than that says
   nothing.
@@ -54,14 +54,22 @@ and not prevented. So it is with the builds (below): they run the scripts of
 - A member with a test script that is not understood is named in
   `Default.Unproven`: reasons why a pass is not definitive, whatever else ran.
 - Where nothing is understood, the check is `npm test` or `pnpm test` with the
-  `exit` reader, `Unproven` saying why; where a project below has a check of
-  its own there is none, since a script like `cd server && npm test` is that
-  project's. Where the root has no test script and the members' are not
+  `exit` reader, `Unproven` saying why; where the script names the directory of
+  a project below that has a check of its own there is none, since a script
+  like `cd server && npm test` is that project's. Where the root has no test script and the members' are not
   understood, there is none either.
+  It runs with `CI=true`: `react-scripts test`, for one, else watches for changes,
+  terminal or none, and never ends. Under it runners also write no new snapshots, and
+  some refuse `.only`. The builds and the install run without it. A script that
+  asks to watch itself (`jest --watchAll`) runs until the plan's time is up.
 - **No check**, and a line in `Report.Skipped`: no `package.json`, no test
-  script in any package, npm's placeholder script, or no lockfile this knows
-  (yarn, bun, none), since a place cannot install it. A project that runs
-  `node --test` and has no dependencies or workspaces needs no lockfile.
+  script in any package, npm's placeholder script, or a package manager this
+  does not install with (a lockfile of yarn or bun, or a `packageManager` that
+  names one or a pnpm with no lockfile). A project that runs `node --test` and
+  has no dependencies or workspaces needs none.
+- A project with **no lockfile** at all is npm's. `package.json` says whether it
+  has the runner, a workspace's members are not known, and `Unproven` says both
+  that and that the versions are those the place's cache holds.
 
 ## The script
 
@@ -81,7 +89,8 @@ optional `cross-env` with more of those words, then `vitest`, `jest` or
   `--experimental-test-module-mocks`, `--no-warnings`, `--conditions`/`-C`,
   `--env-file`, `--test-concurrency`, `--test-timeout`,
   `--test-force-exit`; jest's own `--forceExit`, `--detectOpenHandles`,
-  `--no-cache`, `--ci`; vitest's own `--no-file-parallelism`, `--fileParallelism`;
+  `--no-cache`, `--ci`; vitest's own `--no-file-parallelism`, `--fileParallelism`,
+  `--typecheck`;
   and paths.
 - **dropped**: `run`, `--run`, `watch`, `--reporter`, `--reporters`,
   `--outputFile`, `--silent`, `--verbose`, `--color`, `--coverage` and what
@@ -144,9 +153,14 @@ step, each with the lockfile's directory as its `Dir`:
   version than is installed, pnpm would else try to fetch it, and fail or
   hang. And `--config.verify-deps-before-run=false`: pnpm 11 else installs
   before a script where the install is not to its liking, install scripts and
-  all.
+  all. The same three are set as variables, since the flags do not reach a
+  `pnpm` that a script calls: `NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS` (in
+  capitals, as pnpm 10 empties the other spelling for its scripts),
+  `pnpm_config_pm_on_fail` and `pnpm_config_verify_deps_before_run`.
 - `package-lock.json` or `npm-shrinkwrap.json`: `npm ci --offline
   --ignore-scripts --no-audit --no-fund`
+- neither: `npm install --offline --no-package-lock --ignore-scripts --no-audit
+  --no-fund`
 
 A `pnpm` that is corepack's shim takes the pinned version before pnpm runs,
 and the flags do not reach it: that version has to be in corepack's cache in

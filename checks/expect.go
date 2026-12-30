@@ -30,6 +30,8 @@ type Expected struct {
 	// Rust it is one integration test binary, "<package>::<target>". For a
 	// Node project it is a test file, relative to the tree's root, which is
 	// what package reader reports when its Options.Root is the place's root.
+	// For Python it is a test file relative to the project, as pytest writes
+	// it: "tests.test_a" for tests/test_a.py.
 	Package string `json:"package"`
 	// Tests are the tests of it, sorted. For Go the top-level test
 	// functions (func TestXxx(*testing.T)); for Rust the test functions
@@ -48,6 +50,9 @@ type Expected struct {
 	// failed or was allowed to skip, whatever Tests lists: a file of nothing
 	// but tests with computed titles is held to having run too.
 	Any bool `json:"any,omitempty"`
+	// SkipCounts has a skipped test meet Any too, whichever it is. It is so for
+	// Python, where why a test skips is not read.
+	SkipCounts bool `json:"skipCounts,omitempty"`
 }
 
 // Bounds of the scan of the test files.
@@ -397,7 +402,8 @@ func counted(n int, one, many string) string { return strconv.Itoa(n) + " " + pi
 // only if its own attributes say ignore.
 //
 // A package with Any set that reported no test that passed, failed or was
-// allowed to skip is named as missing by its Package alone.
+// allowed to skip is named as missing by its Package alone. A test of a class in
+// a Python file is one of the file.
 //
 // For Go and Rust only top-level tests are compared, as their readers list
 // only those; a Node run lists every test. A summary whose Ran was cut (Truncated) may name tests missing
@@ -417,7 +423,7 @@ func Judge(expect []Expected, s reader.Summary) (missing, failed, skipped []stri
 		for _, t := range e.MaySkip {
 			may[t] = true
 		}
-		if e.Any && !ran(s, e.Package, may) {
+		if e.Any && !ran(s, e, may) {
 			missing = append(missing, e.Package)
 		}
 		for _, t := range e.Tests {
@@ -440,8 +446,10 @@ func Judge(expect []Expected, s reader.Summary) (missing, failed, skipped []stri
 
 // ran says whether a package reported a test that passed, failed or was
 // allowed to skip.
-func ran(s reader.Summary, pkg string, maySkip map[string]bool) bool {
+func ran(s reader.Summary, e Expected, maySkip map[string]bool) bool {
 	return slices.ContainsFunc(s.Ran, func(r reader.Result) bool {
-		return r.Package == pkg && (r.Outcome == reader.OutcomePass || r.Outcome == reader.OutcomeFail || r.Outcome == reader.OutcomeSkip && maySkip[r.Test])
+		// A Python file's classes report under names of their own, below the file's.
+		return (r.Package == e.Package || e.SkipCounts && strings.HasPrefix(r.Package, e.Package+".")) &&
+			(r.Outcome == reader.OutcomePass || r.Outcome == reader.OutcomeFail || r.Outcome == reader.OutcomeSkip && (e.SkipCounts || maySkip[r.Test]))
 	})
 }

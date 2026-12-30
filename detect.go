@@ -2,7 +2,7 @@ package agentecosystem
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"fmt"
 	"io/fs"
 	"os"
@@ -19,10 +19,29 @@ import (
 //go:embed ecosystems.json
 var shippedJSON []byte
 
+// programs are the scripts a shipped fetch runs, each named in shippedJSON by its file.
+//
+//go:embed go_modules.sh uv_build_requires.py uv_lock.sh
+var programs embed.FS
+
 // Shipped returns the shipped entries, parsed, keyed by name. A program that adds
 // or replaces an entry starts from this, and then calls FromConfig on each.
 func Shipped() (map[string]Config, error) {
-	return ParseConfig(shippedJSON)
+	entries, err := ParseConfig(shippedJSON)
+	for _, c := range entries {
+		if c.Fetch == nil {
+			continue
+		}
+		for _, step := range c.Fetch.Run {
+			for _, cmd := range step.Alternatives {
+				last := len(cmd) - 1
+				if text, err := programs.ReadFile(cmd[last]); err == nil {
+					cmd[last] = string(text)
+				}
+			}
+		}
+	}
+	return entries, err
 }
 
 // defaults are the shipped languages, built once.
@@ -76,12 +95,15 @@ type Report struct {
 
 // Detect says which of eco are in force where in the project under root. Each is
 // asked, with its own Recognise, at the root and at each directory below it that
-// checks.Discover and lsp.Discover look in with their default bounds: at most 4
-// directories down and 5000 in all, no symbolic link followed, and no directory
-// entered that is named .git, node_modules, vendor, target, dist, build, .venv,
-// venv or __pycache__, or that starts with ".". What a place needs for an
+// checks.Discover and lsp.Discover look in with their default bounds: at most 12
+// directories down and the 5000 least deep in all, no symbolic link followed, and
+// no directory entered that is named .git, node_modules, vendor, target, dist,
+// build, .venv, venv, __pycache__ or testdata, or that starts with ".". What a place needs for an
 // ecosystem at a directory holds below it, so of a nest only the top-most
-// directory is a Found, for every ecosystem. The result is ordered by ecosystem,
+// directory is a Found, for every ecosystem. One whose Config.Unless names a file
+// of a directory is a Found neither there nor below, but where one of its Config.Own
+// is: npm is not where pnpm is, unless an example there has npm's lockfile.
+// The result is ordered by ecosystem,
 // as eco is, then by directory, a parent before its subdirectories and siblings
 // by name.
 //
@@ -91,15 +113,27 @@ type Report struct {
 // caller that wants names alone removes the duplicates.
 func Detect(ctx context.Context, root *os.Root, eco []ecosystem.Ecosystem) ([]Found, Report, error) {
 	found := make([][]Found, len(eco))
-	wrep, err := walk.Dirs(ctx, walk.RootFS(root), walk.Options{}, func(dir string, _ []fs.DirEntry) {
+	claimed := make([][]string, len(eco)) // where it is found
+	barred := make([][]string, len(eco))  // where another has its place
+	wrep, err := walk.Dirs(ctx, walk.RootFS(root), walk.Options{}, func(dir string, entries []fs.DirEntry) {
 		if dir == "" {
 			dir = "."
 		}
-		var unclaimed []int // the ecosystems with no Found at or above dir
+		var unclaimed []int
 		for i := range eco {
-			if n := len(found[i]); n == 0 || !walk.Within(dir, found[i][n-1].Dir) {
-				unclaimed = append(unclaimed, i)
+			in := func(d string) bool { return dir == d || walk.Within(dir, d) }
+			if slices.ContainsFunc(claimed[i], in) {
+				continue
 			}
+			if g, _ := eco[i].(*generic); g != nil && !holds(entries, g.c.Own) {
+				if holds(entries, g.c.Unless) {
+					barred[i] = append(barred[i], dir)
+				}
+				if slices.ContainsFunc(barred[i], in) {
+					continue
+				}
+			}
+			unclaimed = append(unclaimed, i)
 		}
 		if len(unclaimed) == 0 {
 			return
@@ -119,9 +153,10 @@ func Detect(ctx context.Context, root *os.Root, eco []ecosystem.Ecosystem) ([]Fo
 				continue
 			}
 			f := Found{Ecosystem: e, Dir: dir}
-			if g, ok := e.(*generic); ok {
-				f.File = g.marker(at)
+			if g, _ := e.(*generic); g != nil {
+				f.File = firstFile(at, g.c.Detect)
 			}
+			claimed[i] = append(claimed[i], dir)
 			found[i] = append(found[i], f)
 		}
 	})
@@ -129,5 +164,13 @@ func Detect(ctx context.Context, root *os.Root, eco []ecosystem.Ecosystem) ([]Fo
 	if err != nil {
 		return nil, rep, err
 	}
+	for _, f := range found {
+		slices.SortFunc(f, func(a, b Found) int { return walk.Compare(a.Dir, b.Dir) })
+	}
 	return slices.Concat(found...), rep, nil
+}
+
+// holds says whether a regular file among entries has one of the names.
+func holds(entries []fs.DirEntry, names []string) bool {
+	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Type().IsRegular() && slices.Contains(names, e.Name()) })
 }

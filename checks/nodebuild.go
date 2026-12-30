@@ -219,7 +219,7 @@ func (p *nodeProject) imported(r nodeRuns, needs [][]int) []bool {
 // script is the command that runs a package's script.
 func (p *nodeProject) script(dir, name string) agentworkspace.PlanCommand {
 	if p.pnpm() {
-		return cmd(dir, pnpm("run", name)...)
+		return pnpm(dir, "run", name)
 	}
 	return cmd(dir, "npm", "run", name)
 }

@@ -509,12 +509,12 @@ func TestLoadingInitialize(t *testing.T) {
 			experimental := string(p.Capabilities["experimental"])
 			options := string(p.InitializationOptions)
 			if tt.want {
-				if experimental != `{"serverStatusNotification":true}` || options != `{"checkOnSave":false}` {
+				if experimental != `{"serverStatusNotification":true}` || options != `{"checkOnSave":false,"diagnosticsDelay":"0s","verboseWorkDoneProgress":true}` {
 					t.Fatalf("initialize = %s, %s", experimental, options)
 				}
 				return
 			}
-			if experimental != "" || options != "" {
+			if experimental != "" || options != `{"diagnosticsDelay":"0s","verboseWorkDoneProgress":true}` {
 				t.Fatalf("initialize = %s, %s", experimental, options)
 			}
 			f.status(false, "error", "not for this pair")
@@ -1021,7 +1021,7 @@ func TestPullDiagnosticsChangedFilesBound(t *testing.T) {
 
 // A pair that is not pulled from asks about what it holds open, as before.
 func TestDiagnosticsChangedFilesNotPulled(t *testing.T) {
-	e := newLoadingEnv(t, Options{}, nil, goPair)
+	e := newLoadingEnv(t, Options{}, func(_ *fakeWS, f *fakeServer) { asGopls(f, nil) }, goPair)
 	f := e.start()
 	e.ws.write(t, "b.go", "package a\n\nfunc B2() {}\n")
 	res, err := e.m.Diagnostics(tctx(t), "")

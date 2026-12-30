@@ -20,7 +20,8 @@ before writing code.
   `ecosystem.Ecosystem` (the contract of `agentworkspace/ecosystem`) from
   JSON (`Config`, `ParseConfig`, `FromConfig`) and refuses a config the
   contract does not allow; `ecosystems.json` is the shipped entries
-  (`Shipped`, `Defaults`); `Detect` asks each ecosystem's `Recognise` at
+  (`Shipped`, `Defaults`), and a fetch command longer than a line is a file
+  beside it that the entry names (`programs`); `Detect` asks each ecosystem's `Recognise` at
   every directory `internal/walk` visits and returns a `Found` for the
   top-most directory of each nest. No contract type is copied or aliased
   here.
@@ -50,8 +51,8 @@ before writing code.
   definitive, said once for many packages (`nodesay.go`); `Report.Skipped`
   lists projects with no check. A Python project (`python.go`) gets a check
   when it is a uv project whose `uv.lock` holds pytest and declares no
-  conflicts; no list of expected
-  tests is made for it, which `ExpectNotes` says. `Expect` comes from `nodeselect.go` (which
+  conflicts; each of its test files is expected to report something (`Any`,
+  `SkipCounts`), and none where its pytest settings choose among them, which `ExpectNotes` says. `Expect` comes from `nodeselect.go` (which
   files, over `nodeconfig.go` and `nodeglob.go`) and `nodeexpect.go` (which
   tests, over the scanner `nodescan.go` and `nodetests.go`), with what is
   scanned bounded. Only Go's, Rust's, Node's and Python's `test` are run for
@@ -85,7 +86,8 @@ before writing code.
   `compose` does, and refuses aliases, anchors, merge keys, custom tags,
   repeated keys and depth over 16. No error quotes a value.
 - `internal/naming`: slug, short hash, name fitting and pattern moving that
-  `checks` and `project` share. `internal/walk`: the marker table and the one directory walk (`Dirs`);
+  `checks` and `project` share. `internal/walk`: the marker table and the one directory walk (`Dirs`),
+  breadth-first, so that its bounds cut the deepest;
   `lsp.Discover`, `checks.Discover`, `project.Find` and `Detect` go through
   it, so all see the same projects. `lsp.Locate` and `checks.Locate` walk one
   path (`Above`, `AboveDir`) and choose with the same step (`mark`).
@@ -135,6 +137,21 @@ before writing code.
 - What changed is listed by git in each repository the pair's directory holds
   or links to (`findRepos` in `sync.go`); an answer is `Behind` while the
   server covers files that are in none.
+- A server that pushes its diagnostics never says that it has looked at a file it was
+  only told of, and quiet after an answer says nothing: gopls looks past the changed
+  package later. A pair of the `go` ecosystem asks gopls for verbose progress and a
+  `diagnosticsDelay` of `0s`, where its options say nothing of them (`diagnosing.go`).
+  A request no server knows is answered after the begin of each diagnosis of what was
+  sent has arrived, and each is waited for until it has ended. A pushing server that
+  reports none is not waited for: one file is settled by its answer for the text sent,
+  whatever another file's change does to it, and the whole list not until
+  `SettleTimeout` has passed since the last change it was told of.
+- gopls that cannot load the workspace (an unreadable `go.mod`) can show a file that
+  does not compile with no error. With an error on the `go.mod` or `go.work` of the pair's
+  directory nothing is settled (`notLoaded`). Nor while its "Error loading workspace"
+  progress is open (only while a document is), except while another module's `go.mod` or
+  `go.work` has an error: the progress cannot be told apart by module and stays up for a
+  broken `testdata` module. With `GOFLAGS` that go rejects gopls shows neither.
 - pyright (`pyright.go`, `Pair.Pyright`) is given `.venv` under the pair's
   directory through `workspace/configuration`, waits in `loading.go` for its
   "Found N source files" log line and is pulled from for diagnostics. When

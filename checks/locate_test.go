@@ -22,8 +22,8 @@ func TestLocateEqualsDiscover(t *testing.T) {
 		// Rust workspace and two directories whose names slug alike.
 		".git/HEAD", "go.work", "go.mod", "a_test.go", "tools/go.mod", "tools/t_test.go",
 		"rs/Cargo.toml", "rs/m/Cargo.toml", "rs/m/tests/t.rs",
-		"a/b/go.mod", "a-b/go.mod",
-		"both/go.mod", "both/pyproject.toml", "both/uv.lock",
+		"a/b/go.mod", "a/b/x.go", "a-b/go.mod", "a-b/x.go",
+		"both/go.mod", "both/x.go", "both/pyproject.toml", "both/uv.lock",
 		"sub/repo/pyproject.toml", "sub/repo/uv.lock",
 	)
 	// And repositories beside it in it: a worktree, whose .git is a file.

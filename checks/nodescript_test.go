@@ -22,6 +22,7 @@ func TestReadScript(t *testing.T) {
 		{script: "vitest --run", runner: "vitest"},
 		{script: "vitest", runner: "vitest"},
 		{script: "vitest watch", runner: "vitest"},
+		{script: "vitest --run --typecheck", runner: "vitest", args: []string{"--typecheck"}},
 		{script: "vitest run --passWithNoTests", runner: "vitest", args: []string{"--passWithNoTests"}},
 		{script: "vitest run --config vitest.test.config.ts", runner: "vitest", args: []string{"--config", "vitest.test.config.ts"}, configs: []string{"vitest.test.config.ts"}},
 		{script: "vitest run -c=cfg/v.ts", runner: "vitest", args: []string{"-c=cfg/v.ts"}, configs: []string{"cfg/v.ts"}},

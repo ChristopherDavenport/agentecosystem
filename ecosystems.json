@@ -27,7 +27,8 @@
     "notes": [
       "Modules are not downloaded in the place (GOPROXY=off); the module cache is shared: the place writes its own overlay layer over the host's copy, which is never written.",
       "A go.mod or go.work that names a newer Go than the image's runs on that one when the module cache holds it, and fails when it does not. GOTOOLCHAIN=local keeps to the image's Go.",
-      "A new dependency comes through the fetch step, not through go get in the place."
+      "A new dependency comes through the fetch step, not through go get in the place.",
+      "A fetch downloads for the modules below its directory too; one of those that cannot be downloaded does not fail it."
     ],
     "fetch": {
       "hosts": ["proxy.golang.org", "sum.golang.org"],
@@ -41,12 +42,15 @@
         "GOTOOLCHAIN": "local",
         "GOCACHE": "/tmp/gocache"
       },
-      "run": [["go", "get", "--", "{add}"], ["go", "mod", "download", "all"]],
+      "run": [["go", "get", "--", "{add}"], ["go", "mod", "download", "all"],
+        ["sh", "-c", "go_modules.sh"]],
       "back": { "whole": ["**/go.mod", "**/go.sum", "go.work.sum"] }
     }
   },
   "npm": {
     "detect": ["package.json"],
+    "unless": ["pnpm-lock.yaml", "pnpm-workspace.yaml"],
+    "own": ["package-lock.json", "npm-shrinkwrap.json"],
     "dirs": {"never": ["node_modules"], "only_tracked": ["dist", "build", ".next", ".cache"]},
     "caches": [
       {
@@ -116,7 +120,13 @@
         "replace": ["metadata*/**", "v*/metadata*/**"]
       }
     ],
-    "env": { "npm_config_offline": "true", "pnpm_config_offline": "true", "COREPACK_ENABLE_NETWORK": "0" },
+    "env": {
+      "npm_config_offline": "true",
+      "pnpm_config_offline": "true",
+      "NPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS": "false",
+      "pnpm_config_pm_on_fail": "ignore",
+      "COREPACK_ENABLE_NETWORK": "0"
+    },
     "version": ["pnpm", "--version"],
     "pins": [
       { "file": "package.json", "match": "\"packageManager\"\\s*:\\s*\"pnpm@([^\"+]+)" }
@@ -224,7 +234,8 @@
     "after_fetch": [["uv", "sync", "--frozen", "--no-install-workspace", "--all-packages", "--all-extras", "--all-groups"]],
     "notes": [
       "Packages come from the shared cache offline (UV_OFFLINE); a new package comes through the fetch step.",
-      "A fetch builds no source distribution (--no-build, UV_NO_BUILD)."
+      "A fetch builds no source distribution (--no-build, UV_NO_BUILD). It brings what the project's own build asks for (build-system.requires), as wheels, so uv sync can install the project offline.",
+      "uv cannot lock a project whose own version or dependencies only its build says, without building it: the fetch then goes by the uv.lock there is, which has to be made outside."
     ],
     "fetch": {
       "hosts": ["pypi.org", "files.pythonhosted.org"],
@@ -238,11 +249,13 @@
       "run": [
         [
           ["uv", "add", "--no-sync", "--no-build", "--", "{add}"],
-          ["uv", "lock", "--no-build"]
+          ["sh", "-c", "uv_lock.sh"]
         ],
+        ["uv", "run", "--no-project", "--no-config", "--no-build", "python", "-I", "-S", "-c", "uv_build_requires.py"],
         ["uv", "sync", "--frozen", "--no-build", "--no-install-workspace", "--all-packages", "--all-extras", "--all-groups"]
       ],
-      "back": { "whole": ["**/pyproject.toml", "uv.lock"] }
+      "back": { "whole": ["**/pyproject.toml", "uv.lock"] },
+      "refuse": { "contains": { "**/.python-version": ["/"] } }
     }
   }
 }

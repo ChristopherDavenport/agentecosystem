@@ -26,11 +26,12 @@ type Options struct {
 	// is every kind.
 	Kinds []string
 	// MaxDepth, MaxDirs, MaxEntries and Skip bound the walk as lsp's
-	// DiscoverOptions do (defaults 4, 5000, MaxDirs*64, and the usual
+	// DiscoverOptions do (defaults 12, 5000, MaxDirs*64, and the usual
 	// vendored and generated directories).
 	MaxDepth, MaxDirs, MaxEntries int
 	Skip                          []string
-	// MaxChecks is how many checks are returned. Default 32.
+	// MaxChecks is how many checks are returned, those of the least deep
+	// directories. Default 32.
 	MaxChecks int
 }
 
@@ -121,11 +122,17 @@ func Discover(ctx context.Context, fsys fs.FS, opts Options) ([]Derived, Report,
 		}
 		var skipped [][2]string
 		for _, dir := range found[eco] {
-			if eco == "python" && opts.wants("test") {
-				if why := pythonSkip(fsys, dir); why != "" {
-					skipped = append(skipped, [2]string{dir, why})
-					continue
-				}
+			why := ""
+			switch {
+			case eco == "go" && len(found[eco]) > 1 && !hasGoFile(ctx, fsys, dir):
+				// The only module may be a new one, about to get its first.
+				why = "it is one of several modules and holds no Go file"
+			case eco == "python" && opts.wants("test"):
+				why = pythonSkip(fsys, dir)
+			}
+			if why != "" {
+				skipped = append(skipped, [2]string{dir, why})
+				continue
 			}
 			items = opts.items(items, eco, dir, shipped[eco])
 		}
@@ -184,8 +191,11 @@ func (o Options) items(items []item, eco, dir string, defs []Default) []item {
 }
 
 // derive makes the items Derived, ordered by directory, ecosystem and kind, and
-// named apart from each other. When limit is not zero it makes the first limit.
+// named apart from each other. When limit is not zero it makes the limit least deep.
 func derive(fsys fs.FS, items []item, limit int, rep *Report) []Derived {
+	if limit > 0 {
+		items, rep.ChecksCut = walk.Shallowest(items, limit, func(it item) string { return it.dir })
+	}
 	slices.SortStableFunc(items, func(a, b item) int {
 		if c := strings.Compare(a.dir, b.dir); c != 0 {
 			return c
@@ -195,10 +205,6 @@ func derive(fsys fs.FS, items []item, limit int, rep *Report) []Derived {
 		}
 		return strings.Compare(a.def.Kind, b.def.Kind)
 	})
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
-		rep.ChecksCut = true
-	}
 
 	used := map[string]bool{}
 	out := make([]Derived, 0, len(items))
@@ -357,6 +363,22 @@ func upTo(dir, top string) []string {
 		out = append(out, dir)
 	}
 	return out
+}
+
+// hasGoFile says whether a module holds a Go file of its own: go test fails in
+// one that does not. It is taken to where the search is cut or cannot be made. The
+// search passes over what go does, and not build, dist or target, which go reads.
+func hasGoFile(ctx context.Context, fsys fs.FS, dir string) bool {
+	found := false
+	rep, err := walk.DirsFrom(ctx, fsys, dir, walk.Options{Skip: []string{"vendor", "testdata"}}, func(d string, entries []fs.DirEntry) bool {
+		nested := d != dir && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "go.mod" })
+		if found || nested || strings.HasPrefix(path.Base(d), "_") {
+			return false
+		}
+		found = slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Type().IsRegular() && path.Ext(e.Name()) == ".go" })
+		return !found
+	})
+	return found || err != nil || rep.DirsCut
 }
 
 // goExtras adds to a Go check what depends on the tree: the files that

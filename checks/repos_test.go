@@ -49,8 +49,8 @@ func TestPlansNameNothingOutsideTheRepositories(t *testing.T) {
 			name: "several repositories",
 			files: map[string]string{
 				"a/.git/HEAD": "", "b/.git/HEAD": "",
-				"a/go.mod": "", "a/Cargo.toml": "",
-				"b/svc/go.mod": "", "b/go.work": "",
+				"a/x.go": "", "a/go.mod": "", "a/Cargo.toml": "",
+				"b/svc/x.go": "", "b/svc/go.mod": "", "b/go.work": "",
 				// One build script at the repository's top, one above it.
 				"b/svc/Cargo.toml":   rustPackage("s", "build = \"../gen.rs\"\n[workspace]\nmembers = [\"m\"]\n"),
 				"b/svc/m/Cargo.toml": rustPackage("m", "build = \"../../../gen.rs\"\n"),
